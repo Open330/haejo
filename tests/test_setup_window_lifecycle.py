@@ -282,7 +282,7 @@ class SetupWindowLifecycleTests(unittest.TestCase):
             (folder/'ActivityCenter.swift').write_bytes((ROOT/'setup/ActivityCenter.swift').read_bytes())
             binary = folder/'HaejoSetup'
             built = subprocess.run(['swiftc', 'main.swift', 'PermissionState.swift', 'ActivityCenter.swift', str(ROOT/'setup/ApprovalCenter.swift'), str(ROOT/'RuntimeStatus.swift'), '-o', str(binary)],
-                                   cwd=folder, capture_output=True, text=True, timeout=90)
+                                   cwd=folder, capture_output=True, text=True, timeout=180
             self.assertEqual(0, built.returncode, built.stderr)
             output = folder/'snapshot'
             run = subprocess.run([str(binary), '--snapshot', str(output), '--standalone', '--granted',

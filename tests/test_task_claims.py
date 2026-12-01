@@ -288,10 +288,10 @@ class TaskClaimTests(unittest.TestCase):
         self.assertTrue(self.take(self.a, ttl=2)['ok'])
         self.assertFalse(self.take(self.b, ttl=2)['ok'])
         time.sleep(2.2)
-        taken = self.take(self.b, ttl=2)
+        taken = self.take(self.b)
         self.assertTrue(taken['ok'])
         self.assertEqual(self.b, taken['note']['task'])
-        self.assertFalse(self.take(self.a, ttl=2)['ok'])       # and now it is B's
+        self.assertFalse(self.take(self.a)['ok'])       # and now it is B's
 
     def test_a_finished_task_frees_its_claims_at_once(self):
         self.assertTrue(self.take(self.a)['ok'])
