@@ -215,6 +215,16 @@ def _specific_help(command, args):
             'Inspect replayable Flow JSON without changing the saved file.\n'
             '--compact omits parser defaults and indentation for agent context.'
         )
+    if command == "eval":
+        return (
+            'usage: haejo eval [SCENARIO ...] [--offline] [--preview] [--report PATH] [--foreground]\n'
+            '       haejo eval --product-comparison [OPTIONS]\n'
+            'Evaluation fixtures require a source checkout and are absent from the wheel.\n'
+            'From the checkout, use .venv/bin/python examples/eval.py --help for all scenario options\n'
+            'or .venv/bin/python examples/product_comparison.py --help for comparison options.\n'
+            'Preview an offline run with .venv/bin/python examples/eval.py --offline --preview.\n'
+            'Use the signed launcher for native scenarios and product comparison.'
+        )
     if command == "batch":
         return (
             'usage: haejo batch <flow.json> --helper [--yes] [--max-jobs 1..1000] [--idle-timeout 1..600] [--timings] [--repair-packet /absolute/new.json] [--auto-repair codex|claude] [--max-repairs 1..10] [--repair-timeout 1..120]\n'

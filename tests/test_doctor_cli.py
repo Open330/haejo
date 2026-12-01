@@ -8,6 +8,8 @@ except ImportError:
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -106,5 +108,66 @@ class DoctorSnapshotTests(unittest.TestCase):
         self.assertFalse(available["checks"]["screen_recording"]["required"])
         self.assertFalse(available["checks"]["keychain"]["available"])
         self.assertEqual("launcher", available["checks"]["helper"]["channel"])
+        self.assertFalse(available["backends"]["direct"]["ready"])
+        self.assertTrue(available["backends"]["signed_helper"]["ready"])
+        self.assertEqual({"ready": False, "reason": "desktop_unavailable"},
+                         locked["backends"]["signed_helper"])
         open_settings.assert_not_called()
         prompt.assert_not_called()
+
+    def test_wheel_ready_for_direct_python_still_needs_the_app_for_helper(self):
+        checks = [onboard.Check("accessibility", True, "Accessibility", "", "")]
+        workspace = SimpleNamespace(runningApplications=lambda: [SimpleNamespace(activationPolicy=lambda: 0)])
+        appkit = SimpleNamespace(NSWorkspace=SimpleNamespace(sharedWorkspace=lambda: workspace))
+        lines = []
+        with TemporaryDirectory() as folder, \
+             patch.object(onboard, "__file__", str(Path(folder) / "site-packages/haejo/onboard.py")), \
+             patch.object(onboard, "check_all", return_value=checks), \
+             patch.object(onboard, "helper_status", return_value={"built": False}), \
+             patch("haejo.session.lock_state", return_value={"locked": False}), \
+             patch.dict("sys.modules", {"AppKit": appkit}), \
+             patch.object(onboard, "open_settings") as open_settings, \
+             patch.object(onboard, "request_accessibility") as prompt:
+            report = onboard.status()
+            self.assertTrue(onboard.run(interactive=False, narrate=lines.append))
+        self.assertTrue(report["ok"])
+        self.assertEqual({"ready": True, "accessibility": True}, report["backends"]["direct"])
+        self.assertEqual({"ready": False, "reason": "app_install_required",
+                          "install_url": "https://github.com/Open330/haejo/releases",
+                          "command": "~/.local/bin/haejo doctor --check --json"},
+                         report["backends"]["signed_helper"])
+        narration = "\n".join(lines)
+        self.assertIn("Python 직접 실행 준비 끝", narration)
+        self.assertIn("공증 DMG", narration)
+        self.assertNotIn("./build.sh", narration)
+        open_settings.assert_not_called()
+        prompt.assert_not_called()
+
+    def test_checkout_without_helper_gets_checkout_build_guidance(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "helper").mkdir()
+            (root / "build.sh").touch()
+            (root / "helper/build.sh").touch()
+            with patch.object(onboard, "__file__", str(root / "haejo/onboard.py")):
+                self.assertEqual({"reason": "helper_not_built", "command": "./build.sh"},
+                                 onboard._helper_installation_guidance())
+
+    def test_direct_client_with_a_helper_binary_gets_launcher_guidance(self):
+        checks = [onboard.Check("accessibility", True, "Accessibility", "", "")]
+        workspace = SimpleNamespace(runningApplications=lambda: [SimpleNamespace(activationPolicy=lambda: 0)])
+        appkit = SimpleNamespace(NSWorkspace=SimpleNamespace(sharedWorkspace=lambda: workspace))
+        helper = {"built": True, "trusted": False, "channel": "direct"}
+        lines = []
+        with patch.object(onboard, "check_all", return_value=checks), \
+             patch.object(onboard, "helper_status", return_value=helper), \
+             patch("haejo.session.lock_state", return_value={"locked": False}), \
+             patch.dict("sys.modules", {"AppKit": appkit}), \
+             patch.object(onboard, "open_settings") as open_settings:
+            report = onboard.status()
+            self.assertFalse(onboard.run(interactive=True, narrate=lines.append))
+        self.assertFalse(report["ok"])
+        self.assertTrue(report["backends"]["direct"]["ready"])
+        self.assertEqual("signed_launcher_required", report["backends"]["signed_helper"]["reason"])
+        self.assertIn("서명된 런처", "\n".join(lines))
+        open_settings.assert_not_called()

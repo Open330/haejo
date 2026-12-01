@@ -254,7 +254,11 @@ def execute(registration, *, confirm, wrap_driver=lambda driver: driver):
 
 
 def main(argv, *, wrap_driver=lambda driver: driver):
-    parser = argparse.ArgumentParser(prog='haejo web-upload')
+    parser = argparse.ArgumentParser(
+        prog='haejo web-upload',
+        epilog='Use --journal-dir /absolute/private/run-directory on macOS '
+               'to prevent sending again after an interrupted run.',
+    )
     parser.add_argument('config')
     parser.add_argument('--scope', required=True)
     parser.add_argument('--check', action='store_true')

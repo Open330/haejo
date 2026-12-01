@@ -33,7 +33,8 @@ Usage:
   haejo list              # list saved flows (+ where the IR lives)
   haejo flows [show|set|rename|rm <name>] [--json]   # manage saved flows
   haejo repair <flow.json> --packet <packet.json> --selector JSON --out <new.json> [--remaining]
-  haejo show <name> [--compact]  # inspect Flow JSON; compact omits parser defaults
+  haejo show <name | flow.json> [--compact]  # inspect Flow JSON; compact omits parser defaults
+  haejo eval --help       # evaluation options and checkout requirements
   haejo compile "<intent>"        # STAGE 1: intent -> Flow IR (uses a model)
       (--verify runs the result once and lets the model fix what failed)
   haejo do "<intent>"     # STAGE 1+2+3 (add --learn to author unknown tasks)
@@ -1473,16 +1474,23 @@ def _dispatch_command(cmd, rest):
     if cmd == "show":
         if (len(rest) not in (1, 2) or rest[0].startswith('-')
                 or (len(rest) == 2 and rest[1] != '--compact')):
-            print("usage: show <flow-name> [--compact]")
+            print("usage: haejo show <name | flow.json> [--compact]")
             return 2
+        name = rest[0]
+        is_path = '/' in name or name.endswith('.json')
         try:
-            if '/' in rest[0] or rest[0].endswith('.json'):
+            if is_path:
                 from .flow import Flow
-                with open(rest[0], encoding='utf-8') as source:
+                with open(name, encoding='utf-8') as source:
                     flow = Flow.from_json(source.read())
             else:
-                flow = _load_recipe(rest[0])
+                flow = _load_recipe(name)
         except (OSError, ValueError, TypeError, KeyError) as exc:
+            if not is_path and isinstance(exc, FileNotFoundError):
+                from os.path import lexists
+                if exc.filename is None or not lexists(exc.filename):
+                    print(f'flow_not_found: no saved flow named {name!r}', file=sys.stderr)
+                    return 1
             from .flow_errors import feedback
             print('invalid_flow: ' + feedback(exc), file=sys.stderr)
             return 2

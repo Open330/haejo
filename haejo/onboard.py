@@ -11,6 +11,11 @@ from __future__ import annotations
 import os
 import subprocess
 from dataclasses import dataclass
+from pathlib import Path
+
+
+_RELEASES = "https://github.com/Open330/haejo/releases"
+_INSTALLED_DOCTOR = "~/.local/bin/haejo doctor --check --json"
 
 # The PyObjC bridge costs ~0.3 s to load; it is imported where a check runs, so
 # `haejo do --helper` does not pay for a check the helper answers.
@@ -92,6 +97,31 @@ def status() -> dict:
     return _run_checks(interactive=False, narrate=lambda _: None)
 
 
+def _source_build_available():
+    root = Path(__file__).resolve().parents[1]
+    return (root / "build.sh").is_file() and (root / "helper/build.sh").is_file()
+
+
+def _helper_installation_guidance():
+    if _source_build_available():
+        return {"reason": "helper_not_built", "command": "./build.sh"}
+    return {"reason": "app_install_required", "install_url": _RELEASES,
+            "command": _INSTALLED_DOCTOR}
+
+
+def _explain_missing_helper(narrate, guidance):
+    if guidance["reason"] == "helper_not_built":
+        narrate("○ 서명된 앱 조작(--helper) 도우미가 아직 없어요. 소스 체크아웃에서 ./build.sh를 실행하세요.")
+    else:
+        narrate("○ 서명된 앱 조작(--helper)에는 Haejo.app 설치가 필요해요.")
+        narrate(f"   공증 DMG를 열어 Haejo.app을 Applications에 복사하고 실행하세요. {_RELEASES}")
+        narrate(f"   {guidance['command']}")
+
+
+def _launcher_doctor_command():
+    return "./launcher/haejo doctor --check --json" if _source_build_available() else _INSTALLED_DOCTOR
+
+
 def _run_checks(interactive, narrate):
     locked = None
     try:
@@ -121,12 +151,19 @@ def _run_checks(interactive, narrate):
     }
 
     all_ok = True
+    direct_accessibility = None
     for c in check_all():
-        if c.key == "accessibility" and helper.get("built"):
-            from dataclasses import replace
-            name = helper.get("name") or "Haejo Helper"
-            c = replace(c, ok=helper_covers, title=f"앱 조작 권한 — '{name}'",
-                        fix_hint=f"목록에서 '{name}'를 켜주세요. 파이썬에는 권한이 필요 없습니다.")
+        if c.key == "accessibility":
+            direct_accessibility = bool(c.ok)
+            if helper.get("built"):
+                from dataclasses import replace
+                name = helper.get("name") or "Haejo Helper"
+                if helper.get("channel") == "direct" and not helper_covers:
+                    c = replace(c, ok=False, title="서명된 도우미 연결",
+                                fix_hint=f"서명된 런처로 확인하세요. {_launcher_doctor_command()}")
+                else:
+                    c = replace(c, ok=helper_covers, title=f"앱 조작 권한 — '{name}'",
+                                fix_hint=f"목록에서 '{name}'를 켜주세요. 파이썬에는 권한이 필요 없습니다.")
         if c.key == "screen_recording":
             c = _screen_recording_for(c, helper)
         checks[c.key] = {"ok": bool(c.ok), "required": c.key == "accessibility", "name": c.title}
@@ -154,8 +191,7 @@ def _run_checks(interactive, narrate):
                   or real.startswith("/usr/bin/") or "/Frameworks/Python" in real)
         if shared and not helper_covers and not helper.get("built"):
             narrate(f"⚠ 권한이 공유 파이썬({_os.path.basename(real)})에 부여됩니다 — "
-                    f"같은 인터프리터로 실행되는 다른 스크립트도 앱을 조작할 수 있어요. "
-                    f"배포 시에는 서명된 전용 도우미로 분리할 예정입니다.")
+                    "같은 인터프리터로 실행되는 다른 스크립트도 앱을 조작할 수 있어요.")
     except Exception:
         pass
 
@@ -201,8 +237,21 @@ def _run_checks(interactive, narrate):
     except Exception:
         pass
 
-    # The helper is the path we want people on: a named, signed binary holding
-    # the grant instead of a shared interpreter.
+    desktop_ready = checks["gui_session"]["attached"] is True and not screen_locked
+    direct = {"ready": bool(direct_accessibility and desktop_ready), "accessibility": direct_accessibility}
+    signed_helper = {"ready": helper_covers and helper.get("channel") == "launcher" and desktop_ready}
+    if helper.get("built") is False:
+        signed_helper.update(_helper_installation_guidance())
+    elif helper.get("channel") == "direct":
+        signed_helper.update(reason="signed_launcher_required", command=_launcher_doctor_command())
+    elif not helper_covers:
+        signed_helper["reason"] = "helper_unavailable"
+    elif not desktop_ready:
+        signed_helper["reason"] = "desktop_unavailable"
+
+    direct_status = "사용 가능" if direct["ready"] else "준비되지 않았어요"
+    narrate(f"Python 직접 실행: {direct_status}.")
+    # The helper holds the signed route's grant separately from this interpreter.
     try:
         st = helper
         if st.get("built"):
@@ -211,9 +260,10 @@ def _run_checks(interactive, narrate):
                 narrate("   실행:  haejo <명령> --helper   (설치 전이면 Haejo checkout에서 ./launcher/haejo)")
             else:
                 all_ok = False
+        elif st.get("built") is False:
+            _explain_missing_helper(narrate, signed_helper)
         else:
-            narrate("○ 서명된 도우미를 빌드하면 권한을 파이썬 대신 도우미에만 "
-                    "줄 수 있어요 (helper/build.sh && helper/bundle.sh).")
+            narrate("○ 서명된 앱 조작(--helper) 도우미의 상태를 확인하지 못했어요.")
     except Exception:
         pass
 
@@ -222,12 +272,16 @@ def _run_checks(interactive, narrate):
             narrate("화면 잠금을 해제한 뒤 상태를 다시 확인하세요.")
         elif gui_unavailable:
             narrate("화면 세션에 연결한 뒤 상태를 다시 확인하세요.")
+        elif helper.get("channel") == "direct":
+            narrate("서명된 런처에서 도우미 상태를 다시 확인하세요.")
         else:
             narrate("설정에서 권한을 켜신 뒤, 이 앱을 한 번 다시 열어주세요.")
-    else:
+    elif helper.get("built") and helper.get("channel") != "direct":
         narrate("준비 끝! 이제 무엇을 도와드릴까요?")
+    elif direct["ready"]:
+        narrate("Python 직접 실행 준비 끝!")
     return {"type": "doctor", "schema": 1, "scope": "mac_permissions_and_session",
-            "ok": all_ok, "checks": checks}
+            "ok": all_ok, "checks": checks, "backends": {"direct": direct, "signed_helper": signed_helper}}
 
 
 if __name__ == "__main__":
@@ -250,7 +304,6 @@ def helper_status() -> dict:
     out = {"built": os.path.exists(HELPER), "path": HELPER, "trusted": None,
            "bundled": HELPER.endswith("Contents/MacOS/HaejoHelper"),
            "name": helper_display_name()}
-    from pathlib import Path
     binary = Path(HELPER).resolve()
     # Fixed standalone layout only; never infer this from a loose '.app' substring.
     for parent in binary.parents:
@@ -271,12 +324,12 @@ def helper_status() -> dict:
             # check reported "grant the helper" to people whose helper was
             # granted and working, and told them to use the launcher they
             # were already using (2026-09-28).
-            driver = InheritedHelperDriver()    # its handshake checks AX trust
             out["channel"] = "launcher"
+            driver = InheritedHelperDriver()    # its handshake checks AX trust
         else:
+            out["channel"] = "direct"
             driver = HelperDriver()             # its ping reports AX trust
             driver.close()
-            out["channel"] = "direct"
         out["trusted"] = True
         # Screen capture is the helper's grant too, and only it can report it.
         shake = getattr(driver, "handshake", None) or {}
@@ -292,9 +345,11 @@ def run_helper_onboarding(narrate=print, *, interactive=True, status=None) -> bo
     """Walk the user through granting the HELPER, not this interpreter."""
     st = helper_status() if status is None else status
     if not st["built"]:
-        narrate("✕ 도우미가 아직 빌드되지 않았어요:")
-        narrate("    helper/build.sh && helper/bundle.sh && launcher/build.sh")
+        _explain_missing_helper(narrate, _helper_installation_guidance())
         return False
+    if st.get("channel") == "direct":
+        narrate(f"○ 서명된 앱 조작(--helper)은 서명된 런처에서 확인하세요. {_launcher_doctor_command()}")
+        return bool(st["trusted"])
     name = st.get("name") or ("Haejo Helper" if st["bundled"] else os.path.basename(st["path"]))
     if st["trusted"]:
         narrate(f"✓ '{name}' 에 권한이 있어요. 파이썬에는 권한이 필요 없습니다.")
