@@ -7,9 +7,23 @@ from urllib.parse import urlsplit
 from playwright.sync_api import sync_playwright
 
 DMG = 'https://github.com/Open330/haejo/releases/download/v1.0.8/Haejo-1.0.8-arm64.dmg'
-SECTIONS = ['direct', 'history', 'flow', 'install', 'faq']
-PAGES = {'ko': '', 'en': 'en/', 'ko_bench': 'benchmarks/', 'en_bench': 'en/benchmarks/'}
+SECTIONS = ['tasks', 'direct', 'history', 'flow', 'install', 'faq']
+GUIDE_SECTIONS = ['start', 'playbooks', 'repeat', 'verify', 'troubleshoot']
+TASKS = ('calculator', 'textedit', 'finder')
+PAGES = {'ko': '', 'en': 'en/', 'ko_guide': 'guide/', 'en_guide': 'en/guide/',
+         'ko_bench': 'benchmarks/', 'en_bench': 'en/benchmarks/'}
 WIDTHS = [320, 360, 390, 768, 1024, 1440, 1600]
+
+
+def copied_prompt(page, prompt_id):
+    button = page.locator(f'button[data-copy="{prompt_id}"]')
+    prompt = page.locator(f'#{prompt_id}')
+    if button.count() != 1 or prompt.count() != 1:
+        return False
+    page.evaluate('delete window.__copied')
+    button.click()
+    return (page.evaluate('window.__copied') == prompt.inner_text().strip()
+            and page.locator('.clipboard-fallback').count() == 0)
 
 
 def audit(url, output, axe_source=None, browser_executable=None):
@@ -43,8 +57,10 @@ def audit(url, output, axe_source=None, browser_executable=None):
             page.on('request', lambda request: requests.append(request.url))
             page.on('console', lambda message: errors.append(message.text) if message.type == 'error' else None)
             response = page.goto(base + path, wait_until='networkidle')
-            home = not name.endswith('bench')
+            home = name in ('ko', 'en')
+            guide = name.endswith('_guide')
             lang = name[:2]
+            other = 'en' if lang == 'ko' else 'ko'
             checks[name + '_http_200'] = response.status == 200
             checks[name + '_lang'] = page.locator('html').get_attribute('lang') == lang
             checks[name + '_one_h1'] = page.locator('h1').count() == 1
@@ -55,9 +71,17 @@ def audit(url, output, axe_source=None, browser_executable=None):
             checks[name + '_hreflang'] = page.locator('link[rel="alternate"]').evaluate_all(
                 '(items)=>["ko","en","x-default"].every(l=>items.some(e=>e.hreflang===l&&e.href.startsWith("https://open330.github.io/haejo/")))')
             switch = page.request.get(page.locator('.nav-side a[hreflang]').evaluate('(a)=>a.href'))
-            checks[name + '_language_switch'] = switch.status == 200 and ('lang="en"' if lang == 'ko' else 'lang="ko"') in switch.text()
-            checks[name + '_download_is_current_release'] = page.locator('a[href*="/releases/download/"]').evaluate_all(
-                '(items, dmg)=>items.length>=2&&items.every(e=>e.href===dmg)', DMG)
+            switch_name = other + ('_guide' if guide else '_bench' if name.endswith('_bench') else '')
+            checks[name + '_language_switch'] = (switch.status == 200 and f'lang="{other}"' in switch.text()
+                                                 and switch.url == base + PAGES[switch_name])
+            if guide:
+                checks[name + '_links_to_install'] = page.locator('.nav-cta').evaluate(
+                    '(e, url)=>e.href===url', base + PAGES[lang] + '#install')
+                checks[name + '_links_to_local_benchmarks'] = page.locator('main a').evaluate_all(
+                    '(links, url)=>links.some(link=>link.href===url)', base + PAGES[lang + '_bench'])
+            else:
+                checks[name + '_download_is_current_release'] = page.locator('a[href*="/releases/download/"]').evaluate_all(
+                    '(items, dmg)=>items.length>=2&&items.every(e=>e.href===dmg)', DMG)
             checks[name + '_images_loaded_with_alt_and_size'] = page.locator('img').evaluate_all(
                 '''async (items) => { for (const e of items) { e.loading = 'eager'; try { await e.decode(); } catch (x) { return false; } }
                     return items.every(e => e.naturalWidth > 0 && e.hasAttribute('alt') && e.width && e.height); }''')
@@ -80,6 +104,13 @@ def audit(url, output, axe_source=None, browser_executable=None):
             if home:
                 checks[name + '_section_order'] = page.locator('main > section[id]').evaluate_all('(items)=>items.map(e=>e.id)') == SECTIONS
                 checks[name + '_header_links_to_sections'] = page.locator('.nav-links a').evaluate_all('(items)=>items.map(e=>e.hash.slice(1))') == SECTIONS
+                checks[name + '_links_to_guide'] = (page.locator('.nav-side a[href="guide/"]').count() == 1
+                                                    and page.locator('main a[href="guide/"]').count() > 0)
+                checks[name + '_task_examples'] = page.locator('#tasks .task-list > .task-card h3').count() == len(TASKS)
+                checks[name + '_calculator_expected_result'] = '408' in page.locator('#tasks').inner_text()
+                for task in TASKS:
+                    checks[f'{name}_copy_task_{task}'] = copied_prompt(page, f'task-{task}-prompt')
+                checks[name + '_film_text_alternative'] = page.locator('#film details.film-summary ol > li').count() == 3
                 checks[name + '_one_film'] = page.locator('.film video').evaluate_all(
                     '(items, lang)=>items.length===1&&items.every(e=>e.controls&&!e.autoplay&&e.preload==="none"&&e.poster.includes("haejo-film."+lang)&&e.getAttribute("aria-label"))', lang)
                 video = page.locator('.film video')
@@ -88,26 +119,20 @@ def audit(url, output, axe_source=None, browser_executable=None):
                 checks[name + '_film_decodes'] = video.evaluate('(e)=>e.duration>30&&e.videoWidth===1920&&!e.error')
                 clip = page.locator('#direct .scene video')
                 checks[name + '_direct_clip_markup'] = clip.evaluate_all(
-                    '(items)=>items.length===1&&items.every(e=>e.autoplay&&e.muted&&e.loop&&e.playsInline&&!e.controls&&e.preload==="metadata"&&e.poster.includes("haejo-direct.poster")&&e.width===1000&&e.height===1010&&e.getAttribute("aria-label")&&[...e.querySelectorAll("source")].every(s=>s.type==="video/mp4"))')
+                    '(items)=>items.length===1&&items.every(e=>!e.autoplay&&e.muted&&!e.loop&&e.playsInline&&e.controls&&e.paused&&e.preload==="metadata"&&e.poster.includes("haejo-direct.poster")&&e.width===1000&&e.height===1010&&e.getAttribute("aria-label")&&[...e.querySelectorAll("source")].every(s=>s.type==="video/mp4"))')
+                clip.evaluate('(e)=>e.play()')
                 page.wait_for_function('()=>document.querySelector("#direct .scene video").readyState>=2')
                 checks[name + '_direct_clip_decodes'] = clip.evaluate('(e)=>e.duration>=8&&e.duration<=15&&e.videoWidth===1000&&e.videoHeight===1010&&!e.error')
                 checks[name + '_direct_clip_fills_scene'] = page.evaluate('''() => { const v = document.querySelector('#direct .scene video').getBoundingClientRect(),
                     s = document.querySelector('#direct .scene').getBoundingClientRect(); return Math.abs(v.width - s.width) < 3 && Math.abs(v.width / v.height - 1000 / 1010) < 0.01; }''')
-                toggle = page.locator('#direct .scene-toggle')
-                toggle.scroll_into_view_if_needed()  # a muted clip starts once it is on screen
-                label = '''(want) => { const v = document.querySelector('#direct .scene video'), b = document.querySelector('#direct .scene-toggle');
-                    return v.paused === want && b.textContent === (want ? b.dataset.play : b.dataset.pause); }'''
-                try:
-                    page.wait_for_function(label, arg=False)
-                    toggle.click()
-                    page.wait_for_function(label, arg=True)
-                    toggle.click()
-                    page.wait_for_function(label, arg=False)
-                    checks[name + '_direct_clip_pauses'] = True
-                except Exception:
-                    checks[name + '_direct_clip_pauses'] = False
+                played = clip.evaluate('(e)=>!e.paused')
+                clip.evaluate('(e)=>e.pause()')
+                checks[name + '_direct_clip_plays_and_pauses'] = played and clip.evaluate('(e)=>e.paused')
                 checks[name + '_direct_caption_names_sources'] = all(word in page.locator('#direct figcaption').inner_text() for word in ('Safari', 'TextEdit'))
-                checks[name + '_no_separate_browser_claim'] = page.evaluate('!/Chromium/i.test(document.body.innerText)')
+                browser_faq = page.locator('#faq-browser').text_content() or ''
+                checks[name + '_native_and_optional_browser_routes'] = (
+                    'Safari' in page.locator('#direct').inner_text()
+                    and all(term in browser_faq for term in ('Safari', 'Chromium', 'haejo web install')))
                 checks[name + '_measured_scope_once'] = page.evaluate('(document.body.innerText.match(/Safari 27\\.2/g)||[]).length===1')
                 checks[name + '_seven_step_flow'] = page.locator('.flow-steps li').count() == 7
                 flow = page.request.get(base + 'assets/expense-entry.flow.json')
@@ -117,15 +142,33 @@ def audit(url, output, axe_source=None, browser_executable=None):
                 checks[name + '_replay_adds_up'] = page.locator('.replay li b').evaluate_all(
                     '(items)=>Math.abs(items.reduce((s,e)=>s+parseFloat(e.textContent.replace(/[^0-9.]/g,"")),0)-20.7)<0.01&&items.length===6')
                 checks[name + '_three_install_steps'] = page.locator('.steps > li').count() == 3
-                copy = page.locator('[data-copy="first-prompt"]')
-                copy.click()
-                checks[name + '_copy_prompt'] = (page.evaluate('window.__copied') == page.locator('#first-prompt').inner_text().strip()
-                    and page.locator('.clipboard-fallback').count() == 0)
+                checks[name + '_copy_prompt'] = copied_prompt(page, 'first-prompt')
+                checks[name + '_first_prompt_is_calculation'] = all(
+                    number in page.locator('#first-prompt').inner_text() for number in ('12', '34'))
+                checks[name + '_uncertain_outcome_answer'] = page.locator('#faq-outcome summary').count() == 1
                 first = page.locator('.faq-list details').first
                 first.locator('summary').click()
                 checks[name + '_faq_opens'] = first.get_attribute('open') is not None
                 checks[name + '_faq_links_benchmarks'] = page.locator('.faq-list a[href="benchmarks/"]').count() == 1
                 first.locator('summary').click()
+            elif guide:
+                checks[name + '_section_order'] = page.locator('main section[id] > h2').evaluate_all(
+                    '(items)=>items.map(e=>e.parentElement.id).filter(id=>id)') == GUIDE_SECTIONS
+                checks[name + '_header_links_to_sections'] = page.locator('.nav-links a').evaluate_all(
+                    '(items)=>items.map(e=>e.hash.slice(1))') == GUIDE_SECTIONS
+                checks[name + '_playbook_topics'] = all(
+                    page.locator(f'#playbooks #{task}').count() == 1 for task in TASKS)
+                checks[name + '_calculator_expected_result'] = '408' in page.locator('#calculator').inner_text()
+                for task in TASKS:
+                    checks[f'{name}_copy_playbook_{task}'] = copied_prompt(page, f'prompt-{task}')
+                checks[name + '_copy_replay_prompt'] = copied_prompt(page, 'prompt-replay')
+                rows = page.locator('#repeat .replay-results tbody tr').evaluate_all(
+                    '(rows)=>rows.map(row=>[...row.cells].slice(0,2).map(cell=>cell.textContent.trim()))')
+                checks[name + '_replay_expected_results'] = rows == [['7 + 8', '15'], ['3 + 9', '12'], ['6 + 7', '13']]
+                checks[name + '_verification_outcomes'] = page.locator('#verify .steps > li').count() == 3
+                diagnostics = page.locator('#troubleshoot code').all_text_contents()
+                checks[name + '_troubleshooting_commands'] = all(
+                    command in diagnostics for command in ('~/.local/bin/haejo doctor --check', 'haejo web status --json'))
             else:
                 checks[name + '_three_measurements'] = page.locator('main table').count() == 3
                 checks[name + '_tables_labelled'] = page.locator('table').evaluate_all(
@@ -182,16 +225,43 @@ def audit(url, output, axe_source=None, browser_executable=None):
         checks['no_script_or_console_errors'] = not errors
         context.close()
 
-        nojs = browser.new_context(java_script_enabled=False, viewport={'width': 390, 'height': 844})
-        fallback = nojs.new_page()
-        fallback.goto(base, wait_until='networkidle')
-        checks['nojs_navigation_visible'] = fallback.locator('.nav-links a').first.is_visible() and not fallback.locator('.menu-button').is_visible()
-        checks['nojs_download_present'] = fallback.locator(f'#install a[href="{DMG}"]').is_visible()
-        checks['nojs_copy_hidden'] = not fallback.locator('[data-copy]').is_visible()
-        checks['nojs_video_controls'] = fallback.locator('.film video').evaluate('(e)=>e.controls')
-        fallback.locator('.faq-list summary').first.click()
-        checks['nojs_faq_works'] = fallback.locator('.faq-list details').first.get_attribute('open') is not None
-        checks['nojs_no_overflow'] = fallback.evaluate('document.documentElement.scrollWidth<=innerWidth')
+        nojs = browser.new_context(java_script_enabled=False, reduced_motion='reduce',
+                                   viewport={'width': 390, 'height': 844})
+        heading_exposed = '''heading => {
+            const box = heading.getBoundingClientRect(), header = document.querySelector('.header').getBoundingClientRect();
+            return box.top >= Math.max(0, header.bottom) && box.bottom <= innerHeight;
+        }'''
+        for lang in ('ko', 'en'):
+            fallback = nojs.new_page()
+            fallback.goto(base + PAGES[lang], wait_until='networkidle')
+            key = f'{lang}_nojs_'
+            checks[key + 'navigation_visible'] = fallback.locator('.nav-links a').first.is_visible() and not fallback.locator('.menu-button').is_visible()
+            checks[key + 'download_present'] = fallback.locator(f'#install a[href="{DMG}"]').is_visible()
+            checks[key + 'copy_hidden'] = fallback.locator('[data-copy]:visible').count() == 0
+            checks[key + 'task_prompts_visible'] = all(fallback.locator(f'#task-{task}-prompt').is_visible() for task in TASKS)
+            checks[key + 'video_controls'] = all(
+                fallback.locator(selector).evaluate('(e)=>e.controls&&!e.autoplay&&e.paused')
+                for selector in ('.film video', '#direct .scene video'))
+            fallback.locator('#film details.film-summary summary').press('Enter')
+            checks[key + 'film_text_opens'] = fallback.locator('#film details.film-summary').get_attribute('open') is not None
+            fallback.locator('.faq-list summary').first.press('Enter')
+            checks[key + 'faq_works'] = fallback.locator('.faq-list details').first.get_attribute('open') is not None
+            checks[key + 'no_overflow'] = fallback.evaluate('document.documentElement.scrollWidth<=innerWidth')
+            fallback.locator('.nav-links a[href="#tasks"]').press('Enter')
+            checks[key + 'task_heading_exposed'] = fallback.locator('#tasks h2').evaluate(heading_exposed)
+            fallback.screenshot(path=str(output / f'{lang}-nojs-home.png'))
+            fallback.locator('.nav-side a[href="guide/"]').press('Enter')
+            fallback.wait_for_url(base + PAGES[lang + '_guide'])
+            checks[key + 'guide_navigation_visible'] = fallback.locator('.nav-links a').first.is_visible()
+            fallback.locator('.nav-links a[href="#repeat"]').press('Enter')
+            checks[key + 'guide_anchor_works'] = urlsplit(fallback.url).fragment == 'repeat'
+            checks[key + 'replay_heading_exposed'] = fallback.locator('#repeat h2').evaluate(heading_exposed)
+            fallback.screenshot(path=str(output / f'{lang}-nojs-guide.png'))
+            checks[key + 'guide_copy_hidden'] = fallback.locator('[data-copy]:visible').count() == 0
+            checks[key + 'guide_prompts_visible'] = all(
+                fallback.locator(f'#prompt-{task}').is_visible() for task in (*TASKS, 'replay'))
+            checks[key + 'guide_no_overflow'] = fallback.evaluate('document.documentElement.scrollWidth<=innerWidth')
+            fallback.close()
         nojs.close()
         browser.close()
 
@@ -204,7 +274,7 @@ def audit(url, output, axe_source=None, browser_executable=None):
                       'axe_violations': {name: [x['id'] for x in value['violations']]
                                          for name, value in accessibility.items() if value['violations']}, 'errors': errors},
                      ensure_ascii=False, indent=2))
-    return all(checks.values())
+    return all(checks.values()) and not any(value['violations'] for value in accessibility.values())
 
 
 def main():

@@ -6,9 +6,9 @@
     <meta name="referrer" content="no-referrer" />
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; media-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'" />
     <meta name="theme-color" content="#f6f4ed" />
-    <meta name="description" content="Haejo lets Claude Code and Codex operate your real Mac apps and your own Safari. Work runs behind the window you are using, everything it did is on record, and a saved Flow replays it next month with no model call." />
+    <meta name="description" content="Use Claude Code and Codex to operate Mac apps and Safari with Haejo. Start with an example, check the result, and save repeatable work as a Flow." />
     <meta property="og:title" content="Haejo — tedious clicks? Just say “해줘.”" />
-    <meta property="og:description" content="Agents operate your real Mac apps and Safari. Everything is on record, and a saved Flow replays it." />
+    <meta property="og:description" content="Use Claude Code and Codex to operate Mac apps and Safari. Try a first task and see how to verify the result." />
     <meta property="og:image" content="https://open330.github.io/haejo/assets/haejo-og.png" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
@@ -31,9 +31,9 @@
         <a class="brand" href="./" aria-label="Haejo"><img src="../assets/haejo-wordmark.svg" alt="Haejo" width="100" height="34" /></a>
         <button class="menu-button" type="button" aria-expanded="false" aria-controls="nav" hidden><span class="bars" aria-hidden="true"></span>Menu</button>
         <nav class="nav" id="nav" aria-label="Main">
-          <div class="nav-links"><a href="#direct">Direct control</a><a href="#history">History</a><a href="#flow">Flow</a><a href="#install">Install</a><a href="#faq">FAQ</a></div>
+          <div class="nav-links"><a href="#tasks">Examples</a><a href="#direct">Control</a><a href="#history">History</a><a href="#flow">Flow</a><a href="#install">Install</a><a href="#faq">FAQ</a></div>
           <div class="nav-side">
-            <a class="quiet" href="https://github.com/Open330/haejo" target="_blank" rel="noopener noreferrer">GitHub</a>
+            <a class="quiet" href="guide/">Guide</a>
             <a class="quiet" href="../" hreflang="ko" lang="ko">한국어</a>
             <a class="nav-cta" href="https://github.com/Open330/haejo/releases/download/v1.0.8/Haejo-1.0.8-arm64.dmg">Download</a>
           </div>
@@ -46,7 +46,7 @@
           <div class="hero-copy">
           <a class="release" href="https://github.com/Open330/haejo/releases/tag/v1.0.8">Haejo 1.0.8 <span>Release notes</span></a>
           <h1>Tedious clicks?<br /><span>Just say “해줘.”</span><small>해줘 (hae-jo) is Korean for “do it for me.”</small></h1>
-          <p class="promise">Haejo lets Claude Code and Codex operate your real Mac apps and your own Safari. You carry on with what you were doing.</p>
+          <p class="promise">Haejo lets Claude Code and Codex click, read and type in Mac apps and Safari. Start with a task whose result you can check yourself.</p>
           <div class="hero-actions">
             <a class="button primary" href="https://github.com/Open330/haejo/releases/download/v1.0.8/Haejo-1.0.8-arm64.dmg">Download for Mac</a>
             <a class="button ghost" href="#film"><svg class="icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><use href="../assets/ui-icons.svg#play"></use></svg>Watch the film</a>
@@ -60,8 +60,58 @@
               <source src="../assets/film/haejo-film.en.mp4" type="video/mp4" />
               <a href="../assets/film/haejo-film.en.mp4">Download the film</a>
             </video>
-            <figcaption><strong>Eight card receipts to enter? “해줘.”</strong><span>40 sec · The expense system is a demo page made for the shoot; the Safari and TextEdit windows are real runs</span></figcaption>
+            <figcaption><strong>Eight card receipts to enter? “해줘.”</strong><span>40 sec · The expense system is a demo page made for the shoot; the Safari and TextEdit windows are real runs</span>
+            <details class="film-summary">
+              <summary>Read the video summary</summary>
+              <ol>
+                <li>Eight sample card receipts are typed field by field into a demo expense page in Safari.</li>
+                <li>Haejo’s history shows the request and the recorded outcome.</li>
+                <li>The saved Flow replays six entries with new values. This replay used zero model calls.</li>
+              </ol>
+            </details>
+            </figcaption>
           </figure>
+        </div>
+      </section>
+
+      <section class="section task-examples" id="tasks">
+        <div class="wrap">
+          <div class="section-head">
+            <div>
+              <p class="label">Examples to try</p>
+              <h2>Start with a result you can check</h2>
+            </div>
+            <div>
+              <p class="lead">Pick a task and paste the request into your connected Claude Code or Codex session. Compare the answer with what the app shows.</p>
+              <p class="tasks-guide"><a class="text-link" href="guide/">Read the guide from first task to replay</a></p>
+            </div>
+          </div>
+          <ul class="task-list" role="list">
+            <li class="task-card">
+              <h3 id="task-calculator-title">Calculate in Calculator</h3>
+              <div class="prompt">
+                <p id="task-calculator-prompt">Calculate 12 × 34 in Calculator and tell me what is shown on the display.</p>
+                <button class="copy" type="button" data-copy="task-calculator-prompt" data-done="Copied" aria-describedby="task-calculator-title" hidden>Copy</button>
+              </div>
+              <p class="task-check"><strong>What to check</strong>Check that both Calculator and the agent show 408.</p>
+            </li>
+            <li class="task-card">
+              <h3 id="task-textedit-title">Draft in TextEdit</h3>
+              <div class="prompt">
+                <p id="task-textedit-prompt">Write “Haejo practice note” in a new TextEdit document and show me the text. Do not save a file.</p>
+                <button class="copy" type="button" data-copy="task-textedit-prompt" data-done="Copied" aria-describedby="task-textedit-title" hidden>Copy</button>
+              </div>
+              <p class="task-check"><strong>What to check</strong>Check the exact words in the new document. This task verifies the visible text.</p>
+            </li>
+            <li class="task-card">
+              <h3 id="task-finder-title">Inspect a folder in Finder</h3>
+              <div class="prompt">
+                <p id="task-finder-prompt">Tell me the name of the Finder folder I have open and the names of the visible items. Do not move or change any files.</p>
+                <button class="copy" type="button" data-copy="task-finder-prompt" data-done="Copied" aria-describedby="task-finder-title" hidden>Copy</button>
+              </div>
+              <p class="task-check"><strong>What to check</strong>Compare the folder and item names in the reply with the open Finder window.</p>
+            </li>
+          </ul>
         </div>
       </section>
 
@@ -70,26 +120,25 @@
           <div class="split">
             <div>
               <p class="label">Direct control</p>
-              <h2>Your window stays put.<br />Work happens behind it.</h2>
-              <p class="lead">Some chores have no API: the company system that is only a form, the setting that is only a button. Haejo reads that screen, clicks and types. Web work opens in your own Safari, already signed in, behind the app you are using.</p>
+              <h2>Work in the background<br />where possible.</h2>
+              <p class="lead">Haejo reads and enters values in apps with buttons and fields. Web work uses your own Safari. Actions available through accessibility run in the background. Some pointer actions can briefly need the front window.</p>
               <h3 class="sr-only">Each web action takes the quietest route first</h3>
-              <ol class="routes"><li><span class="n" aria-hidden="true">1</span><strong>Accessibility, in the background</strong><p>Links, buttons, text fields, menus and date pickers. Your pointer and keyboard stay yours.</p></li><li><span class="n" aria-hidden="true">2</span><strong>Keys sent to that window</strong><p>For fields that only react to key presses. Safari stays behind.</p></li><li><span class="n" aria-hidden="true">3</span><strong>Safari in front, briefly</strong><p>For a menu that opens on pointer-down or on hover. Then the app you were using is in front again.</p></li></ol>
-              <p class="scope">Every result names the route it took. Measured on Safari 27.2 across 22 kinds of page action; 20 finish in the background. <a class="text-link" href="https://github.com/Open330/haejo/blob/main/docs/safari-capability-matrix.md" target="_blank" rel="noopener noreferrer">See the matrix</a></p>
+              <ol class="routes"><li><span class="n" aria-hidden="true">1</span><strong>Accessibility, in the background</strong><p>This is the first route for links, buttons, text fields, menus and date pickers.</p></li><li><span class="n" aria-hidden="true">2</span><strong>Keys sent to that window</strong><p>For fields that only react to key presses. Safari stays behind.</p></li><li><span class="n" aria-hidden="true">3</span><strong>Safari in front, briefly</strong><p>For a menu that opens on pointer-down or on hover. This route returns to the previous app after the action.</p></li></ol>
+              <p class="scope">The measurements record which route each action took. On Safari 27.2, 20 of the 22 tested page actions finished in the background. <a class="text-link" href="https://github.com/Open330/haejo/blob/main/docs/safari-capability-matrix.md" target="_blank" rel="noopener noreferrer">See the matrix</a></p>
             </div>
             <figure class="scene-figure">
               <div class="scene">
-                <video autoplay muted loop playsinline preload="metadata" poster="../assets/direct/haejo-direct.poster.jpg" width="1000" height="1010" aria-label="Clip: your report stays in the front window while, in the Safari window behind it, Haejo fills in the fields of an expense form one by one.">
+                <video controls muted playsinline preload="metadata" poster="../assets/direct/haejo-direct.poster.jpg" width="1000" height="1010" aria-label="Clip: your report stays in the front window while, in the Safari window behind it, Haejo fills in the fields of an expense form one by one.">
                   <source src="../assets/direct/haejo-direct.mp4" type="video/mp4" />
                 </video>
                 <div class="scene-bar"><span class="scene-chip"><img src="../assets/haejo-logo.svg" alt="" width="20" height="20" />Working in Safari</span></div>
                 <span class="win-tag back">Typing in the background</span>
                 <span class="win-tag front">Your window</span>
-                <button class="scene-toggle" type="button" data-pause="Pause" data-play="Play" hidden>Pause</button>
               </div>
               <figcaption class="scope">10 seconds. The Safari window is real captures, one after each input, taken while another app was in front; the expense system is a demo page made for the shoot. The report in front is a capture of a TextEdit note written for the shoot. The arrangement of the two windows and the labels are composed. The demo page and the note are in Korean.</figcaption>
             </figure>
           </div>
-          <ul class="abilities"><li><h3>Tabs</h3><p>Picks an open tab by its title and works in that page.</p></li><li><h3>File attachments</h3><p>Puts the files you name into the page’s file control and checks the name the page shows. Safari is in front for under a second while the file is picked.</p></li><li><h3>Page scripts <small>optional</small></h3><p>Allow it in Safari’s Developer settings and Haejo also reads and fills tabs that are not showing.</p></li><li><h3>Mac apps</h3><p>TextEdit, Finder, Calculator: apps you work through menus and buttons are handled the same way.</p></li></ul>
+          <ul class="abilities"><li><h3>Tabs</h3><p>Picks an open tab by its title and works in that page.</p></li><li><h3>File attachments</h3><p>Puts the files you name into the page’s file control and checks the filename shown. Safari may briefly come to the front while picking a file.</p></li><li><h3>Page scripts <small>optional</small></h3><p>With Safari’s Developer setting and macOS Automation permission enabled, supported read and fill actions can run in background tabs.</p></li><li><h3>Mac apps</h3><p>TextEdit, Finder, Calculator: apps you work through menus and buttons are handled the same way.</p></li></ul>
         </div>
       </section>
 
@@ -98,9 +147,9 @@
           <div class="section-head">
             <div>
               <p class="label">History</p>
-              <h2>Everything it did,<br />on record.</h2>
+              <h2>See how the work<br />ended.</h2>
             </div>
-            <p class="lead">One request becomes one task. Open the history in the Haejo app to see which app it used, what it did and why, call by call, and how each one ended.</p>
+            <p class="lead">When logging is on, the Haejo app’s history shows the target app, actions, outcome and duration of supported runs. If an action was sent and its result could not be verified, check the target app before deciding whether to try it again.</p>
           </div>
           <figure class="shot">
             <a href="../assets/haejo-activity.png" target="_blank" rel="noopener" aria-label="Open the history screenshot at full size">
@@ -111,7 +160,7 @@
             </a>
             <figcaption class="scope">The history page in the Haejo app, with sample tasks. The app’s interface is in Korean.</figcaption>
           </figure>
-          <ul class="facts"><li><strong>For every task</strong><p>What was asked and what the goal was.</p></li><li><strong>For every call</strong><p>Why it was made, what it did, how it ended and how long it took.</p></li><li><strong>Kept on this Mac</strong><p>Choose 7, 30 or 90 days of retention. The record holds what was done and why; screen contents and typed values stay out of it.</p></li></ul>
+          <ul class="facts"><li><strong>For every task</strong><p>What was asked and what the goal was.</p></li><li><strong>For every call</strong><p>Why it was made, what it did, how it ended and how long it took.</p></li><li><strong>Kept on this Mac</strong><p>Choose 7, 30 or 90 days of retention. Automatic history excludes screen contents and field values. Detailed traces you enable yourself can contain screen data.</p></li></ul>
         </div>
       </section>
 
@@ -121,10 +170,10 @@
             <div>
               <p class="label">Flow</p>
               <h2>Do it once.<br />Replay it next month.</h2>
-              <p class="lead">Save a finished task as a Flow. Next time, hand it the new values and Haejo runs the same steps and checks the result. Replay makes no model calls.</p>
+              <p class="lead">Run the task once and verify the result. If the same steps will recur, save them as a Flow. Next time, supply new values and replay the saved steps and checks. Ordinary replay calls no model.</p>
               <dl class="stats"><div><dt>Model calls</dt><dd>0<small></small></dd></div><div><dt>Six December expenses replayed</dt><dd>20.7<small>s</small></dd></div></dl>
               <p class="scope">Measured replaying December’s six expenses in the film.</p>
-              <p class="flow-note">If the screen has changed and a button cannot be found, a run with auto-repair on has the agent fix that one step and carries on. <a class="text-link" href="../assets/expense-entry.flow.json" target="_blank" rel="noopener">View the Flow file</a></p>
+              <p class="flow-note">Writing the first Flow uses your agent’s model. Optional auto-repair can also call a model and attempts recovery only for supported failures. <a class="text-link" href="../assets/expense-entry.flow.json" target="_blank" rel="noopener">View the Flow file</a></p>
             </div>
             <div class="flow-panel">
               <section class="card-ink" aria-labelledby="flow-card-title">
@@ -155,13 +204,13 @@
                   <p class="scope">Version 1.0.8 · 68.0 MB · Apple Silicon · macOS 27.0 or later · <a class="text-link" href="https://github.com/Open330/haejo/releases/tag/v1.0.8" target="_blank" rel="noopener noreferrer">Release notes</a></p>
                 </li>
                 <li>
-                  <h3>Allow two permissions</h3>
-                  <p>In the Haejo window, press 설정 열기 (Open Settings) next to each item; a small guide opens beside System Settings. App control goes to Haejo Helper. Screen capture goes to Haejo and is optional.</p>
+                  <h3>Allow app control</h3>
+                  <p>Next to app control, choose 설정 열기 (Open Settings) and allow Haejo Helper. You can also allow screen capture for Haejo when a task needs an image of a window.</p>
                 </li>
                 <li>
                   <h3>Run your first task</h3>
-                  <p>Opening the app connects Haejo to Claude Code and Codex. Press 첫 작업 시작 (Start first task) and the agent writes a welcome note in TextEdit and checks it. After that, just ask.</p>
-                  <div class="prompt"><p id="first-prompt">Enter this month’s eight card receipts into the expense system.</p><button class="copy" type="button" data-copy="first-prompt" data-done="Copied" hidden>Copy</button></div>
+                  <p>Check the agent connection. If needed, choose 에이전트에 연결 (Connect to agent). Choose 첫 작업 시작 (Start first task) to write a sample note in a new TextEdit document and verify the visible text. After that, try the calculation below.</p>
+                  <div class="prompt"><p id="first-prompt">Calculate 12 × 34 in Calculator and tell me what is shown on the display.</p><button class="copy" type="button" data-copy="first-prompt" data-done="Copied" hidden>Copy</button></div>
                 </li>
               </ol>
             </div>
@@ -185,8 +234,40 @@
             <h2>Good to know.</h2>
             <p class="faq-more">Something else? <a class="text-link" href="https://github.com/Open330/haejo/issues" target="_blank" rel="noopener noreferrer">Ask on GitHub</a></p>
           </div>
-          <div class="faq-list"><details><summary>Does it work with both Claude and Codex?</summary><p>Yes. Opening the Haejo app connects the <code>haejo</code> command and skill to Claude Code and Codex. A saved Flow replays the same way whichever agent wrote it.</p></details><details><summary>Which browser does web work use?</summary><p>Your own Safari, with the accounts you are signed in to and the tabs you have open, behind the app you are using. There is nothing to install in the browser.</p></details><details><summary>Where is the history stored?</summary><p>Only on this Mac; nothing is uploaded. Choose 7, 30 or 90 days of retention, and turn recording off or delete the stored records in Settings.</p></details><details><summary>Does replaying a Flow really use no model?</summary><p>Replaying a saved Flow makes zero model calls. Writing a Flow the first time uses your agent’s model, and so does auto-repair when it is on and the screen has changed.</p></details><details><summary>Can several agents work on one Mac at the same time?</summary><p>Yes. Each task holds the apps and windows it is using; another task waits its turn in arrival order or works in a different window meanwhile. One task at a time uses the front of the screen, and the app you were using comes back when it ends.</p></details>
-<details><summary>What do I need?</summary><p>An Apple Silicon Mac on macOS 27.0 or later, plus Claude Code or Codex. Windows support is experimental and Intel Macs are not supported. The app’s interface is in Korean.</p></details><details><summary>How does it compare with an agent’s built-in computer use?</summary><p>Run side by side with Codex’s built-in computer use on the same three tasks, Haejo used 51.1% fewer input tokens on the newest model, Sol 6.2, and 47.0% fewer on Sol 6.1. Conditions and full numbers are on the <a href="benchmarks/">benchmarks page</a>.</p></details></div>
+          <div class="faq-list">
+            <details id="faq-agents">
+              <summary>Does it work with both Claude and Codex?</summary>
+              <p>Claude Code and Codex can both use the <code>haejo</code> command and skill. Check the agent connection in Haejo first. The same Flow can be replayed regardless of which agent wrote it.</p>
+            </details>
+            <details id="faq-browser">
+              <summary>When should I use Safari or separate Chromium?</summary>
+              <p>Use your own Safari for work in your open tabs and signed-in accounts. For web features that require separate Chromium, download that runtime with <code>haejo web install</code>. The separate browser has its own session and tabs.</p>
+            </details>
+            <details id="faq-history">
+              <summary>Where is the history stored?</summary>
+              <p>Automatic access history is stored on this Mac and is never uploaded automatically. In Settings, choose 7, 30 or 90 days of retention, turn recording off or delete stored records.</p>
+            </details>
+            <details id="faq-models">
+              <summary>When does a model get called?</summary>
+              <p>Ordinary Flow replay makes no model calls. Creating a Flow or using the optional auto-repair feature can call a model.</p>
+            </details>
+            <details id="faq-outcome">
+              <summary>Can I try again if the result is uncertain?</summary>
+              <p>If the run stopped before input, fix the cause and check the target before trying again. If you cannot tell whether a save or submission happened, check the file or receiving site’s records first. Repeating an uncertain action can create a duplicate.</p>
+            </details>
+            <details id="faq-parallel">
+              <summary>Can several agents work on one Mac at the same time?</summary>
+              <p>A task holds its app and window. Other tasks can wait their turn or work in a different window. Only one task can use the front of the screen at a time.</p>
+            </details>
+            <details id="faq-requirements">
+              <summary>What do I need?</summary>
+              <p>An Apple Silicon Mac on macOS 27.0 or later, plus Claude Code or Codex. The Mac download on this page does not support Windows or Intel Macs.</p>
+            </details>
+            <details id="faq-comparison">
+              <summary>How does it compare with an agent’s built-in computer use?</summary>
+              <p>Run side by side with Codex’s built-in computer use on the same three tasks, Haejo used 51.1% fewer input tokens on Sol 6.2 and 47.0% fewer on Sol 6.1. Conditions and full numbers are on the <a href="benchmarks/">benchmarks page</a>.</p>
+            </details>
+          </div>
         </div>
       </section>
 
