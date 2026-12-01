@@ -174,7 +174,7 @@ def activate(root=None):
         return True
     root = Path(root) if root is not None else directory()
     current = status(root)
-    if not current['ready']:
+    if not current['installed'] or current['python'] != python_tag():
         return False
     site = str(root/'site')
     if site not in sys.path:

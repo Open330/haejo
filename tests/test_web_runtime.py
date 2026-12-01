@@ -114,8 +114,6 @@ class WebRuntime(unittest.TestCase):
             self.assertTrue(state['installed'])
             self.assertFalse(state['ready'])
             self.assertIn(str(expected), state['reason'])
-            with mock.patch.object(importlib.util, 'find_spec', return_value=None):
-                self.assertFalse(web_runtime.activate(self.root))
             fake_executable(expected, 0o600)
             if os.name == 'posix':
                 self.assertFalse(web_runtime.status(self.root)['ready'])
