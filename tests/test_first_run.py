@@ -167,6 +167,24 @@ class FirstRunTests(unittest.TestCase):
         r, _, execute = self.run_case(create_ok=False, after=OLD)
         self.assertEqual('new_document', r['stage']); self.assertEqual(1, execute.call_count)
 
+    def test_unavailable_initial_window_identity_explains_no_document_input(self):
+        incomplete = observation(OLD)
+        incomplete['window_identity']['windows'] = []
+        cases = (
+            ('window_list_unavailable', {'type': 'error', 'error': 'window_list_unavailable'}),
+            ('window_identity_unavailable', {'type': 'error', 'error': 'window_identity_unavailable'}),
+            ('window_identity_unavailable', incomplete),
+        )
+        for error, before in cases:
+            with self.subTest(error=error, response=before['type']):
+                result, _, execute = self.run_case(before=before)
+                self.assertEqual(('failed', 'observe', error, 'not_started'),
+                    tuple(result[key] for key in ('status', 'stage', 'error', 'effect')))
+                self.assertIn('TextEdit이 응답하는지', result['hint'])
+                self.assertIn('저장하지 않은 작업', result['hint'])
+                self.assertNotIn('Keep.txt', str(result))
+                execute.assert_not_called()
+
     def recovery_case(self, reads, creation, *, activate=None):
         driver = Mock()
         driver.observe.side_effect = reads

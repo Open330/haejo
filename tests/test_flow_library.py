@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
+from unittest.mock import patch
 
 from haejo import flow_library as L
 from haejo.store import FlowStore
@@ -137,6 +138,17 @@ class FlowLibraryTests(unittest.TestCase):
             self.assertEqual(3, len(json.loads(out.getvalue())['flows']))
         finally:
             store_module.default_directory = original
+
+    def test_subcommand_help_does_not_read_or_save_flows(self):
+        from haejo import cli
+        with patch.object(L, 'detail') as detail, patch.object(L, 'import_file') as save:
+            for verb in ('show', 'save'):
+                for flag in ('-h', '--help'):
+                    with self.subTest(verb=verb, flag=flag), redirect_stdout(io.StringIO()) as out:
+                        self.assertEqual(0, cli.main(['flows', verb, flag]))
+                        self.assertIn(f'haejo flows {verb} <', out.getvalue())
+            detail.assert_not_called()
+            save.assert_not_called()
 
 
 @unittest.skipUnless(sys.platform == 'darwin' and shutil.which('swiftc'), 'AppKit required')

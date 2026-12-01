@@ -73,6 +73,22 @@ class Version(unittest.TestCase):
                 {'HaejoReleaseTag': 'v1.0.0-rc.48', 'HaejoSourceCommit': '0123456789abcdef'}))
             self.assertEqual('haejo 1.0.0-rc.48 (0123456)', cli.version_text(module))
 
+    def test_version_classifies_the_module_location_instead_of_the_cwd(self):
+        from pathlib import Path
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as folder, \
+             mock.patch('importlib.metadata.version', return_value='1.0.9rc2'):
+            checkout = Path(folder) / 'source'
+            package = checkout / '.venv/lib/python3.14/site-packages'
+            package.mkdir(parents=True)
+            (checkout / 'pyproject.toml').write_text('[project]\nname = "haejo-runtime"\n')
+            (package / 'pyproject.toml').write_text('[project]\nname = "another-project"\n')
+            self.assertEqual('haejo 1.0.9rc2 (source checkout)',
+                             cli.version_text(checkout / 'haejo/cli.py'))
+            self.assertEqual('haejo 1.0.9rc2 (installed package)',
+                             cli.version_text(package / 'haejo/cli.py'))
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -254,7 +254,11 @@ def execute(registration, *, confirm, wrap_driver=lambda driver: driver):
 
 
 def main(argv, *, wrap_driver=lambda driver: driver):
-    parser = argparse.ArgumentParser(prog='haejo web-upload')
+    parser = argparse.ArgumentParser(
+        prog='haejo web-upload',
+        epilog='Use --journal-dir /absolute/private/run-directory on macOS '
+               'to prevent sending again after an interrupted run.',
+    )
     parser.add_argument('config')
     parser.add_argument('--scope', required=True)
     parser.add_argument('--check', action='store_true')
@@ -281,10 +285,11 @@ def main(argv, *, wrap_driver=lambda driver: driver):
                     return False
                 return input('Upload these files to this receiver? [y/N] ').strip().lower() == 'y'
             from . import web_runtime
-            if not web_runtime.activate():
-                # Say what to run next; a refusal alone left the missing download unnamed.
+            readiness = web_runtime.headless_readiness()
+            if not readiness['ready'] or not web_runtime.activate():
                 result = {'ok': False, 'error': 'web_runtime_missing', 'effect': 'not_started',
-                          'next': 'haejo web install'}
+                          'reason': readiness.get('reason', 'Playwright is not importable'),
+                          'next': readiness.get('next', web_runtime.INSTALL_COMMAND)}
             else:
                 result = execute(registration, confirm=confirm, wrap_driver=wrap_driver)
     except Exception as error:

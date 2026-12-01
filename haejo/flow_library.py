@@ -339,7 +339,7 @@ def main(argv: list[str]) -> int:
                 _print_entry(entry)
             return 0
         verb, rest = args[0], args[1:]
-        if verb in ('-h', '--help', 'help'):
+        if verb in ('-h', '--help', 'help') or rest[:1] in (['-h'], ['--help']):
             print(USAGE)
             return 0
         if verb == 'show' and len(rest) == 1:

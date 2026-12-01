@@ -199,11 +199,31 @@ def command_help(command, args):
 
 
 def _specific_help(command, args):
+    if command == "doctor":
+        return (
+            "usage: haejo doctor [--check] [--json]\n"
+            "Check Mac app-control permission and desktop session readiness. "
+            "Screen recording and Keychain are optional.\n"
+            "Without flags, guide permission setup. --check reports without opening settings. "
+            "--json also checks without opening settings and emits one JSON object.\n"
+            "Exit codes: 0 ready, 1 required check failed, 2 usage/platform, 3 sandboxed.\n"
+            "For the optional Playwright/Chromium runtime, use haejo web status --json."
+        )
     if command == "show":
         return (
             'usage: haejo show <name | flow.json> [--compact]\n'
             'Inspect replayable Flow JSON without changing the saved file.\n'
             '--compact omits parser defaults and indentation for agent context.'
+        )
+    if command == "eval":
+        return (
+            'usage: haejo eval [SCENARIO ...] [--offline] [--preview] [--report PATH] [--foreground]\n'
+            '       haejo eval --product-comparison [OPTIONS]\n'
+            'Evaluation fixtures require a source checkout and are absent from the wheel.\n'
+            'From the checkout, use .venv/bin/python examples/eval.py --help for all scenario options\n'
+            'or .venv/bin/python examples/product_comparison.py --help for comparison options.\n'
+            'Preview an offline run with .venv/bin/python examples/eval.py --offline --preview.\n'
+            'Use the signed launcher for native scenarios and product comparison.'
         )
     if command == "batch":
         return (
@@ -239,7 +259,7 @@ def _specific_help(command, args):
             "exec_command tty=true, yield_time_ms=1000; wait for observation and\n"
             "HAEJO_SESSION_READY. write_stdin: one compact Flow JSON line + newline, yield_time_ms=5000.\n"
             "Poll the same session. One flow then exit. --document pins one TextEdit file.\n"
-            "--overview shows named regions. Send {\"observation_region\":<index>} to inspect one.\n"
+            "--overview shows named regions. Follow the session prompt to inspect one by index.\n"
             "Use run --yes for steps the user already approved; use observe for a read-only check. "
             "Use run for judgment. Schema example: haejo session --help --example."
         )

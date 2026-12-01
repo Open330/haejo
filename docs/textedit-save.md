@@ -132,6 +132,12 @@ token으로 동일 계약을 구현해야 한다. helper 사용 중 Python/PyObj
 독립적으로 다시 확인한다. RTF range export나 확장자는 원본 파일 형식의 증거가 아니다. 관측된 첨부가
 있으면 지원하지 않으며, 빈 AX 첨부 목록도 첨부 전체가 없다는 증명으로 보고하지 않는다.
 
+비활성화된 Format 메뉴만 일반 텍스트를 가리킬 때는, 이미 같은 문서에 연결된 경로가
+RTF 헤더가 있는 일반 파일인 경우에만 저장 대화상자 준비를 시작할 수 있다. 저장 버튼을
+누르기 전에 같은 파일 identity와 문서 본문을 다시 확인하고, 관측된 저장 버튼과 같은
+패널에서 RTF 선택을 확인해야 한다. 활성 메뉴가 일반 텍스트를 보고하거나 원본 파일이
+교체되면 저장을 중단한다.
+
 개발 중인 `SnapshotDriver`는 위 계약을 기존 네이티브 reader로 합성한다. 필요한
 capability가 모두 있을 때만 활성화하며, 본문·문서 경로를 앞뒤로 다시 읽는다.
 저장 직전에는 `document_snapshot_for_commit(..., event=event)`가 event의
@@ -145,6 +151,17 @@ capability가 모두 있을 때만 활성화하며, 본문·문서 경로를 앞
 AXDocument 목적지가 일치하고, 실제 RTF를 textutil로 읽은 텍스트가 초기 본문과
 정확히 일치해야 receipt를 발급한다. 실행 후 관측값을 기대 본문으로 바꾸지 않는다.
 실패 후 자동 재저장하지 않는다.
+
+`menu_preparation_failed`와 `effect=not_started`가 **저장 창을 여는 첫 단계**에
+함께 표시되면 Save As 메뉴 명령을 보내기 전에 중단된 것이다. `window observation
+or process changed`는 창이나 앱의 이전 관측을 다시 쓸 수 없다는 뜻이다. `user focus
+query failed`는 다른 앱 전환 등의 상황에서 현재 포커스를 확인하지 못했다는 뜻이다.
+TextEdit에서 원본 문서가 여전히 열려 있고 저장 대화상자가 없는지 확인한다. 앱 전환이
+끝난 뒤 같은 문서를 선택하고 새로 실행한다. `target_busy`가 표시되면 해당 창을 쓰던
+작업이 끝난 뒤 시도한다.
+
+`effect=unknown`이거나 최종 저장 단계까지 도달했다면 대상 파일과 TextEdit 문서 경로를
+먼저 확인한다. 저장 여부를 확인하는 동안 같은 Save As를 다시 보내지 않는다.
 
 prepare는 `SavePanelCommitPreparation`을 반환한다. 이 호스트 객체는 해당 이벤트·
 동작 digest·관측 ID에 패널 token과 원래 receipt context를 결합한다. replay와 일반

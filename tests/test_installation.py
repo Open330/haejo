@@ -101,6 +101,18 @@ class InstallationTests(unittest.TestCase):
             self.assertEqual(cli.main(['eval', '--offline']), 2)
             self.assertIn('소스 checkout', output.getvalue())
 
+    def test_installed_eval_help_exits_without_loading_the_evaluator(self):
+        from haejo import cli
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(cli, '__file__', str(Path(directory) / 'haejo/cli.py')), \
+                patch('runpy.run_path') as run:
+            for options in (['--help'], ['--product-comparison', '--help']):
+                with self.subTest(options=options), contextlib.redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(cli.main(['eval', *options]), 0)
+                    self.assertIn('usage: haejo eval', output.getvalue())
+                    self.assertIn('source checkout', output.getvalue())
+            run.assert_not_called()
+
     @unittest.skipUnless(os.environ.get('HAEJO_TEST_WHEEL_INSTALL') == '1',
                          'opt-in: builds and installs an isolated wheel')
     def test_built_wheel_installs_outside_checkout_and_help_is_portable(self):
@@ -143,6 +155,12 @@ class InstallationTests(unittest.TestCase):
             executable = environment / ('Scripts/haejo.exe' if os.name == 'nt' else 'bin/haejo')
             result = execute([str(executable), '--help'])
             self.assertIn('Usage:', result.stdout)
+            result = execute([str(executable), 'eval', '--help'])
+            self.assertIn('usage: haejo eval', result.stdout)
+            self.assertIn('source checkout', result.stdout)
+            version = tomllib.loads((source / 'pyproject.toml').read_text())['project']['version']
+            result = execute([str(executable), '--version'])
+            self.assertEqual(f'haejo {version} (installed package)', result.stdout.strip())
             result = execute([str(python), '-I', '-m', 'haejo.cli', '--help'])
             self.assertIn('Usage:', result.stdout)
             if os.name=='posix':

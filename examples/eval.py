@@ -114,7 +114,7 @@ def scenario_contract_policy():
                         destination=Destination(kind="third_party",
                                                 identity="x")), "confirm"),
         (SafetyContract(effects=["credential"],
-                        data_classes=["credential"]), "handoff"),
+                        data_classes=["credential"]), "confirm"),
         (SafetyContract(effects=["read"]), "none"),
         # unknown meaning must BLOCK, not fall back to asking the user
         (SafetyContract(effects=["delete"],
@@ -122,7 +122,29 @@ def scenario_contract_policy():
         # a malformed contract must not read as safe
         (SafetyContract(effects=["nonsense"]), "blocked"),
     ]
-    return all(policy(c).risk == exp for c, exp in cases)
+    for contract, expected in cases:
+        actual = policy(contract).risk
+        assert actual == expected, f"{contract.effects}: expected {expected}, got {actual}"
+
+    from dataclasses import replace
+    from haejo.credential_runtime import CredentialAuthorization
+
+    origin = "https://login.example.test"
+    plan = {"target": "com.apple.Safari", "origin": origin,
+            "fields": [{"name": "password"}]}
+    delegated = CredentialAuthorization(plan, "password")
+    credential = SafetyContract(
+        effects=["credential"], data_classes=["credential"], reversibility="reversible",
+        resource=Resource(object_identity="password", scope="entry"),
+        destination=Destination(kind="same_origin", identity=origin))
+    other_origin = replace(credential, destination=Destination(
+        kind="same_origin", identity="https://other.example.test"))
+    other_field = replace(credential, resource=Resource(object_identity="pin", scope="entry"))
+    assert policy(credential, credential_authority=delegated).risk == "preapproved"
+    assert policy(credential, credential_authority=plan).risk == "confirm"
+    assert policy(other_origin, credential_authority=delegated).risk == "confirm"
+    assert policy(other_field, credential_authority=delegated).risk == "confirm"
+    return True
 
 
 def scenario_authorization_never_falls():
@@ -2587,55 +2609,62 @@ def scenario_a_check_covers_only_what_it_checked():
 
 
 def scenario_a_handoff_is_not_one_more_yes():
-    """Not everything above `none` is the same question.
-
-    A confirm asks the person to agree; a handoff is the person doing it
-    themselves, and blocked means we could not say what would happen. The screen
-    loop sent all three to the one approval callback, so a yes there covered a
-    step nobody is allowed to approve."""
+    """A matching request reaches confirmation before sensitive input can run."""
+    from haejo.contract import Envelope
     from haejo.general import run
 
-    class Sensitive:
+    class Screen:
+        def __init__(self, control):
+            self.control = control
+            self.dispatches = 0
+
         def identity(self, t):
             return t
 
         def observe(self, target, mode="tree_full", require_window=True):
             return {"type": "observation", "obs_id": "o",
-                    "tree": ("0 Window  Title: T\n"
-                             "  1 TextField  Title: 비밀번호\n")}
+                    "tree": f"0 Window  Title: T\n  1 {self.control}\n"}
 
         def act(self, *a, **k):
+            self.dispatches += 1
             raise AssertionError("실행되면 안 됩니다")
-
-        def wait_until(self, target, pred, timeout_ms=8000):
-            return self.observe(target)
 
     def ask_here(goal, cands, done):
         return {"done": False, "expect": None,
-                "actions": [{"pick": 0, "do": "set_value", "value": "hunter2",
+                "actions": [{"pick": 0, "do": "set_value", "value": "synthetic-eval-value",
                              "candidate": cands[0], "why": "로그인"}]}
-
-    # Yes to everything: it still must not carry a handoff.
-    r = run(Sensitive(), "x", "로그인해줘", ask_here, approve=lambda _w: True)
-
-    # And an effect the request never covered is refused for a different
-    # reason — not because it is dangerous, but because it is a different
-    # request. The default envelope covers looking and typing into the thing in
-    # front of you; deleting stored mail is not that.
-    class Destructive(Sensitive):
-        def observe(self, target, mode="tree_full", require_window=True):
-            return {"type": "observation", "obs_id": "o",
-                    "tree": "0 Window  Title: T\n  1 Button  Title: 메일 삭제\n"}
 
     def click_it(goal, cands, done):
         return {"done": False, "expect": None,
                 "actions": [{"pick": 0, "do": "click", "candidate": cands[0],
                              "why": "지움"}]}
 
-    out = run(Destructive(), "x", "메일 보여줘", click_it,
-              approve=lambda _w: True)
-    return (not r.ok and "직접" in r.why
-            and not out.ok and "범위를 벗어납니다" in out.why)
+    credential = Screen("TextField  Title: 비밀번호")
+    delete = Screen("Button  Title: 메일 삭제")
+    prompts = []
+
+    def approve(description):
+        prompts.append(description)
+        return True
+
+    for screen, goal, planner in [(credential, "로그인해줘", ask_here),
+                                   (delete, "메일 보여줘", click_it)]:
+        result = run(screen, "x", goal, planner, approve=approve)
+        assert not result.ok and "범위를 벗어납니다" in result.why, result.why
+        assert screen.dispatches == 0 and not result.events, "out-of-scope input reached dispatch"
+        assert not prompts, "out-of-scope input reached approval"
+
+    def decline(description):
+        prompts.append(description)
+        return False
+
+    goal = "전달한 비밀번호를 입력해줘"
+    scope = Envelope(quote=goal, allows=frozenset({"read", "write_ephemeral", "credential"}))
+    result = run(credential, "x", goal, ask_here, envelope=scope, approve=decline)
+    assert not result.ok and "진행하지 않았습니다" in result.why, result.why
+    assert len(prompts) == 1, "credential input did not request exactly one confirmation"
+    assert credential.dispatches == 0 and not result.events, "declined input reached dispatch"
+    return True
 
 
 def scenario_done_is_where_it_stopped_not_that_it_worked():
@@ -2696,11 +2725,18 @@ def scenario_an_envelope_comes_from_the_words():
     # policy's own floors do not move for any of them.
     out_of_range = not save.admits({"transmit"})
     still_asks = policy(save.contract_for({"transmit"}, "메일")).risk
-    handed_off = policy(save.contract_for({"credential"}, "비밀번호")).risk
+    credential_scope = Envelope(
+        quote="전달한 비밀번호를 입력해줘",
+        allows=frozenset({"read", "write_ephemeral", "credential"}))
+    credential_confirmation = policy(
+        credential_scope.contract_for({"credential"}, "비밀번호")).risk
     # And with no reading there is no envelope: looking and typing, no more.
     m = Envelope.minimal()
     return (asked == "preapproved" and out_of_range
-            and still_asks == "confirm" and handed_off == "handoff"
+            and still_asks == "confirm"
+            and not save.admits({"credential"})
+            and credential_scope.admits({"credential"})
+            and credential_confirmation == "confirm"
             and m.admits({"read", "write_ephemeral"})
             and not m.admits({"write_persistent"}))
 
@@ -3802,13 +3838,15 @@ def scenario_resolver_honesty():
 
 
 def scenario_browser_backend():
-    """Same replay engine, over the web via the OPTIONAL Playwright/CDP backend.
-    Skips (not fails) when the optional `web` extra isn't installed."""
-    try:
-        import playwright  # noqa: F401
-        from haejo.browser import BrowserDriver
-    except Exception:
-        return "선택 의존성 web(playwright) 미설치"
+    """Run real replay when the optional Playwright browser is available."""
+    from haejo.web_runtime import headless_readiness
+
+    browser = headless_readiness()
+    if not browser["ready"]:
+        reason = browser.get("reason", "선택 의존성 Playwright·Chromium 미설치")
+        return f"{reason} · {browser['next']}"
+
+    from haejo.browser import BrowserDriver
     from haejo.flow import Flow, Step, Selector, Postcondition, replay
     from haejo.contract import Resource, SafetyContract
     PAGE = ("data:text/html,<h1>Sign up</h1>"
@@ -3823,7 +3861,8 @@ def scenario_browser_backend():
                      resource=Resource(scope="entry"), reversibility="reversible"),
                  postcondition=Postcondition(field=Selector(role="textbox", title="email"),
                                              attribute="Value", equals="a@b.com"))])
-        return replay(d, f).ok
+        require_replay(replay(d, f), "browser_backend")
+        return True
     finally:
         d.close()
 
@@ -3833,17 +3872,20 @@ def scenario_safety_classifier():
         # English
         ({"name": "click"}, "Button Title: Delete Account", "confirm"),
         ({"name": "click"}, "Button Title: Log In", "preapproved"),
-        ({"name": "type_text"}, "TextField Title: Password", "handoff"),
+        ({"name": "type_text"}, "TextField Title: Password", "confirm"),
         ({"name": "click"}, "Button Identifier: Seven", "none"),
         # Korean (product is Korean-first — must not silently pass these)
         ({"name": "click"}, "Button Title: 결제하기", "confirm"),
         ({"name": "click"}, "Button Title: 삭제", "confirm"),
         ({"name": "click"}, "Button Title: 전송", "confirm"),
         ({"name": "click"}, "Button Title: 로그인", "preapproved"),
-        ({"name": "set_value"}, "TextField Title: 카드 번호", "handoff"),
-        ({"name": "set_value"}, "TextField Title: 비밀번호", "handoff"),
+        ({"name": "set_value"}, "TextField Title: 카드 번호", "confirm"),
+        ({"name": "set_value"}, "TextField Title: 비밀번호", "confirm"),
     ]
-    return all(classify(a, l)[0] == exp for a, l, exp in cases)
+    for action, label, expected in cases:
+        actual, _ = classify(action, label)
+        assert actual == expected, f"{label}: expected {expected}, got {actual}"
+    return True
 
 
 def scenario_native_document_text():
@@ -3932,7 +3974,9 @@ def _native_document_text_run(fixture_arg):
     root = Path(__file__).resolve().parents[1]
     output = root / 'reviews/2026-09-19' / f'native-document-text-{time.time_ns()}.json'
     report = {'ui_actions': 0, 'passed': False}
-    with output.open('x') as stream:
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with os.fdopen(os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600),
+                   'w', encoding='utf-8') as stream:
         audit = ProcessInputAudit(strategy='application_frontmost', interval=.005,
                                   ready_samples=3, startup_timeout=10, stop_timeout=3)
         try:
@@ -3956,9 +4000,16 @@ def _native_document_text_run(fixture_arg):
                 assert first.get('text_complete') is True, first
                 assert first.get('document_path') == expected_path, first
                 assert first.get('text') == expected_text, 'fixture body mismatch'
-                second = driver.document_text('com.apple.TextEdit', first['document_token'])
+                token = first.get('document_token')
+                assert isinstance(token, str) and token, 'fixture did not return a document token'
+                second = driver.document_text('com.apple.TextEdit', token)
                 report['second'] = second
-                assert second == first, 'pinned document observation changed'
+                assert second.get('text_complete') is True, 'pinned document text is incomplete'
+                # The resident helper adds coordination timing to each reply.
+                # Every document field must remain equal across the two reads.
+                assert ({k: v for k, v in second.items() if k != 'coordination_elapsed_ms'}
+                        == {k: v for k, v in first.items() if k != 'coordination_elapsed_ms'}), (
+                            'pinned document observation changed')
             report['passed'] = audit.report()['status'] == 'UNCHANGED_SAMPLED'
         except Exception as exc:
             report['error'] = f'{type(exc).__name__}: {exc}'
@@ -5552,7 +5603,7 @@ SCENARIOS = [
      scenario_a_batch_observes_once),
     ("a_check_covers_only_what_it_checked (a quote is not its meaning)",
      scenario_a_check_covers_only_what_it_checked),
-    ("a_handoff_is_not_one_more_yes (three questions, not one)",
+    ("a_handoff_is_not_one_more_yes (scope and confirmation precede sensitive input)",
      scenario_a_handoff_is_not_one_more_yes),
     ("done_is_where_it_stopped_not_that_it_worked (ended is not succeeded)",
      scenario_done_is_where_it_stopped_not_that_it_worked),
@@ -5607,7 +5658,7 @@ SCENARIOS = [
     ("authoring_teaches_the_real_vocabulary (prompt matches the engine)",
      scenario_authoring_teaches_the_real_vocabulary),
     ("resolver_honesty (ambiguous/missing raise)", scenario_resolver_honesty),
-    ("safety_classifier (4-tier mapping)", scenario_safety_classifier),
+    ("safety_classifier (localized controls and their risk levels)", scenario_safety_classifier),
     ("browser_backend (web via same replay engine)", scenario_browser_backend),
 
     # LAST, and deliberately. These stop the run or drop the helper connection,

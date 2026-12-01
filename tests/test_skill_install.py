@@ -135,8 +135,9 @@ class SandboxTests(unittest.TestCase):
         from haejo import cli
         for cmd in ("doctor", "apps", "observe", "run", "replay", "do", "eval"):
             out = StringIO()
+            args = [cmd, "--check"] if cmd == "doctor" else [cmd, "x"]
             with patch("haejo.session.sandboxed", return_value=True), redirect_stdout(out):
-                self.assertEqual(3, cli.main([cmd, "x"]), cmd)
+                self.assertEqual(3, cli.main(args), cmd)
             self.assertIn("샌드박스", out.getvalue())
             self.assertIn("권한 문제가 아니니", out.getvalue())
         with patch("haejo.session.sandboxed", return_value=True), redirect_stdout(StringIO()):
@@ -213,11 +214,8 @@ class KeepAwakeTests(unittest.TestCase):
             held = []
             with patch("haejo.session.sandboxed", return_value=False), \
                  patch("haejo.session.KeepAwake.__enter__", side_effect=lambda: held.append(1)), \
-                 redirect_stdout(StringIO()):
-                try:
-                    cli.main([cmd, "--no-such-thing-xyz"])
-                except BaseException:
-                    pass
+                 patch.object(cli, "_dispatch", return_value=0), redirect_stdout(StringIO()):
+                self.assertEqual(0, cli.main([cmd]), cmd)
             self.assertEqual([1], held, cmd)
 
     def test_it_is_display_and_idle_sleep_and_it_dies_with_the_command(self):

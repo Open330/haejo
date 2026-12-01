@@ -15,7 +15,7 @@ Usage:
   haejo --version         # which release this is
   haejo memory read [--json] | set --file <path> --revision <revision> | clear --revision <revision>
   haejo auth --help       # vault-backed delegated filling and login
-  haejo doctor            # check/guide permissions
+  haejo doctor [--check] [--json]  # check Mac permissions and the desktop session
   haejo apps              # list running apps (GUI session check)
   haejo logs [--json|--open]  # automatic access receipts (no screen/input contents)
   haejo uninstall [--remove-data] [--yes]  # remove links and app (data kept unless asked) to the Trash
@@ -33,7 +33,8 @@ Usage:
   haejo list              # list saved flows (+ where the IR lives)
   haejo flows [show|set|rename|rm <name>] [--json]   # manage saved flows
   haejo repair <flow.json> --packet <packet.json> --selector JSON --out <new.json> [--remaining]
-  haejo show <name> [--compact]  # inspect Flow JSON; compact omits parser defaults
+  haejo show <name | flow.json> [--compact]  # inspect Flow JSON; compact omits parser defaults
+  haejo eval --help       # evaluation options and checkout requirements
   haejo compile "<intent>"        # STAGE 1: intent -> Flow IR (uses a model)
       (--verify runs the result once and lets the model fix what failed)
   haejo do "<intent>"     # STAGE 1+2+3 (add --learn to author unknown tasks)
@@ -731,10 +732,12 @@ def _run_flow(flow, argv, walked: bool = False, *, _driver=None, _confirm=None, 
 
 
 def version_text(start=None):
-    """Which Haejo this is: the installed app's release, or the checkout's package version."""
+    """Read release provenance from the runtime's own location."""
     import plistlib
+    import tomllib
     from pathlib import Path
-    for folder in Path(start or __file__).resolve().parents:
+    module = Path(start or __file__).resolve()
+    for folder in module.parents:
         if folder.name == 'Contents' and folder.parent.suffix == '.app':
             try:
                 info = plistlib.loads((folder/'Info.plist').read_bytes())
@@ -745,10 +748,16 @@ def version_text(start=None):
                 commit = info.get('HaejoSourceCommit')
                 return f'haejo {tag.removeprefix("v")}' + (f' ({commit[:7]})' if isinstance(commit, str) and commit else '')
     try:
+        project = tomllib.loads((module.parent.parent / 'pyproject.toml').read_text(encoding='utf-8')).get('project')
+    except (OSError, ValueError):
+        project = None
+    checkout = isinstance(project, dict) and project.get('name') == 'haejo-runtime'
+    try:
         from importlib.metadata import version
-        return f'haejo {version("haejo-runtime")} (source checkout)'
+        label = 'source checkout' if checkout else 'installed package'
+        return f'haejo {version("haejo-runtime")} ({label})'
     except Exception:
-        return 'haejo (source checkout)'
+        return 'haejo (source checkout)' if checkout else 'haejo'
 
 
 def _main(argv=None):
@@ -765,6 +774,24 @@ def _main(argv=None):
     if help_text is not None:
         print(help_text)
         return 0
+
+    if cmd == "doctor":
+        invalid = next((arg for arg in rest if arg not in ("--check", "--json")), None)
+        if invalid is not None or len(rest) != len(set(rest)):
+            detail = (f"unrecognized argument: {invalid!r}" if invalid is not None
+                      else "--check and --json may each be passed once")
+            if "--json" in rest:
+                print(json.dumps({"type": "error", "error": "invalid_arguments", "detail": detail}))
+            else:
+                print(f"usage: haejo doctor [--check] [--json]\n{detail}", file=sys.stderr)
+            return 2
+        if sys.platform != "darwin":
+            detail = "doctor is macOS-only; see docs/windows.md"
+            if "--json" in rest:
+                print(json.dumps({"type": "error", "error": "unsupported_platform", "detail": detail}))
+            else:
+                print(detail)
+            return 2
 
     if cmd == 'memory':
         from .memory import main as memory_main
@@ -798,7 +825,7 @@ def _main(argv=None):
     # learning one, still work in a sandbox.
     if cmd in ("parallel", "windows", "doctor", "apps", "launch", "activate", "open-url", "first-run", "observe", "session", "batch", "document-attachments", "capture", "drag", "resize", "hover", "vroid-drag", "vroid-focus", "run", "replay", "do", "eval"):
         if sys.platform == "win32":
-            if cmd in ("parallel", "windows", "doctor", "launch", "activate", "open-url", "first-run", "document-attachments", "capture", "drag", "resize",
+            if cmd in ("parallel", "windows", "launch", "activate", "open-url", "first-run", "document-attachments", "capture", "drag", "resize",
                        "hover", "vroid-drag", "vroid-focus"):
                 print(f"{cmd} is macOS-only; see docs/windows.md")
                 return 2
@@ -812,8 +839,14 @@ def _main(argv=None):
                 return _dispatch(cmd, rest)
         from .session import SANDBOXED, sandboxed
         if sandboxed():
-            print(SANDBOXED)
+            if cmd == "doctor" and "--json" in rest:
+                print(json.dumps({"type": "error", "error": "sandboxed", "detail": SANDBOXED},
+                                 ensure_ascii=False))
+            else:
+                print(SANDBOXED)
             return 3
+        if cmd == "doctor" and rest:
+            return _dispatch(cmd, rest)
         # Hold the display awake for as long as this command runs. Only `do`
         # did, but an agent drives Haejo one command at a time — observe, run,
         # replay — and with this Mac's 3-minute screensaver lock the screen
@@ -1097,6 +1130,10 @@ def _dispatch_command(cmd, rest):
 
     if cmd == "doctor":
         from . import onboard
+        if "--json" in rest:
+            report = onboard.status()
+            print(json.dumps(report, ensure_ascii=False))
+            return 0 if report["ok"] else 1
         if "--check" not in rest:
             from .legacy_data import migrate_legacy_data
             for old, new in migrate_legacy_data():
@@ -1437,16 +1474,23 @@ def _dispatch_command(cmd, rest):
     if cmd == "show":
         if (len(rest) not in (1, 2) or rest[0].startswith('-')
                 or (len(rest) == 2 and rest[1] != '--compact')):
-            print("usage: show <flow-name> [--compact]")
+            print("usage: haejo show <name | flow.json> [--compact]")
             return 2
+        name = rest[0]
+        is_path = '/' in name or name.endswith('.json')
         try:
-            if '/' in rest[0] or rest[0].endswith('.json'):
+            if is_path:
                 from .flow import Flow
-                with open(rest[0], encoding='utf-8') as source:
+                with open(name, encoding='utf-8') as source:
                     flow = Flow.from_json(source.read())
             else:
-                flow = _load_recipe(rest[0])
+                flow = _load_recipe(name)
         except (OSError, ValueError, TypeError, KeyError) as exc:
+            if not is_path and isinstance(exc, FileNotFoundError):
+                from os.path import lexists
+                if exc.filename is None or not lexists(exc.filename):
+                    print(f'flow_not_found: no saved flow named {name!r}', file=sys.stderr)
+                    return 1
             from .flow_errors import feedback
             print('invalid_flow: ' + feedback(exc), file=sys.stderr)
             return 2

@@ -97,6 +97,11 @@ def run_first_task(driver, *, launch=launch_app, execute=replay, present=None, a
     def result(status, stage, **extra):
         if status == 'failed':
             extra.setdefault('repeat_write', False)
+            if stage == 'observe':
+                extra['effect'] = 'not_started'
+                if extra.get('error') in ('window_list_unavailable', 'window_identity_unavailable'):
+                    extra['hint'] = ('문서 생성과 입력을 시작하지 않았습니다. TextEdit이 응답하는지 확인한 뒤 '
+                                     '첫 작업을 다시 실행하세요. 앱을 다시 열기 전에는 저장하지 않은 작업을 확인하세요.')
         if recovery:
             extra['recovery_steps'] = list(recovery)
         return dict(type='first_run', status=status, stage=stage,

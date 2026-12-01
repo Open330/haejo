@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, call, patch
 
 from haejo.evaluation import require_replay
 from haejo.flow import ReplayResult
@@ -270,6 +270,71 @@ class EvaluationReports(unittest.TestCase):
         self.assertEqual("save_as", details["stage"])
         self.assertEqual(2, details["steps"][0]["step"])
         self.assertNotIn("secret text", json.dumps(report) + output)
+
+    def test_pinned_document_witness_ignores_only_coordination_timing(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            fixture = root / "fixture.json"
+            document_path = str((root / "example.txt").resolve())
+            expected = {"document_path": document_path, "text": "owned fixture"}
+            fixture.write_text(json.dumps(expected), encoding="utf-8")
+            first = {"type": "document_text", "text_complete": True,
+                     "document_token": "owned-pin", **expected,
+                     "coordination_elapsed_ms": 333}
+            conflicting_reads = [
+                {"document_path": str(root / "different.txt")},
+                {"document_token": "different-pin"},
+                {"text": "changed fixture"},
+                {"text_complete": False},
+            ]
+            for change in [{}, *conflicting_reads]:
+                with self.subTest(change=change):
+                    audit = MagicMock()
+                    audit.report.return_value = {"status": "UNCHANGED_SAMPLED"}
+                    driver_class = Mock()
+                    driver_class.available.return_value = True
+                    driver = driver_class.return_value
+                    driver.capabilities = {"evidence.document_text"}
+                    driver.document_text.side_effect = [
+                        first, {**first, "coordination_elapsed_ms": 41, **change}
+                    ]
+                    with patch.object(self.m, "__file__", root / "examples" / "eval.py"), \
+                            patch("haejo.helper.InheritedHelperDriver", driver_class), \
+                            patch("haejo.input_audit_process.ProcessInputAudit", return_value=audit), \
+                            contextlib.redirect_stdout(io.StringIO()):
+                        if change:
+                            with self.assertRaisesRegex(AssertionError, "pinned document"):
+                                self.m._native_document_text_run(str(fixture))
+                        else:
+                            self.assertTrue(self.m._native_document_text_run(str(fixture)))
+                    self.assertEqual(driver.document_text.call_args_list, [
+                        call("com.apple.TextEdit", document_path=document_path),
+                        call("com.apple.TextEdit", "owned-pin"),
+                    ])
+
+            reports = list(root.glob("reviews/*/native-document-text-*.json"))
+            self.assertEqual(1 + len(conflicting_reads), len(reports))
+            for path in reports:
+                self.assertEqual(0o600, path.stat().st_mode & 0o777)
+
+    def test_optional_browser_is_skipped_only_when_preflight_fails(self):
+        self.m.SCENARIOS = [("browser_backend", self.m.scenario_browser_backend)]
+        missing = {"ready": False, "reason": "required Chromium missing",
+                   "next": "python -m playwright install chromium"}
+        with patch("haejo.web_runtime.headless_readiness", return_value=missing) as readiness, \
+                patch("haejo.browser.BrowserDriver", side_effect=RuntimeError("browser crashed")) as launch:
+            code, report, _ = self.run_eval("browser_backend")
+            self.assertEqual(2, code)
+            self.assertEqual("scenario_unavailable", report["cases"][0]["reason_code"])
+            self.assertIn(missing["next"], report["cases"][0]["reason"])
+            launch.assert_not_called()
+
+            readiness.return_value = {"ready": True}
+            code, report, _ = self.run_eval("browser_backend")
+            self.assertEqual(1, code)
+            self.assertEqual("exception", report["cases"][0]["reason_code"])
+            self.assertIn("browser crashed", report["cases"][0]["error"])
+            launch.assert_called_once_with(headless=True)
 
 
 if __name__ == "__main__":

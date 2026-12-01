@@ -652,22 +652,43 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let controlReady = known && state.ready
         let basicReady = controlReady && connection == .current
         let firstRunReady = basicReady && !checkInFlight && !installing
-        firstRunTitle.stringValue = basicReady ? "기본 작업 준비 완료" : "첫 작업"
+        if !installing {
+            switch connection {
+            case .current:
+                connectButton.title = "연결 완료"
+                connectionInfo.stringValue = "Claude Code · Codex 연결 완료"
+            case .other:
+                connectButton.title = "이 버전으로 연결"
+                connectionInfo.stringValue = "다른 경로의 Haejo 명령·스킬이 연결되어 있어요. 이 앱의 연결로 바꿀 수 있습니다."
+            case .missing:
+                connectButton.title = "에이전트에 연결"
+                connectionInfo.stringValue = "Claude Code · Codex에서 쓸 명령과 스킬을 연결하세요."
+            case .conflict:
+                connectButton.title = "충돌 위치 보기"
+                connectionInfo.stringValue = "명령 또는 스킬 위치에 다른 파일이 있어요. 기존 파일을 보호하고 있습니다."
+            }
+        }
         firstRunLaunchControls.isHidden = detectedAgents.isEmpty
-        if basicReady {
-            firstRunHint.stringValue = detectedAgents.isEmpty
-                ? "첫 요청을 복사해 사용 중인 에이전트의 새 대화에 붙여넣으세요."
-                : "연결한 에이전트로 첫 작업을 시작해 보세요."
-        } else if controlReady {
-            firstRunHint.stringValue = "Claude Code 또는 Codex를 연결하면 시작할 수 있어요."
+        if checkInFlight {
+            firstRunHint.stringValue = "Mac 권한을 확인하는 중이에요."
+        } else if installing {
+            firstRunHint.stringValue = "에이전트에 명령과 스킬을 연결하는 중이에요."
+        } else if !known {
+            firstRunHint.stringValue = "위의 ‘상태 새로고침’으로 앱 조작 권한을 확인해 주세요."
+        } else if !controlReady {
+            firstRunHint.stringValue = "위의 앱 조작 권한을 허용하면 시작할 수 있어요."
+        } else if connection != .current {
+            firstRunHint.stringValue = "위의 ‘\(connectButton.title)’을 눌러 주세요."
+        } else if detectedAgents.isEmpty {
+            firstRunHint.stringValue = "첫 요청을 복사해 사용 중인 에이전트의 새 대화에 붙여넣으세요."
         } else {
-            firstRunHint.stringValue = "앱 조작 권한과 에이전트 연결을 마치면 시작할 수 있어요."
+            firstRunHint.stringValue = "TextEdit에서 예제 문서를 만들고 입력 결과를 확인해요."
         }
         let launch = firstRunLaunch
         if firstRunReady && !detectedAgents.isEmpty {
             switch launch {
             case .opening: firstRunHint.stringValue = "터미널에 첫 작업을 전달하는 중이에요."
-            case .handedOff: firstRunHint.stringValue = "에이전트에 전달했어요. 터미널에서 진행 상황을 확인하세요. 잠시 후 다시 시작할 수 있어요."
+            case .handedOff: firstRunHint.stringValue = "에이전트에 전달했어요. 터미널에서 진행 상황을 확인하세요."
             case .idle: break
             }
         }
@@ -697,22 +718,6 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         badgeIcon.image = symbol(basicReady ? "checkmark.circle.fill" : "circle", basicReady ? .systemGreen : mutedText, size: 13)
         badge.textColor = basicReady ? successText : mutedText
-        if !installing {
-            switch connection {
-            case .current:
-                connectButton.title = "연결 완료"
-                connectionInfo.stringValue = "Claude Code · Codex 연결 완료"
-            case .other:
-                connectButton.title = "이 버전으로 연결"
-                connectionInfo.stringValue = "다른 경로의 Haejo 명령·스킬이 연결되어 있어요. 이 앱의 연결로 바꿀 수 있습니다."
-            case .missing:
-                connectButton.title = "에이전트에 연결"
-                connectionInfo.stringValue = "Claude Code · Codex에서 쓸 명령과 스킬을 연결하세요."
-            case .conflict:
-                connectButton.title = "충돌 위치 보기"
-                connectionInfo.stringValue = "명령 또는 스킬 위치에 다른 파일이 있어요. 기존 파일을 보호하고 있습니다."
-            }
-        }
         let scope = ProcessInfo.processInfo.environment
         let custom = ["HAEJO_BIN_DIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME"].contains { !(scope[$0] ?? "").isEmpty }
         scopeInfo.isHidden = !(custom && (connection == .missing || connection == .other))

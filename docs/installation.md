@@ -96,6 +96,14 @@ wheel의 `haejo` console script는 Python CLI입니다. 서명된 `./launcher/ha
 네이티브 `doctor`, `apps`, `observe`, `do`, `run`, `replay`에는 macOS 실행
 환경과 해당 경로의 권한이 필요합니다.
 
+`haejo doctor --check`로 Mac 권한과 화면 세션을 조회합니다. 자동화에서는
+`haejo doctor --check --json`을 사용합니다. 필수 권한과 선택 권한의 상태는
+`checks`에 표시됩니다. `backends.direct.ready`는 Python 직접 실행,
+`backends.signed_helper.ready`는 현재 명령에서 서명된 도우미를 통한 실행의 준비 상태입니다.
+wheel에서 직접 실행이 가능하면 `ok: true`를 반환할 수 있습니다. `--helper`가 필요한
+작업에는 위의 공증 DMG로 Haejo.app을 설치한 뒤 `~/.local/bin/haejo`를 사용합니다.
+웹 실행 환경은 `haejo web status --json`으로 조회합니다.
+
 ## 웹 실행 환경 (Playwright·Chromium)
 
 Haejo.app에는 Playwright와 Chromium이 들어 있지 않습니다. `haejo web-upload`처럼 별도

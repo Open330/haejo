@@ -2,12 +2,14 @@
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from haejo.artifact_receipt import ArtifactReceiptError
 from haejo.commit_evidence import make_event
 from haejo.contract import ContextBinding, Resource, SafetyContract, issue_approval
 from haejo.flow import Flow, Selector, Step, replay
+from haejo.helper import InheritedHelperDriver
+from haejo.library import textedit_save_as
 from haejo.textedit_receipt import make_textedit_receipt, TextEditReceiptUnavailable
 
 
@@ -86,6 +88,33 @@ class TextEditReceiptTests(unittest.TestCase):
             with self.assertRaises(TextEditReceiptUnavailable): self.adapter()
         self.assertEqual(self.driver.calls, [])
 
+    def test_signed_save_as_reports_safe_next_action_only_before_dispatch(self):
+        driver = InheritedHelperDriver.__new__(InheritedHelperDriver)
+        action = {'name': 'menu', **textedit_save_as().steps[0].params}
+        for detail in ('window observation or process changed', 'user focus query failed'):
+            reply = {'type': 'error', 'error': 'action_failed', 'effect': 'not_started',
+                     'reason_code': 'menu_preparation_failed', 'detail': detail}
+            with self.subTest(detail=detail):
+                driver._send = Mock(return_value=reply)
+                result = driver.act('owned', 'com.apple.TextEdit', action)
+                driver._send.assert_called_once()
+                self.assertEqual('not_started', result['effect'])
+                self.assertEqual('menu_preparation_failed', result['reason_code'])
+                self.assertIn('저장 명령은 보내지 않았습니다', result['detail'])
+                self.assertIn(detail, result['detail'])
+                self.assertEqual(detail, reply['detail'])
+
+        for target, request, changed in (
+                ('com.apple.TextEdit', action, {'effect': 'unknown'}),
+                ('com.apple.TextEdit', action, {'reason_code': 'menu_item_disabled'}),
+                ('com.apple.TextEdit', {**action, 'path': ['File', 'Save…']}, {}),
+                ('com.example.other', action, {})):
+            with self.subTest(target=target, request=request, changed=changed):
+                untouched = {**reply, **changed}
+                driver._send = Mock(return_value=untouched)
+                self.assertIs(untouched, driver.act('owned', target, request))
+                driver._send.assert_called_once()
+
     def test_initial_snapshot_requires_complete_supported_exact_contract(self):
         original = dict(self.driver.snapshot)
         for update in ({'text_complete': False}, {'text': None}, {'document_token': ''},
@@ -95,6 +124,60 @@ class TextEditReceiptTests(unittest.TestCase):
                 self.driver.snapshot = {**original, **update}
                 with self.assertRaises(TextEditReceiptUnavailable):
                     self.adapter()
+
+    def _set_stale_plain_mode(self):
+        source = self.home / 'source.rtf'
+        source.write_bytes(b'{\\rtf1\\ansi source}')
+        self.driver.snapshot.update(document_path=str(source), editing_mode='plain_text',
+            mode_witness={'source': 'format_menu', 'menu_title': 'Make Rich Text',
+                          'menu_enabled': False, 'title_current_verified': False,
+                          'main_window_before': True, 'main_window_after': True})
+        return source
+
+    def test_disabled_plain_menu_hint_yields_to_verified_rtf_save_panel(self):
+        source = self._set_stale_plain_mode()
+        original = source.read_bytes()
+        adapter = self.adapter()
+        self.assertEqual(0, self.driver.dispatches)
+        self.driver.snapshot['editing_mode'] = 'rich_text'
+        self.assertTrue(self.run_save(adapter).ok)
+        self.assertEqual(1, self.driver.dispatches)
+        self.assertEqual(original, source.read_bytes())
+
+    def test_disabled_plain_menu_hint_requires_regular_rtf_source(self):
+        source = self._set_stale_plain_mode()
+        witness = self.driver.snapshot['mode_witness']
+        for enabled, verified in ((True, True), (False, True), (True, False)):
+            with self.subTest(enabled=enabled, verified=verified):
+                witness.update(menu_enabled=enabled, title_current_verified=verified)
+                with self.assertRaises(TextEditReceiptUnavailable):
+                    self.adapter()
+        witness.update(menu_enabled=False, title_current_verified=False)
+        source.write_bytes(b'plain text with an .rtf extension')
+        with self.assertRaises(TextEditReceiptUnavailable):
+            self.adapter()
+        source.unlink()
+        source.mkdir()
+        with self.assertRaises(TextEditReceiptUnavailable):
+            self.adapter()
+        self.assertEqual(0, self.driver.dispatches)
+
+    def test_disabled_plain_menu_hint_cannot_bypass_rtf_panel_or_source_checks(self):
+        for change in ('panel', 'source'):
+            with self.subTest(change=change):
+                self.driver = SnapshotDriver(self.path)
+                source = self._set_stale_plain_mode()
+                adapter = self.adapter()
+                self.driver.snapshot['editing_mode'] = 'rich_text'
+                if change == 'panel':
+                    self.driver.panel['format'] = 'plain'
+                else:
+                    replacement = self.home / 'replacement.rtf'
+                    replacement.write_bytes(b'{\\rtf1\\ansi replacement}')
+                    replacement.replace(source)
+                self.assertFalse(self.run_save(adapter).ok)
+                self.assertEqual(0, self.driver.dispatches)
+                self.assertFalse(self.path.exists())
 
     def test_target_folder_and_filename_must_be_explicit_and_supported(self):
         for args in ({'target': 'other'}, {'directory': str(self.home)},

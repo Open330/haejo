@@ -1,8 +1,10 @@
 """Public CLI upload boundary against an owned browser and independent inbox."""
 try:
     from tests import _isolation  # noqa: F401
+    from tests._artifacts import requires_signed_build
 except ImportError:  # discovered with tests/ as the top level
     import _isolation  # noqa: F401
+    from _artifacts import requires_signed_build
 import base64
 import contextlib
 import copy
@@ -238,6 +240,7 @@ class WebUploadCLITests(unittest.TestCase):
         finally:
             server.shutdown();server.server_close();thread.join(timeout=2)
 
+    @requires_signed_build
     def test_signed_entry_and_journal_restart_do_not_send_twice(self):
         journal=self.root/'journal'; journal.mkdir(mode=0o700)
         # Exercise this checkout's signed entry, not an unrelated installed

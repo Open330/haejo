@@ -68,6 +68,18 @@ class ShowFlowTests(unittest.TestCase):
             self.assertIn('invalid_flow:',err.getvalue())
             self.assertNotIn('PRIVATE_FLOW_CONTENT',output+err.getvalue())
 
+    def test_missing_saved_name_and_missing_path_have_distinct_diagnostics(self):
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp), \
+                patch('haejo.store.default_directory', return_value=tmp):
+            for argument, expected in (
+                    ('missing', (1, "flow_not_found: no saved flow named 'missing'")),
+                    ('missing.json', (2, 'invalid_flow:'))):
+                with self.subTest(argument=argument), redirect_stderr(StringIO()) as err:
+                    code, output = self.show([argument])
+                    self.assertEqual(expected[0], code)
+                    self.assertEqual('', output)
+                    self.assertIn(expected[1], err.getvalue())
+
     def test_bad_arguments_and_help_do_not_load_or_run_a_flow(self):
         with patch.object(cli, '_load_recipe') as load:
             for args in ([], ['--compact'], ['name', '--unknown'], ['name', '--compact', 'extra']):
