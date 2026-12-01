@@ -8,14 +8,14 @@
 
 **Haejo는 Claude와 Codex가 Mac 앱과 브라우저를 대신 쓰게 해 줍니다.**<br>
 앱을 열고, 클릭하고, 입력한 뒤 **결과를 확인해야** 끝났다고 말합니다.<br>
-한 번 한 일은 Flow로 저장해, 다음에는 입력값만 바꿔 모델 호출 없이 다시 합니다.<br>
+같은 순서를 Flow로 저장하세요. 정해진 단계만 재생할 때는 입력값을 바꿔도 모델 호출이 0회입니다.<br>
 **어떤 앱에서 무엇을 했고 결과가 어땠는지 실행 기록에서 확인하세요.**
 
 [![macOS](docs/assets/badge-macos.svg)](docs/installation.md)
 [![Claude + Codex](docs/assets/badge-agents.svg)](skill/SKILL.md)
 [![Status](docs/assets/badge-status.svg)](#getting-started)
 
-[시작하기](#getting-started) &nbsp;·&nbsp; [작동 방식](#how-it-works) &nbsp;·&nbsp; [벤치마크](#benchmarks) &nbsp;·&nbsp; [온보딩 웹사이트](sites/haejo/README.md) &nbsp;·&nbsp; [문서](#documentation)
+[시작하기](#getting-started) &nbsp;·&nbsp; [작동 방식](#how-it-works) &nbsp;·&nbsp; [벤치마크](#benchmarks) &nbsp;·&nbsp; [업무별 가이드](https://open330.github.io/haejo/guide/) &nbsp;·&nbsp; [문서](#documentation)
 
 </div>
 
@@ -180,13 +180,15 @@ Haejo는 실행할 때 대상을 새 관찰에서 찾고 결과 조건을 검사
 2. DMG를 열어 `Haejo.app`을 `Applications`로 끌어다 놓고, `Applications`에서 Haejo를 엽니다.
 3. **1. Mac 권한**에서 **설정 열기**를 눌러 앱 조작을 **Haejo Helper**에 허용합니다(화면 기록은 **Haejo**에, 선택).
 4. 앱을 열면 Claude Code·Codex에 `haejo` 명령과 스킬이 바로 연결됩니다(**2. 에이전트 연결**에서 확인하고, 앱을 옮긴 뒤에는 다시 누르세요).
-5. **3. 첫 작업**을 누르면 새 Claude Code·Codex 대화가 TextEdit 환영 메모를 만들고 확인합니다. 언제든 `~/.local/bin/haejo doctor`로 상태를 확인할 수 있습니다.
+5. **3. 첫 작업**을 누르면 새 Claude Code·Codex 대화가 TextEdit에 환영 메모를 만듭니다. 새 문서에 환영 문구가 표시되는지 확인하세요. 파일이 필요한 업무라면 전체 저장 경로를 지정하고 디스크에 저장된 결과를 별도로 확인하세요.
+
+다음에는 계산기에서 **12 × 34**를 계산하고 표시값을 다시 읽어 달라고 요청해 보세요. 결과는 **408**입니다. 작업별 예제와 재실행 전 확인 항목은 [업무별 가이드](https://open330.github.io/haejo/guide/)에 있습니다. 시스템 설정을 열지 않고 Mac 세션과 권한을 확인하려면 `~/.local/bin/haejo doctor --check`를 실행하세요.
 
 Tacto를 쓰던 경우도 같은 방법으로 설치합니다. Tacto 데이터는 Haejo 폴더로 옮겨지고, 앱 신원이 바뀌어 macOS 권한 두 가지를 다시 허용해야 합니다. [바뀌는 점](docs/haejo-branding.md)
 
 Haejo는 Dock 아이콘 없이 메뉴 막대에서 실행됩니다. 창을 닫아도 백그라운드에 남고, 메뉴 막대 아이콘에서 다시 열거나 종료할 수 있습니다.
 
-1.0.8 DMG는 소스 `bf4b62e`, Python 3.14 기준입니다. 회귀 테스트 3,853개 실패 없음, Apple 공증·Gatekeeper 통과, VM 안의 새 macOS 27.2 계정에서 처음 설치를 확인했습니다. rc.48보다 앞선 출시 후보에서 올리면 식별자가 `open330.haejo`로 바뀌어 앱 조작과 화면 캡처 권한을 다시 허용해야 합니다. 웹 작업에는 `haejo web install`을 한 번 실행하세요. Windows·Intel Mac 빌드는 제공하지 않습니다.
+1.0.8 DMG는 소스 `bf4b62e`, Python 3.14 기준입니다. 회귀 테스트 3,853개 실패 없음, Apple 공증·Gatekeeper 통과, VM 안의 새 macOS 27.2 계정에서 처음 설치를 확인했습니다. rc.48보다 앞선 출시 후보에서 올리면 식별자가 `open330.haejo`로 바뀌어 앱 조작과 화면 캡처 권한을 다시 허용해야 합니다. 기존 Safari는 Haejo가 Mac 앱으로 직접 다룹니다. `web-upload`처럼 별도 Playwright·Chromium이 필요한 명령을 사용할 때 `haejo web install`을 실행하세요. Windows·Intel Mac 빌드는 제공하지 않습니다.
 [출시 검증 현황](docs/release-readiness.md) · [설치 범위와 제한](docs/installation.md)
 
 **소스에서 빌드하려면** [uv](https://docs.astral.sh/uv/)(앱 런타임용 Python 3.14를 직접 설치합니다), Xcode Command Line Tools,

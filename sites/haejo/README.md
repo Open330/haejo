@@ -2,22 +2,18 @@
 
 ![Haejo 랜딩페이지 미리보기](../../docs/assets/haejo-preview.png)
 
-Haejo의 랜딩페이지입니다. 한국어(`/`)와 영어(`/en/`) 홈, 그리고 측정 결과 페이지
-(`/benchmarks/`, `/en/benchmarks/`)로 이루어진 정적 HTML입니다. 2026-11-13에 1.0 기준으로
-전면 개편했습니다.
+한국어와 영어 홈, 처음 사용 안내, 측정 결과를 제공하는 정적 사이트입니다.
 
-홈은 다음 순서입니다.
+홈에서는 영상 요약으로 사용 흐름을 훑고, **맡길 일**에서 계산기·TextEdit·Finder
+예제를 고릅니다. 이어서 Safari와 Mac 앱 조작, 실행 기록, 반복 Flow, 설치, 자주
+묻는 질문을 살펴볼 수 있습니다. 영상의 경비 입력은 별도 데모 환경이며
+[촬영 기록](../../docs/haejo-film-2026-11-10.md)에 조건을 남깁니다.
 
-1. **첫 화면**: "귀찮은 일은 해줘", 한 줄 약속, 다운로드 버튼, Claude·Codex, 40초 영상.
-   영상은 법인카드 8건을 데모 경비 시스템에 입력하고, 실행 기록으로 확인하고, 저장한 Flow로
-   다음 달 6건을 모델 호출 없이 다시 입력합니다([촬영 기록](../../docs/haejo-film-2026-11-10.md)).
-2. **바로 조작**: 웹 작업이 내 Safari에서, 쓰던 앱 뒤에서 진행되는 방식과 조작마다 고르는
-   세 가지 방법, 탭·파일 첨부·페이지 스크립트·Mac 앱. 수치는
-   [Safari 측정표](../../docs/safari-capability-matrix.md)에서 옵니다. 창 그림은 CSS로 그린 설명용 그림입니다.
-3. **기록**: 앱의 실행 기록 화면과 기록에 담기는 것([기록 안내](../../docs/access-logging.md)).
-4. **Flow**: 영상에서 쓴 `expense-entry` 7단계와 12월 6건 재생의 실측 시간(합계 20.7초, 모델 호출 0회).
-5. **설치**: 내려받기, 권한 두 가지, 첫 작업. 첫 설정 창 화면을 함께 보여 줍니다.
-6. **자주 묻는 질문**과 바닥글.
+처음 사용 안내에는 앱 조작 권한과 에이전트 연결, 앱별 요청 예제, Flow 재사용,
+결과 확인과 중단 후 점검을 모았습니다. 상세한 동작 범위는
+[설치 안내](../../docs/installation.md), [Flow 작성 안내](../../docs/recipes.md),
+[실행 기록 안내](../../docs/access-logging.md)에 있습니다. 홈과 안내의 한국어·영어
+페이지는 같은 탐색 순서와 공통 스타일을 사용합니다.
 
 성능 비교(2026-10-14 동일 조건 3쌍), 11단계 Flow 재생, Safari 웹 조작 측정은 홈에서 빼
 `benchmarks/` 페이지에 모았고, 측정 조건은 항목마다 한 번씩 적습니다. 원본은
@@ -71,9 +67,10 @@ HTML·CSS·JS·SVG·JSON은 gzip을 협상하고, ETag가 같으면 본문 없�
 ## 파일
 
 - `dist/index.html`, `dist/en/index.html`: 한국어·영어 홈
+- `dist/guide/index.html`, `dist/en/guide/index.html`: 처음 사용 안내
 - `dist/benchmarks/index.html`, `dist/en/benchmarks/index.html`: 측정 결과
 - `dist/style.css`: 손으로 쓴 스타일시트 하나. 반응형(360–1600px), 키보드 포커스, reduced motion
-- `dist/app.js`: 좁은 화면의 메뉴 접기, 요청 문장 복사, 클립 일시정지 버튼. 스크립트 없이도 모든 내용이 보입니다
+- `dist/app.js`: 좁은 화면의 메뉴 접기와 요청 문장 복사. 영상은 브라우저 기본 재생 버튼으로 볼 수 있습니다.
 - `dist/assets/film/`: 40초 영상(한국어·영어 MP4·WebM·포스터)
 - `dist/assets/direct/`: 바로 조작 섹션의 10초 클립(MP4·포스터). 뒤에 있는 Safari 창을 입력마다 찍은 화면([촬영 기록](../../docs/haejo-direct-clip-2026-11-15.md))
 - `dist/assets/haejo-activity*.png`, `haejo-setup*.png`: 앱 화면
@@ -104,20 +101,19 @@ HTML·CSS·JS·SVG·JSON은 gzip을 협상하고, ETag가 같으면 본문 없�
 
 ## 브라우저 회귀 검사
 
-테스트 환경에 Playwright와 Chromium을 준비한 뒤 서버를 실행하고 검사합니다.
-Playwright는 QA 도구이며 페이지가 내려받는 의존성이 아닙니다.
+테스트 환경에 Playwright와 Chromium을 준비하고 로컬 미리보기 서버를 실행합니다.
+검사는 격리된 Chromium으로 로컬 사이트에서 수행합니다.
 
 ```sh
 python3 sites/haejo/qa.py --url http://127.0.0.1:8787 --output /tmp/haejo-page-qa
 ```
 
-네 페이지 각각에서 구조와 섹션 순서, 다운로드 주소, hreflang·언어 전환, CSP, 이미지 alt·크기,
-내부 링크, 영상 재생 준비, Flow 단계와 원본 JSON의 일치, 측정 수치와 요약 JSON의 일치,
-320–1600px에서의 가로 넘침, 좁은 화면 메뉴, 키보드 포커스, reduced motion을 확인하고
-한국어·영어 홈의 구조가 같은지 비교합니다. 이미 준비한 axe-core의 `axe.min.js`가 있으면
-`--axe /path/to/axe.min.js`로 자동 접근성 검사를 추가합니다.
-2026-11-13 개편: 179/179 통과, axe-core 4.13.0 위반 없음(데스크톱, 좁은 화면 메뉴 열림).
-검사는 임시 브라우저를 사용하며 개인 브라우저 프로필에 연결하지 않습니다.
+여섯 페이지의 구조, 다운로드와 내부 링크, 언어 전환, 콘텐츠 보안 정책, 이미지
+대체 텍스트, 320–1600px 화면, 모바일 메뉴와 키보드 포커스를 확인합니다. 홈에서는
+영상 재생과 글 요약, 앱별 예제 복사, Flow 표시와 원본 JSON의 일치를 검사합니다.
+처음 사용 안내의 예제와 링크는 JavaScript를 끈 상태에서도 확인합니다.
+이미 준비한 axe-core의 `axe.min.js`가 있으면 `--axe /path/to/axe.min.js`로
+자동 접근성 검사를 추가합니다.
 자동 검사 통과가 모든 접근성 요구사항의 수동 검토를 대신하지는 않습니다.
 
 ## README용 녹화: 포인터 안내 영상 다시 만들기
