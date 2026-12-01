@@ -27,6 +27,8 @@ jobs:
           version: "0.8.22"
       - name: Sync
         run: uv sync --frozen --extra web
+      - name: Check Python syntax
+        run: uv run --frozen --extra web python -m compileall -q haejo examples tests setup
       - name: Install Chromium
         run: uv run --frozen --extra web python -m playwright install chromium
       - name: Unit tests

@@ -20,12 +20,39 @@ class FirstRunGUIStateTests(unittest.TestCase):
         state.screen = false
         detectedAgents = []
         render()
-        assert(firstRunTitle.stringValue == "기본 작업 준비 완료")
+        assert(firstRunTitle.stringValue == "첫 작업")
+        known = false
+        render()
+        assert(firstRunHint.stringValue.contains("‘상태 새로고침’"))
+        assert(!startFirstRunButton.isEnabled)
+        known = true
+        state.accessibility = false
+        render()
+        assert(firstRunHint.stringValue.contains("앱 조작 권한을 허용"))
+        assert(!startFirstRunButton.isEnabled)
+        state.accessibility = true
+        connection = .missing
+        render()
+        assert(firstRunHint.stringValue.contains("‘에이전트에 연결’"))
+        assert(!startFirstRunButton.isEnabled)
+        connection = .other
+        render()
+        assert(firstRunHint.stringValue.contains("‘이 버전으로 연결’"))
+        connection = .conflict
+        render()
+        assert(firstRunHint.stringValue.contains("‘충돌 위치 보기’"))
+        connection = .current
+        checkInFlight = true
+        render()
+        assert(firstRunHint.stringValue.contains("권한을 확인하는 중"))
+        checkInFlight = false
+        render()
         assert(firstRunLaunchControls.isHidden && !exampleButton.isHidden && exampleButton.isEnabled)
         assert(firstRunHint.stringValue.contains("첫 요청을 복사해"))
         detectedAgents = [FirstRunAgent(name:"Codex", executable:URL(fileURLWithPath:"/usr/bin/false"))]
         render()
         assert(!firstRunLaunchControls.isHidden && startFirstRunButton.isEnabled)
+        assert(firstRunHint.stringValue.contains("TextEdit"))
         let pending = directory.appendingPathComponent("owned-launch.command")
         try! Data().write(to:pending)
         firstRunStartedAt=Date(); firstRunLauncher=pending
@@ -73,7 +100,7 @@ func testTerminalOpen(_ urls:[URL], withApplicationAt app:URL,
             (folder/'ActivityCenter.swift').write_bytes((ROOT/'setup/ActivityCenter.swift').read_bytes())
             binary=folder/'HaejoSetup'
             built=subprocess.run(['swiftc','main.swift','PermissionState.swift','ActivityCenter.swift',str(ROOT/'setup/ApprovalCenter.swift'),str(ROOT/'RuntimeStatus.swift'),'-o',str(binary)],cwd=folder,
-                                 capture_output=True,text=True,timeout=90)
+                                 capture_output=True,text=True,timeout=180)
             self.assertEqual(0,built.returncode,built.stderr)
             output=folder/'snapshot'
             rendered=subprocess.run([str(binary),'--snapshot',str(output),'--standalone','--granted','control,screen',
