@@ -152,6 +152,17 @@ AXDocument 목적지가 일치하고, 실제 RTF를 textutil로 읽은 텍스트
 정확히 일치해야 receipt를 발급한다. 실행 후 관측값을 기대 본문으로 바꾸지 않는다.
 실패 후 자동 재저장하지 않는다.
 
+`menu_preparation_failed`와 `effect=not_started`가 **저장 창을 여는 첫 단계**에
+함께 표시되면 Save As 메뉴 명령을 보내기 전에 중단된 것이다. `window observation
+or process changed`는 창이나 앱의 이전 관측을 다시 쓸 수 없다는 뜻이다. `user focus
+query failed`는 다른 앱 전환 등의 상황에서 현재 포커스를 확인하지 못했다는 뜻이다.
+TextEdit에서 원본 문서가 여전히 열려 있고 저장 대화상자가 없는지 확인한다. 앱 전환이
+끝난 뒤 같은 문서를 선택하고 새로 실행한다. `target_busy`가 표시되면 해당 창을 쓰던
+작업이 끝난 뒤 시도한다.
+
+`effect=unknown`이거나 최종 저장 단계까지 도달했다면 대상 파일과 TextEdit 문서 경로를
+먼저 확인한다. 저장 여부를 확인하는 동안 같은 Save As를 다시 보내지 않는다.
+
 prepare는 `SavePanelCommitPreparation`을 반환한다. 이 호스트 객체는 해당 이벤트·
 동작 digest·관측 ID에 패널 token과 원래 receipt context를 결합한다. replay와 일반
 루프는 literal approval을 재사용해 native guarded click에 token을 전달한다.

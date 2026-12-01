@@ -143,6 +143,9 @@ class InstallationTests(unittest.TestCase):
             executable = environment / ('Scripts/haejo.exe' if os.name == 'nt' else 'bin/haejo')
             result = execute([str(executable), '--help'])
             self.assertIn('Usage:', result.stdout)
+            version = tomllib.loads((source / 'pyproject.toml').read_text())['project']['version']
+            result = execute([str(executable), '--version'])
+            self.assertEqual(f'haejo {version} (installed package)', result.stdout.strip())
             result = execute([str(python), '-I', '-m', 'haejo.cli', '--help'])
             self.assertIn('Usage:', result.stdout)
             if os.name=='posix':

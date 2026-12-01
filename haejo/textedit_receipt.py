@@ -23,6 +23,27 @@ class TextEditReceiptUnavailable(ArtifactReceiptError):
     """The driver cannot independently witness the document being saved."""
 
 
+def explain_save_as_menu_refusal(path, reply):
+    """Explain a definite refusal before the TextEdit Save As panel opens."""
+    if (reply.get('type') != 'error' or reply.get('error') != 'action_failed'
+            or reply.get('reason_code') != 'menu_preparation_failed'
+            or reply.get('effect') != 'not_started'
+            or not isinstance(path, list) or len(path) != 2 or path[0] not in ('File', '파일')):
+        return reply
+    labels = path[1] if isinstance(path[1], list) else [path[1]]
+    if not labels or any(label not in ('Save As…', '다른 이름으로 저장…') for label in labels):
+        return reply
+    reason = reply.get('detail')
+    if reason == 'window observation or process changed':
+        cause = 'TextEdit 창이나 앱의 상태가 바뀌었습니다.'
+    elif reason == 'user focus query failed':
+        cause = '현재 포커스를 확인하지 못했습니다.'
+    else:
+        return reply
+    return {**reply, 'detail': f'{cause} 저장 명령은 보내지 않았습니다. 앱 전환이 끝난 뒤 '
+            f'원본 문서가 열려 있고 저장 대화상자가 없는지 확인한 다음 다시 시도하세요. ({reason})'}
+
+
 def _rtf_source_identity(path):
     """Corroborate an existing source without importing or executing its contents."""
     if not isinstance(path, str) or not path.lower().endswith('.rtf'):

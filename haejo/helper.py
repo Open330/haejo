@@ -998,6 +998,9 @@ class HelperDriver:
         if r.get("type") == "acted" and action.get("name") != "read":
             self._last_action_at = time.monotonic()
             self._before_action = before
+        if target == 'com.apple.TextEdit' and action.get('name') == 'menu':
+            from .textedit_receipt import explain_save_as_menu_refusal
+            return explain_save_as_menu_refusal(action.get('path'), r)
         return r
 
     def credential_input(self,obs_id,target,element_index,value,*,expected_origin=None,check_only=False,input_method=None):

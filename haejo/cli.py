@@ -731,10 +731,12 @@ def _run_flow(flow, argv, walked: bool = False, *, _driver=None, _confirm=None, 
 
 
 def version_text(start=None):
-    """Which Haejo this is: the installed app's release, or the checkout's package version."""
+    """Read release provenance from the runtime's own location."""
     import plistlib
+    import tomllib
     from pathlib import Path
-    for folder in Path(start or __file__).resolve().parents:
+    module = Path(start or __file__).resolve()
+    for folder in module.parents:
         if folder.name == 'Contents' and folder.parent.suffix == '.app':
             try:
                 info = plistlib.loads((folder/'Info.plist').read_bytes())
@@ -745,10 +747,16 @@ def version_text(start=None):
                 commit = info.get('HaejoSourceCommit')
                 return f'haejo {tag.removeprefix("v")}' + (f' ({commit[:7]})' if isinstance(commit, str) and commit else '')
     try:
+        project = tomllib.loads((module.parent.parent / 'pyproject.toml').read_text(encoding='utf-8')).get('project')
+    except (OSError, ValueError):
+        project = None
+    checkout = isinstance(project, dict) and project.get('name') == 'haejo-runtime'
+    try:
         from importlib.metadata import version
-        return f'haejo {version("haejo-runtime")} (source checkout)'
+        label = 'source checkout' if checkout else 'installed package'
+        return f'haejo {version("haejo-runtime")} ({label})'
     except Exception:
-        return 'haejo (source checkout)'
+        return 'haejo (source checkout)' if checkout else 'haejo'
 
 
 def _main(argv=None):
