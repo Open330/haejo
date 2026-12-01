@@ -15,7 +15,7 @@ Usage:
   haejo --version         # which release this is
   haejo memory read [--json] | set --file <path> --revision <revision> | clear --revision <revision>
   haejo auth --help       # vault-backed delegated filling and login
-  haejo doctor            # check/guide permissions
+  haejo doctor [--check] [--json]  # check Mac permissions and the desktop session
   haejo apps              # list running apps (GUI session check)
   haejo logs [--json|--open]  # automatic access receipts (no screen/input contents)
   haejo uninstall [--remove-data] [--yes]  # remove links and app (data kept unless asked) to the Trash
@@ -766,6 +766,24 @@ def _main(argv=None):
         print(help_text)
         return 0
 
+    if cmd == "doctor":
+        invalid = next((arg for arg in rest if arg not in ("--check", "--json")), None)
+        if invalid is not None or len(rest) != len(set(rest)):
+            detail = (f"unrecognized argument: {invalid!r}" if invalid is not None
+                      else "--check and --json may each be passed once")
+            if "--json" in rest:
+                print(json.dumps({"type": "error", "error": "invalid_arguments", "detail": detail}))
+            else:
+                print(f"usage: haejo doctor [--check] [--json]\n{detail}", file=sys.stderr)
+            return 2
+        if sys.platform != "darwin":
+            detail = "doctor is macOS-only; see docs/windows.md"
+            if "--json" in rest:
+                print(json.dumps({"type": "error", "error": "unsupported_platform", "detail": detail}))
+            else:
+                print(detail)
+            return 2
+
     if cmd == 'memory':
         from .memory import main as memory_main
         return memory_main(rest)
@@ -798,7 +816,7 @@ def _main(argv=None):
     # learning one, still work in a sandbox.
     if cmd in ("parallel", "windows", "doctor", "apps", "launch", "activate", "open-url", "first-run", "observe", "session", "batch", "document-attachments", "capture", "drag", "resize", "hover", "vroid-drag", "vroid-focus", "run", "replay", "do", "eval"):
         if sys.platform == "win32":
-            if cmd in ("parallel", "windows", "doctor", "launch", "activate", "open-url", "first-run", "document-attachments", "capture", "drag", "resize",
+            if cmd in ("parallel", "windows", "launch", "activate", "open-url", "first-run", "document-attachments", "capture", "drag", "resize",
                        "hover", "vroid-drag", "vroid-focus"):
                 print(f"{cmd} is macOS-only; see docs/windows.md")
                 return 2
@@ -812,8 +830,14 @@ def _main(argv=None):
                 return _dispatch(cmd, rest)
         from .session import SANDBOXED, sandboxed
         if sandboxed():
-            print(SANDBOXED)
+            if cmd == "doctor" and "--json" in rest:
+                print(json.dumps({"type": "error", "error": "sandboxed", "detail": SANDBOXED},
+                                 ensure_ascii=False))
+            else:
+                print(SANDBOXED)
             return 3
+        if cmd == "doctor" and rest:
+            return _dispatch(cmd, rest)
         # Hold the display awake for as long as this command runs. Only `do`
         # did, but an agent drives Haejo one command at a time — observe, run,
         # replay — and with this Mac's 3-minute screensaver lock the screen
@@ -1097,6 +1121,10 @@ def _dispatch_command(cmd, rest):
 
     if cmd == "doctor":
         from . import onboard
+        if "--json" in rest:
+            report = onboard.status()
+            print(json.dumps(report, ensure_ascii=False))
+            return 0 if report["ok"] else 1
         if "--check" not in rest:
             from .legacy_data import migrate_legacy_data
             for old, new in migrate_legacy_data():

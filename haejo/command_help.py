@@ -199,6 +199,16 @@ def command_help(command, args):
 
 
 def _specific_help(command, args):
+    if command == "doctor":
+        return (
+            "usage: haejo doctor [--check] [--json]\n"
+            "Check Mac app-control permission and desktop session readiness. "
+            "Screen recording and Keychain are optional.\n"
+            "Without flags, guide permission setup. --check reports without opening settings. "
+            "--json also checks without opening settings and emits one JSON object.\n"
+            "Exit codes: 0 ready, 1 required check failed, 2 usage/platform, 3 sandboxed.\n"
+            "For the optional Playwright/Chromium runtime, use haejo web status --json."
+        )
     if command == "show":
         return (
             'usage: haejo show <name | flow.json> [--compact]\n'

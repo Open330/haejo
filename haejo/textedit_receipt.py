@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import os
 import hashlib
+import stat
 import threading
 from copy import deepcopy
 from pathlib import Path
 
 from .artifact_receipt import ArtifactReceiptError
+from .native_document import FORMAT_MENU_PLAIN_TITLES
 from .rtf_receipt import FreshRTFReceipt
 from .commit_evidence import (SavePanelCommitPreparation, save_panel_dispatch_parameters,
                               _event_binding_matches, CommitEvidence, ArtifactEvidence, DocumentSaveEvidence)
@@ -21,6 +23,39 @@ class TextEditReceiptUnavailable(ArtifactReceiptError):
     """The driver cannot independently witness the document being saved."""
 
 
+def _rtf_source_identity(path):
+    """Corroborate an existing source without importing or executing its contents."""
+    if not isinstance(path, str) or not path.lower().endswith('.rtf'):
+        return None
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            info = os.fstat(descriptor)
+            if not stat.S_ISREG(info.st_mode) or os.read(descriptor, 6) != b'{\\rtf1':
+                return None
+            named = os.stat(path, follow_symlinks=False)
+            identity = (info.st_dev, info.st_ino)
+            if stat.S_ISREG(named.st_mode) and (named.st_dev, named.st_ino) == identity:
+                return identity
+        finally:
+            os.close(descriptor)
+    except OSError:
+        return None
+    return None
+
+
+def _unverified_plain_source(result, path):
+    witness = result.get('mode_witness')
+    if (result.get('editing_mode') == 'plain_text' and result.get('save_panel') is None
+            and isinstance(witness, dict) and witness.get('source') == 'format_menu'
+            and isinstance(witness.get('menu_title'), str)
+            and witness['menu_title'] in FORMAT_MENU_PLAIN_TITLES
+            and witness.get('menu_enabled') is False and witness.get('title_current_verified') is False
+            and witness.get('main_window_before') is True and witness.get('main_window_after') is True):
+        return _rtf_source_identity(path)
+    return None
+
+
 def _snapshot(driver, token=None, *, event=None):
     commit_snapshot = getattr(driver, 'document_snapshot_for_commit', None)
     result = (commit_snapshot(TARGET, document_token=token, event=event)
@@ -31,7 +66,6 @@ def _snapshot(driver, token=None, *, event=None):
             or not result['document_token']
             or not isinstance(result.get('text'), str)
             or result.get('text_complete') is not True
-            or result.get('editing_mode') != 'rich_text'
             or 'document_path' not in result):
         raise TextEditReceiptUnavailable('complete supported document snapshot unavailable')
     if token is not None and result['document_token'] != token:
@@ -40,10 +74,20 @@ def _snapshot(driver, token=None, *, event=None):
     if path is not None and (not isinstance(path, str) or not os.path.isabs(path)
                              or '\0' in path or os.path.realpath(path) != path):
         raise TextEditReceiptUnavailable('document path must be canonical absolute or None')
+    source_identity = None
+    if result.get('editing_mode') != 'rich_text':
+        # A disabled Format menu may show the mode of a previous window. An
+        # existing RTF can enter preparation, but the actual Save still needs
+        # an independently verified RTF panel for the same pinned document.
+        if token is None and event is None:
+            source_identity = _unverified_plain_source(result, path)
+        if source_identity is None:
+            raise TextEditReceiptUnavailable('TextEdit rich-text mode unavailable; check the open RTF document')
     # Do not retain a mutable backend response as the trusted expectation.
     snapshot = {key: result[key] for key in
             ('document_token', 'text', 'text_complete', 'document_path', 'editing_mode')}
     snapshot['save_panel'] = deepcopy(result.get('save_panel'))
+    snapshot['source_rtf_identity'] = source_identity
     return snapshot
 
 
@@ -122,8 +166,10 @@ class TextEditReceipt:
         current = self._current(event=event)
         if not _event_binding_matches(event, identifier, digest):
             raise ArtifactReceiptError('commit changed during preparation')
-        if (current['document_path'] != self._initial['document_path']
-                or current['editing_mode'] != self._initial['editing_mode']):
+        source = self._initial['document_path']
+        source_identity = self._initial['source_rtf_identity']
+        if (current['document_path'] != source
+                or source_identity is not None and _rtf_source_identity(source) != source_identity):
             raise ArtifactReceiptError('source document changed before commit')
         panel = current['save_panel']
         if (not isinstance(panel, dict) or any(

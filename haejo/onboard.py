@@ -83,19 +83,25 @@ def open_settings(url: str) -> None:
 
 
 def run(interactive: bool = True, narrate=print) -> bool:
-    """Walk the user through any missing permission. Returns True when all pass.
+    """Guide permission setup and return whether the required checks pass."""
+    return _run_checks(interactive, narrate)["ok"]
 
-    Accessibility is required; screen recording is optional (AX-tree first design
-    means most tasks never need pixels), so a missing SR is reported, not blocked.
-    """
-    screen_locked = False
+
+def status() -> dict:
+    """Report Mac permission/session status without opening a settings pane."""
+    return _run_checks(interactive=False, narrate=lambda _: None)
+
+
+def _run_checks(interactive, narrate):
+    locked = None
     try:
         from .session import lock_state
-        screen_locked = lock_state().get('locked') is True
+        locked = lock_state().get('locked')
     except Exception:
         pass
     # Settings cannot resolve a locked desktop. Keep this check read-only even
     # when called interactively; permissions and session readiness are separate.
+    screen_locked = locked is True
     if screen_locked:
         interactive = False
     # When the signed helper holds the grant, this interpreter does not need it:
@@ -107,6 +113,12 @@ def run(interactive: bool = True, narrate=print) -> bool:
     except Exception:
         helper = {}
     helper_covers = bool(helper.get("built") and helper.get("trusted"))
+    checks = {
+        "gui_session": {"attached": None, "locked": locked},
+        "keychain": {"available": None, "gui_session": None},
+        "helper": {"built": helper.get("built"), "ready": helper.get("trusted"),
+                   "name": helper.get("name"), "channel": helper.get("channel")},
+    }
 
     all_ok = True
     for c in check_all():
@@ -117,6 +129,7 @@ def run(interactive: bool = True, narrate=print) -> bool:
                         fix_hint=f"목록에서 '{name}'를 켜주세요. 파이썬에는 권한이 필요 없습니다.")
         if c.key == "screen_recording":
             c = _screen_recording_for(c, helper)
+        checks[c.key] = {"ok": bool(c.ok), "required": c.key == "accessibility", "name": c.title}
         if c.ok:
             narrate(f"✓ {c.title} — 이미 켜져 있어요.")
             continue
@@ -158,6 +171,7 @@ def run(interactive: bool = True, narrate=print) -> bool:
             from AppKit import NSWorkspace
             gui = [a for a in NSWorkspace.sharedWorkspace().runningApplications()
                    if a.activationPolicy() == 0]
+            checks["gui_session"]["attached"] = bool(gui)
             if not gui:
                 narrate("✕ 화면(GUI) 세션에 연결돼 있지 않아요 — tmux/스크린 밖에서 "
                         "실행하거나 `reattach-to-user-namespace` 를 쓰세요.")
@@ -175,6 +189,7 @@ def run(interactive: bool = True, narrate=print) -> bool:
         if _sys.platform == "darwin":
             from .credential_vault import keychain_state
             ks = keychain_state()
+            checks["keychain"] = {key: ks.get(key) for key in ("available", "gui_session")}
             if ks["available"]:
                 narrate("✓ 키체인 사용 가능 (Keychain 자격 증명).")
             elif not ks["gui_session"]:
@@ -211,7 +226,8 @@ def run(interactive: bool = True, narrate=print) -> bool:
             narrate("설정에서 권한을 켜신 뒤, 이 앱을 한 번 다시 열어주세요.")
     else:
         narrate("준비 끝! 이제 무엇을 도와드릴까요?")
-    return all_ok
+    return {"type": "doctor", "schema": 1, "scope": "mac_permissions_and_session",
+            "ok": all_ok, "checks": checks}
 
 
 if __name__ == "__main__":

@@ -96,6 +96,60 @@ class TextEditReceiptTests(unittest.TestCase):
                 with self.assertRaises(TextEditReceiptUnavailable):
                     self.adapter()
 
+    def _set_stale_plain_mode(self):
+        source = self.home / 'source.rtf'
+        source.write_bytes(b'{\\rtf1\\ansi source}')
+        self.driver.snapshot.update(document_path=str(source), editing_mode='plain_text',
+            mode_witness={'source': 'format_menu', 'menu_title': 'Make Rich Text',
+                          'menu_enabled': False, 'title_current_verified': False,
+                          'main_window_before': True, 'main_window_after': True})
+        return source
+
+    def test_disabled_plain_menu_hint_yields_to_verified_rtf_save_panel(self):
+        source = self._set_stale_plain_mode()
+        original = source.read_bytes()
+        adapter = self.adapter()
+        self.assertEqual(0, self.driver.dispatches)
+        self.driver.snapshot['editing_mode'] = 'rich_text'
+        self.assertTrue(self.run_save(adapter).ok)
+        self.assertEqual(1, self.driver.dispatches)
+        self.assertEqual(original, source.read_bytes())
+
+    def test_disabled_plain_menu_hint_requires_regular_rtf_source(self):
+        source = self._set_stale_plain_mode()
+        witness = self.driver.snapshot['mode_witness']
+        for enabled, verified in ((True, True), (False, True), (True, False)):
+            with self.subTest(enabled=enabled, verified=verified):
+                witness.update(menu_enabled=enabled, title_current_verified=verified)
+                with self.assertRaises(TextEditReceiptUnavailable):
+                    self.adapter()
+        witness.update(menu_enabled=False, title_current_verified=False)
+        source.write_bytes(b'plain text with an .rtf extension')
+        with self.assertRaises(TextEditReceiptUnavailable):
+            self.adapter()
+        source.unlink()
+        source.mkdir()
+        with self.assertRaises(TextEditReceiptUnavailable):
+            self.adapter()
+        self.assertEqual(0, self.driver.dispatches)
+
+    def test_disabled_plain_menu_hint_cannot_bypass_rtf_panel_or_source_checks(self):
+        for change in ('panel', 'source'):
+            with self.subTest(change=change):
+                self.driver = SnapshotDriver(self.path)
+                source = self._set_stale_plain_mode()
+                adapter = self.adapter()
+                self.driver.snapshot['editing_mode'] = 'rich_text'
+                if change == 'panel':
+                    self.driver.panel['format'] = 'plain'
+                else:
+                    replacement = self.home / 'replacement.rtf'
+                    replacement.write_bytes(b'{\\rtf1\\ansi replacement}')
+                    replacement.replace(source)
+                self.assertFalse(self.run_save(adapter).ok)
+                self.assertEqual(0, self.driver.dispatches)
+                self.assertFalse(self.path.exists())
+
     def test_target_folder_and_filename_must_be_explicit_and_supported(self):
         for args in ({'target': 'other'}, {'directory': str(self.home)},
                      {'filename': '../report.rtf'}, {'filename': 'report.txt'}, {'filename': '.rtf'}):

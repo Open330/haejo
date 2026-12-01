@@ -76,8 +76,12 @@ def run_probe(driver):
         return response
     def mode(*args, **kwargs):
         response = original_mode(*args, **kwargs)
-        report['native_mode'] = {key:response[key] for key in
+        mode_result = {key:response[key] for key in
             ('type','error','reason_code','editing_mode','edited') if key in response}
+        witness = response.get('witness', {})
+        if isinstance(witness, dict) and type(witness.get('title_current_verified')) is bool:
+            mode_result['title_current_verified'] = witness['title_current_verified']
+        report['native_mode'] = mode_result
         return response
     def act(*args, **kwargs):
         action = args[2] if len(args)>2 else kwargs.get('action', {})
@@ -166,6 +170,18 @@ def run_probe(driver):
                     elif isinstance(detail, str):
                         entry['detail'] = detail[:400]
                     report['flow_log'].append(entry)
+                if not result.ok:
+                    report['failure_code'] = 'save_as_flow_incomplete'
+                    for entry in reversed(report['flow_log']):
+                        if entry.get('status') not in ('error', 'gated', 'unverified'):
+                            continue
+                        detail = entry.get('detail')
+                        if isinstance(detail, dict):
+                            reason = detail.get('reason_code') or detail.get('error')
+                        else:
+                            reason = None
+                        report['failure_code'] = reason or entry.get('error') or report['failure_code']
+                        break
                 proofs = list(result.commit_evidence.values())
                 report['document_save_evidence'] = (len(proofs)==1
                     and type(proofs[0].evidence) is DocumentSaveEvidence

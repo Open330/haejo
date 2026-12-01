@@ -16,8 +16,8 @@ concurrency:
 
 jobs:
   unit:
-    # No signing identity, helper build or GUI session: tests that need the
-    # signed build or a browser skip by name (tests/_artifacts.py).
+    # Native tests needing a signing identity or an interactive GUI still skip.
+    # Install the Chromium revision from the lockfile for browser regression tests.
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
@@ -26,6 +26,8 @@ jobs:
         with:
           version: "0.8.22"
       - name: Sync
-        run: uv sync --frozen
+        run: uv sync --frozen --extra web
+      - name: Install Chromium
+        run: uv run --frozen --extra web python -m playwright install chromium
       - name: Unit tests
-        run: uv run python -B -m unittest discover -s tests
+        run: uv run --frozen --extra web python -B -m unittest discover -s tests

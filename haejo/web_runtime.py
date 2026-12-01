@@ -19,13 +19,17 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import platform
+import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
 
 SCHEMA = 1
 INSTALL_TIMEOUT = 1800
+INSTALL_COMMAND = 'haejo web install'
 
 
 def directory():
@@ -46,6 +50,73 @@ def read_record(root=None):
     return record if type(record) is dict and record.get('schema') == SCHEMA else None
 
 
+def _headless_path(package, browsers):
+    """Locate the executable selected by Playwright's default Chromium launch."""
+    driver = package/'driver'/'package'
+    try:
+        version = json.loads((driver/'package.json').read_text(encoding='utf-8'))['version']
+        entries = json.loads((driver/'browsers.json').read_text(encoding='utf-8'))['browsers']
+        if not isinstance(version, str) or not (match := re.match(r'^([0-9]{1,4})\.([0-9]{1,4})\.', version)):
+            return None
+        revisions = {entry['name']: entry['revision'] for entry in entries}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+    version = tuple(map(int, match.groups()))
+    shell = version >= (1, 49)
+    browser = 'chromium-headless-shell' if shell else 'chromium'
+    revision = revisions.get(browser)
+    if not isinstance(revision, str) or not re.fullmatch(r'[0-9]+', revision):
+        return None
+    arch = platform.machine().lower()
+    arm = arch in ('arm64', 'aarch64')
+    x64 = arch in ('x86_64', 'amd64')
+    # Playwright introduced headless shell in 1.49 and Chrome for Testing in
+    # 1.57. Its Linux arm64 downloads switched to Chrome for Testing in 1.63.
+    if sys.platform == 'darwin' and (arm or x64):
+        if version >= (1, 57):
+            architecture = 'arm64' if arm else 'x64'
+            executable = Path(f'chrome-headless-shell-mac-{architecture}')/'chrome-headless-shell'
+        elif shell:
+            executable = Path('chrome-mac/headless_shell')
+        else:
+            executable = Path('chrome-mac/Chromium.app/Contents/MacOS/Chromium')
+    elif sys.platform.startswith('linux') and (arm or x64):
+        if arm and version >= (1, 63):
+            executable = Path('chrome-headless-shell-linux-arm64/chrome-headless-shell')
+        elif x64 and version >= (1, 57):
+            executable = Path('chrome-headless-shell-linux64/chrome-headless-shell')
+        else:
+            executable = Path('chrome-linux')/('headless_shell' if shell else 'chrome')
+    elif sys.platform == 'win32' and (arm or x64):
+        if version >= (1, 57):
+            executable = Path('chrome-headless-shell-win64/chrome-headless-shell.exe')
+        else:
+            executable = Path('chrome-win')/('headless_shell.exe' if shell else 'chrome.exe')
+    else:
+        return None
+    return browsers/f"{browser.replace('-', '_')}-{revision}"/executable
+
+
+def _browser_readiness(package, browsers, install_command):
+    executable = _headless_path(package, browsers)
+    if executable is None:
+        reason = 'the required Chromium executable could not be determined from Playwright metadata'
+    else:
+        if _is_executable(executable):
+            return {'ready': True}
+        reason = f'Chromium executable is missing or not executable: {executable}'
+    return {'ready': False, 'reason': reason, 'next': install_command}
+
+
+def _is_executable(path):
+    try:
+        info = path.stat()
+        return stat.S_ISREG(info.st_mode) and info.st_size > 0 and os.access(path, os.X_OK)
+    except OSError:
+        return False
+
+
 def status(root=None):
     """What is installed, without importing or starting any of it."""
     root = Path(root) if root is not None else directory()
@@ -59,17 +130,42 @@ def status(root=None):
               'python': record.get('python') if installed else None,
               'chromium': chromium, 'ready': False}
     if not installed:
-        result['next'] = 'haejo web install'
+        result['next'] = INSTALL_COMMAND
     elif record.get('python') != python_tag():
         # Playwright's greenlet dependency is compiled for one Python version.
-        result['next'] = 'haejo web install'
+        result['next'] = INSTALL_COMMAND
         result['reason'] = f'installed for Python {record.get("python")}, Haejo now runs Python {python_tag()}'
-    elif not chromium:
-        result['next'] = 'haejo web install'
-        result['reason'] = 'Chromium is not downloaded'
     else:
-        result['ready'] = True
+        result.update(_browser_readiness(site/'playwright', browsers, INSTALL_COMMAND))
     return result
+
+
+def headless_readiness(root=None):
+    """Check the same Playwright package and browser cache the upload would use."""
+    root = Path(root) if root is not None else directory()
+    spec = importlib.util.find_spec('playwright')
+    if spec is None or not spec.origin:
+        return status(root)
+    package = Path(spec.origin).resolve().parent
+    if package == (root/'site'/'playwright').resolve():
+        return status(root)
+
+    # Match the browser directory rules for a checkout with the optional web extra.
+    configured = next((os.environ[k] for k in ('PLAYWRIGHT_BROWSERS_PATH',
+                       'npm_config_playwright_browsers_path', 'npm_package_config_playwright_browsers_path')
+                       if os.environ.get(k)), None)
+    if configured == '0':
+        browsers = package/'driver'/'package'/'.local-browsers'
+    elif configured:
+        browsers = Path(os.environ.get('INIT_CWD') or Path.cwd())/configured
+    elif sys.platform == 'darwin':
+        browsers = Path.home()/'Library'/'Caches'/'ms-playwright'
+    elif sys.platform == 'win32':
+        browsers = Path(os.environ.get('LOCALAPPDATA') or Path.home()/'AppData'/'Local')/'ms-playwright'
+    else:
+        browsers = Path(os.environ.get('XDG_CACHE_HOME') or Path.home()/'.cache')/'ms-playwright'
+    # A completed download marker can survive loss of the actual executable.
+    return _browser_readiness(package, browsers, 'python -m playwright install --force chromium')
 
 
 def activate(root=None):
@@ -78,7 +174,7 @@ def activate(root=None):
         return True
     root = Path(root) if root is not None else directory()
     current = status(root)
-    if not current['installed'] or current['python'] != python_tag():
+    if not current['ready']:
         return False
     site = str(root/'site')
     if site not in sys.path:
@@ -154,9 +250,17 @@ def install(version=None, root=None, run=subprocess.run, emit=print):
     # First on the path: this step downloads the browser of exactly the Playwright just fetched.
     driver = ('import sys; sys.path.insert(0, sys.argv.pop(1)); sys.argv[0] = "playwright"; '
               'from playwright.__main__ import main; main()')
+    browser_options = []
+    executable = _headless_path(staged/'playwright', browsers)
+    if executable is not None and not _is_executable(executable):
+        revision_folder = executable.relative_to(browsers).parts[0]
+        if (browsers/revision_folder/'INSTALLATION_COMPLETE').is_file():
+            # Playwright skips this revision if its marker survived the missing
+            # binary. Force the incomplete download to be replaced.
+            browser_options.append('--force')
     try:
-        chromium = run([sys.executable, '-I', '-B', '-c', driver, str(staged), 'install', 'chromium'],
-                       env=dict(environment, PLAYWRIGHT_BROWSERS_PATH=str(browsers)),
+        chromium = run([sys.executable, '-I', '-B', '-c', driver, str(staged), 'install', *browser_options, 'chromium'],
+                       env=dict(environment, PLAYWRIGHT_BROWSERS_PATH=str(browsers), PLAYWRIGHT_SKIP_BROWSER_GC='1'),
                        capture_output=True, text=True, timeout=INSTALL_TIMEOUT)
     except (OSError, subprocess.TimeoutExpired) as error:
         shutil.rmtree(staged, ignore_errors=True)
@@ -165,6 +269,11 @@ def install(version=None, root=None, run=subprocess.run, emit=print):
         shutil.rmtree(staged, ignore_errors=True)
         return {'type': 'error', 'error': 'web_runtime_browser_download_failed', 'effect': 'not_started',
                 'detail': (chromium.stderr or chromium.stdout or '').strip()[-600:]}
+    readiness = _browser_readiness(staged/'playwright', browsers, INSTALL_COMMAND)
+    if not readiness['ready']:
+        shutil.rmtree(staged, ignore_errors=True)
+        return {'type': 'error', 'error': 'web_runtime_browser_download_failed', 'effect': 'not_started',
+                'detail': readiness['reason']}
     # The earlier Playwright stays usable until the new one and its browser are both on disk.
     site = root/'site'
     retired = root/'site.old'
