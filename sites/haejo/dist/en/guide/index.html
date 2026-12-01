@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; media-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'" />
+    <meta name="theme-color" content="#f6f4ed" />
+    <meta name="description" content="Set up Haejo and try tasks in Calculator, TextEdit, and Finder. Learn to check the result and replay a saved Flow." />
+    <title>Getting started — Haejo</title>
+    <link rel="canonical" href="https://open330.github.io/haejo/en/guide/" />
+    <link rel="alternate" hreflang="ko" href="https://open330.github.io/haejo/guide/" />
+    <link rel="alternate" hreflang="en" href="https://open330.github.io/haejo/en/guide/" />
+    <link rel="alternate" hreflang="x-default" href="https://open330.github.io/haejo/guide/" />
+    <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="../../style.css" />
+    <script defer src="../../app.js"></script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+    <header class="header">
+      <div class="wrap header-row">
+        <a class="brand" href="../" aria-label="Haejo home"><img src="../../assets/haejo-wordmark.svg" alt="Haejo" width="100" height="34" /></a>
+        <button class="menu-button" type="button" aria-expanded="false" aria-controls="nav" hidden><span class="bars" aria-hidden="true"></span>Menu</button>
+        <nav class="nav" id="nav" aria-label="Guide">
+          <div class="nav-links"><a href="#start">Set up</a><a href="#playbooks">Try a task</a><a href="#repeat">Replay</a><a href="#verify">Check results</a><a href="#troubleshoot">Get unstuck</a></div>
+          <div class="nav-side">
+            <a class="quiet" href="../../guide/" hreflang="ko" lang="ko">한국어</a>
+            <a class="nav-cta" href="../#install">Install</a>
+          </div>
+        </nav>
+      </div>
+    </header>
+    <main id="main" tabindex="-1">
+      <section class="page-head wrap">
+        <h1>Run your first task and check the result</h1>
+        <p class="lead">Try a calculation, draft a new document, or read a folder. In your first request, name the app or window and say what result you want the agent to check.</p>
+        <div class="hero-actions"><a class="button primary" href="#playbooks">Choose a task</a><a class="button ghost" href="#start">Check setup and permissions</a></div>
+      </section>
+      <section id="start" class="block wrap">
+        <h2>Set up your first task</h2>
+        <p>You’ll need an Apple Silicon Mac with macOS 27.0 or later, and either Claude Code or Codex. Open the DMG, move Haejo to Applications, then open the app.</p>
+        <ol class="steps">
+          <li><h3>Allow app control</h3><p>Select <strong lang="ko">설정 열기</strong> (Open Settings) on the app-control card in Haejo, then give <strong>Haejo Helper</strong> app-control permission. For tasks that need window images, you can also give <strong>Haejo</strong> screen-capture permission.</p></li>
+          <li><h3>Connect your agent</h3><p>Check the connection state in Settings. If you need to connect the agent, use <strong>에이전트에 연결</strong> (Connect agent) in the app.</p></li>
+          <li><h3>Run the built-in first task</h3><p>Choose <strong>첫 작업 시작</strong> (Start first task), or use <strong>첫 요청 복사</strong> (Copy first request) and paste it into a fresh agent chat. Look for the lines <strong>Hello, World!</strong> and <strong lang="ko">Haejo로 작성했습니다.</strong> in a new TextEdit document. The sample doesn’t issue a Save command.</p></li>
+        </ol>
+        <p>If a managed Mac blocks copying apps to Applications or enabling app control, ask your organization’s Mac administrator for help.</p>
+        <p class="link-row"><a class="text-link" href="https://github.com/Open330/haejo/blob/main/docs/installation.md">Installation and permissions (Korean)</a></p>
+      </section>
+      <section id="playbooks" class="block wrap">
+        <h2>Choose a task to try</h2>
+        <p>Paste one of these requests into Claude Code or Codex. Start in Calculator or with practice files, where you can check the answer yourself.</p>
+        <ol class="steps">
+          <li id="calculator">
+            <h3>Check a result in Calculator</h3>
+            <p>Open Calculator so you can compare its display with the value the agent reports.</p>
+            <div class="prompt"><p id="prompt-calculator">Use Haejo to calculate 12 × 34 in Calculator. Read the value from the Calculator display and tell me what it shows.</p><button class="copy" type="button" aria-label="Copy Calculator request" data-copy="prompt-calculator" data-done="Copied" hidden>Copy</button></div>
+            <p><strong>Done when</strong> · Calculator displays <strong>408</strong> and the reply reports that same value.</p>
+          </li>
+          <li id="textedit">
+            <h3>Draft text in TextEdit</h3>
+            <p>Make a fresh document so you can distinguish the result from your existing work. Leave this first practice draft unsaved.</p>
+            <div class="prompt"><p id="prompt-textedit">Use Haejo to write “Meeting draft” and “Check the next step” on separate lines in a new TextEdit document. Read the two lines back from the screen and leave the document unsaved.</p><button class="copy" type="button" aria-label="Copy TextEdit request" data-copy="prompt-textedit" data-done="Copied" hidden>Copy</button></div>
+            <p><strong>Done when</strong> · The new document shows both lines exactly. To try a save, make a separate request with a test folder and filename, then open the file on disk and compare its path and contents.</p>
+          </li>
+          <li id="finder">
+            <h3>Read a list of files in Finder</h3>
+            <p>Put three practice files with names you know in a folder and open it in Finder.</p>
+            <div class="prompt"><p id="prompt-finder">Use Haejo to tell me the names and count of the files in the practice folder I have open in Finder. Leave the files unopened and unchanged.</p><button class="copy" type="button" aria-label="Copy Finder request" data-copy="prompt-finder" data-done="Copied" hidden>Copy</button></div>
+            <p><strong>Done when</strong> · The reply lists the three names in the open folder and returns the correct count. If several windows show folders, name the window you want the agent to use.</p>
+          </li>
+        </ol>
+        <p class="link-row"><a class="text-link" href="https://github.com/Open330/haejo/blob/main/docs/haejo-everyday-examples-2026-10-15.md">Recorded tasks, observed results, and limits</a></p>
+      </section>
+      <section id="repeat" class="block wrap">
+        <h2>Replay the same task with new values</h2>
+        <p>A <strong>Flow</strong> stores the steps to run and the checks for a result. Decide which actions should stay the same and which inputs you’ll supply on each run.</p>
+        <p>Open Calculator and paste the request below into your agent chat. The practice saves one addition Flow and replays it with three input pairs.</p>
+        <div class="prompt"><p id="prompt-replay">Use Haejo to make a Flow that adds two numbers in Calculator, reads the display, and compares it with the expected value. Make both numbers and the expected value inputs. Save it as calculator-add-practice and ask me before replacing an existing Flow with that name. After saving, replay the same Flow in a separate run for each pair, in this order. Add 7 and 8, then 3 and 9, then 6 and 7. The expected values are 15, 12, and 13. Read and record each display before moving to the next pair. In your reply, report the pair, observed display, and check status for every run. If the outcome is uncertain, stop and tell me what you can see on screen.</p><button class="copy" type="button" aria-label="Copy Calculator Flow replay request" data-copy="prompt-replay" data-done="Copied" hidden>Copy</button></div>
+        <table class="replay-results">
+          <caption>Expected results for the request above</caption>
+          <thead><tr><th scope="col">Input</th><th scope="col">Display</th><th scope="col">Evidence</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">7 + 8</th><td>15</td><td>Calculator recording</td></tr>
+            <tr><th scope="row">3 + 9</th><td>12</td><td>Calculator recording</td></tr>
+            <tr><th scope="row">6 + 7</th><td>13</td><td>Practice expectation</td></tr>
+          </tbody>
+        </table>
+        <p><strong>Done when</strong> · The reply lists the input, observed display, and check status for each run. To check each display yourself, give one pair per request. Activity Log can show the order and status of recorded commands when logging is on. Use the reply to match pairs to results because the log excludes input values. If a run’s outcome is uncertain, check the current state before sending that pair again.</p>
+        <p>Replaying saved steps as written takes zero model calls. Creating a Flow, using a model decision step, or running automatic repair can call a model.</p>
+        <p class="link-row"><a class="text-link" href="https://github.com/Open330/haejo/blob/main/docs/recipes.md">Flow authoring and replay (Korean)</a><a class="text-link" href="https://github.com/Open330/haejo/blob/main/docs/haejo-recorded-demos-2026-10-15.md">Calculator recording for the first two pairs</a><a class="text-link" href="https://github.com/Open330/haejo/blob/v1.0.8/docs/assets/demos/calculator-reusable.flow.json">Flow JSON used in the recording</a><a class="text-link" href="../benchmarks/">Benchmarks on a separate test app</a></p>
+      </section>
+      <section id="verify" class="block wrap">
+        <h2>Check the result before deciding whether to retry</h2>
+        <p>Open <strong lang="ko">실행 기록 보기</strong> (View activity log) in the app or menu bar. Find the task and review the app, actions, and results. Automatic records stay on this Mac and exclude screen contents and input values.</p>
+        <ol class="steps">
+          <li><h3>Result verified</h3><p>Read what the run actually checked. Calculator’s display shows the result of a calculation. For a save, also confirm that the file exists at the intended path and contains the expected text.</p></li>
+          <li><h3>Waiting for approval or stopped before starting</h3><p>If a step asks for approval, review its target and contents. If the log explicitly says the action did not start, fix the permission or window issue and try that step again.</p></li>
+          <li><h3>Save or send outcome uncertain</h3><p>Check the destination folder or receiving side directly before repeating the request. If the file exists or the message arrived, continue from that confirmed state.</p></li>
+        </ol>
+        <p>To stop a task, use the stop action in the Haejo menu bar or press <kbd>Esc</kbd>. Check the target app for changes that may already have taken effect.</p>
+        <p class="link-row"><a class="text-link" href="https://github.com/Open330/haejo/blob/main/docs/access-logging.md">What activity records contain</a><a class="text-link" href="https://github.com/Open330/haejo/blob/main/docs/approved-consent.md">How approvals work</a></p>
+      </section>
+      <section id="troubleshoot" class="block wrap">
+        <h2>Find the cause when a task gets stuck</h2>
+        <ul class="facts">
+          <li><strong>Permission or connection is missing</strong><p>Open Haejo from Applications and check app control and agent connection. In Terminal, <code>~/.local/bin/haejo doctor --check</code> checks permissions and the desktop session.</p></li>
+          <li><strong>The Mac is locked or the window is missing</strong><p>Unlock the Mac and confirm the app and window named in your request are open. If the task stopped at approval or verification, start by reading the last state in the activity log.</p></li>
+          <li><strong>The task needs a browser</strong><p>Work on an open Safari tab uses your existing Safari session, with no separate browser installation. Some controls can briefly bring Safari forward. Running <code>haejo web-upload</code> requires the separate Playwright and Chromium environment. Check it with <code>haejo web status --json</code> and run <code>haejo web install</code> if needed.</p></li>
+        </ul>
+        <p class="link-row"><a class="text-link" href="https://github.com/Open330/haejo/blob/main/docs/installation.md#웹-실행-환경-playwrightchromium">Set up the separate web environment (Korean)</a><a class="text-link" href="https://github.com/Open330/haejo/blob/main/docs/safari-capability-matrix.md">Which actions were tested in Safari</a></p>
+      </section>
+    </main>
+    <footer class="footer">
+      <div class="wrap footer-row">
+        <span class="footer-brand"><img src="../../assets/favicon.svg" alt="" width="30" height="30" />Haejo</span>
+        <nav aria-label="Related links"><a href="../">Haejo home</a><a href="../benchmarks/">Benchmarks</a><a href="https://github.com/Open330/haejo">GitHub</a></nav>
+      </div>
+    </footer>
+  </body>
+</html>

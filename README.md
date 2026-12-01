@@ -8,14 +8,14 @@
 
 **Haejo lets Claude and Codex use your Mac and browser apps for you.**<br>
 It opens apps, clicks and types, and **checks the result** before calling a task done.<br>
-It saves the steps as a reusable **Flow**, so next time it runs with new inputs and no model call.<br>
+Save the steps as a reusable **Flow**. A normal deterministic replay runs with new inputs and zero model calls.<br>
 **See which apps it used, what it did, and how each task ended.**
 
 [![macOS](docs/assets/badge-macos.svg)](docs/installation.md)
 [![Claude + Codex](docs/assets/badge-agents.svg)](skill/SKILL.md)
 [![Status](docs/assets/badge-status.svg)](#getting-started)
 
-[Release](https://github.com/Open330/haejo/releases/tag/v1.0.8) · [How it works](#how-it-works) · [Benchmarks](#benchmarks) · [Documentation](#documentation)
+[Release](https://github.com/Open330/haejo/releases/tag/v1.0.8) · [How it works](#how-it-works) · [Workflow guide](https://open330.github.io/haejo/en/guide/) · [Benchmarks](#benchmarks) · [Documentation](#documentation)
 
 </div>
 
@@ -140,13 +140,15 @@ A separate development test completed ten jobs with zero replay-time model calls
 2. Open it, drag `Haejo.app` into `Applications`, then open Haejo from `Applications`.
 3. In **1. Mac permissions**, press **Open Settings** and allow app control for **Haejo Helper** (screen recording for **Haejo** is optional).
 4. Opening the app already linked the `haejo` command and skill for Claude Code and Codex (**2. Connect agent** shows it; press it again after moving the app).
-5. **3. First task** opens a fresh Claude Code or Codex conversation that creates and verifies a TextEdit welcome note. Check anytime with `~/.local/bin/haejo doctor`.
+5. **3. First task** opens a fresh Claude Code or Codex conversation. Look for a new TextEdit document with the welcome text. This task checks the text in the open document. For a task that needs a file, ask for the full destination path and verify the saved file separately.
+
+Try Calculator next. Ask Haejo to calculate **12 × 34** and read back the result from Calculator. The displayed result should be **408**. For more examples, keyboard and window requirements, and what to check before repeating a failed action, see the [workflow guide](https://open330.github.io/haejo/en/guide/). To check Mac session and permissions without opening Settings, run `~/.local/bin/haejo doctor --check`.
 
 Upgrading from Tacto: install Haejo the same way. Your Tacto data moves to the Haejo folders, and because the app identity changed, macOS asks for both permissions again. [What changes](docs/haejo-branding.md)
 
 Haejo runs in the menu bar without a Dock icon. Close the window to leave it in the background; the menu bar icon reopens it or quits.
 
-The 1.0.8 DMG is built from source `bf4b62e` on Python 3.14: 3,853 regression cases with no failures, Apple notarization and Gatekeeper accepted, and a first install checked on a fresh macOS 27.2 account in a VM. Coming from a release candidate before rc.48, allow app control and screen capture again after upgrading (the identifiers became `open330.haejo`); web tasks need `haejo web install` once. Windows and Intel Mac builds are not provided. The in-app onboarding is currently Korean-first. [Release evidence](docs/release-readiness.md) · [Installation details](docs/installation.md)
+The 1.0.8 DMG is built from source `bf4b62e` on Python 3.14: 3,853 regression cases with no failures, Apple notarization and Gatekeeper accepted, and a first install checked on a fresh macOS 27.2 account in a VM. Coming from a release candidate before rc.48, allow app control and screen capture again after upgrading (the identifiers became `open330.haejo`). Existing Safari sessions run through Haejo’s native route. Use `haejo web install` for commands that require the separate Playwright and Chromium runtime, such as `web-upload`. Windows and Intel Mac builds are not provided. The in-app onboarding is currently Korean-first. [Release evidence](docs/release-readiness.md) · [Installation details](docs/installation.md)
 
 ### Build from source
 

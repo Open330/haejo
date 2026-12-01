@@ -6,9 +6,9 @@
     <meta name="referrer" content="no-referrer" />
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; media-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'" />
     <meta name="theme-color" content="#f6f4ed" />
-    <meta name="description" content="Claude Code와 Codex가 내 Mac의 앱과 Safari를 직접 다룹니다. 쓰던 창은 그대로 두고 뒤에서 일하고, 한 일은 실행 기록에 남고, Flow로 저장하면 다음 달엔 모델 호출 없이 다시 합니다." />
+    <meta name="description" content="Claude Code와 Codex로 Mac 앱과 Safari에서 작업하세요. 예제로 시작하고 결과를 확인한 뒤, 반복할 작업은 Flow로 저장하세요." />
     <meta property="og:title" content="Haejo — 귀찮은 일은 &quot;해줘&quot;" />
-    <meta property="og:description" content="내 Mac의 앱과 Safari를 에이전트가 직접 다룹니다. 한 일은 기록에 남고, Flow로 다시 합니다." />
+    <meta property="og:description" content="Claude Code와 Codex로 Mac 앱과 Safari에서 작업하세요. 첫 작업 예제와 결과 확인 방법을 살펴보세요." />
     <meta property="og:image" content="https://open330.github.io/haejo/assets/haejo-og.png" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
@@ -31,9 +31,9 @@
         <a class="brand" href="./" aria-label="Haejo"><img src="assets/haejo-wordmark.svg" alt="Haejo" width="100" height="34" /></a>
         <button class="menu-button" type="button" aria-expanded="false" aria-controls="nav" hidden><span class="bars" aria-hidden="true"></span>메뉴</button>
         <nav class="nav" id="nav" aria-label="주요 메뉴">
-          <div class="nav-links"><a href="#direct">바로 조작</a><a href="#history">기록</a><a href="#flow">Flow</a><a href="#install">설치</a><a href="#faq">질문</a></div>
+          <div class="nav-links"><a href="#tasks">예제</a><a href="#direct">조작</a><a href="#history">기록</a><a href="#flow">Flow</a><a href="#install">설치</a><a href="#faq">질문</a></div>
           <div class="nav-side">
-            <a class="quiet" href="https://github.com/Open330/haejo" target="_blank" rel="noopener noreferrer">GitHub</a>
+            <a class="quiet" href="guide/">가이드</a>
             <a class="quiet" href="en/" hreflang="en" lang="en">English</a>
             <a class="nav-cta" href="https://github.com/Open330/haejo/releases/download/v1.0.8/Haejo-1.0.8-arm64.dmg">다운로드</a>
           </div>
@@ -46,7 +46,7 @@
           <div class="hero-copy">
           <a class="release" href="https://github.com/Open330/haejo/releases/tag/v1.0.8">Haejo 1.0.8 <span>릴리스 노트</span></a>
           <h1>귀찮은 일은<br /><span>"해줘"</span></h1>
-          <p class="promise">Claude Code와 Codex가 내 Mac의 앱과 Safari를 직접 다룹니다. 나는 하던 일을 계속하면 됩니다.</p>
+          <p class="promise">Claude Code와 Codex가 Mac 앱과 Safari에서 버튼을 누르고 값을 읽거나 입력합니다. 먼저 결과를 확인하기 쉬운 일로 시작하세요.</p>
           <div class="hero-actions">
             <a class="button primary" href="https://github.com/Open330/haejo/releases/download/v1.0.8/Haejo-1.0.8-arm64.dmg">Mac용 다운로드</a>
             <a class="button ghost" href="#film"><svg class="icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><use href="assets/ui-icons.svg#play"></use></svg>40초 영상 보기</a>
@@ -60,8 +60,58 @@
               <source src="assets/film/haejo-film.ko.mp4" type="video/mp4" />
               <a href="assets/film/haejo-film.ko.mp4">영상 내려받기</a>
             </video>
-            <figcaption><strong>법인카드 영수증 8건 입력, "해줘"</strong><span>40초 · 경비 시스템은 촬영용 데모 페이지, Safari와 TextEdit 창은 실제 실행 화면입니다</span></figcaption>
+            <figcaption><strong>법인카드 영수증 8건 입력, "해줘"</strong><span>40초 · 경비 시스템은 촬영용 데모 페이지, Safari와 TextEdit 창은 실제 실행 화면입니다</span>
+            <details class="film-summary">
+              <summary>영상 내용 읽기</summary>
+              <ol>
+                <li>Safari에서 테스트 영수증 8건을 데모 경비 화면의 각 칸에 입력합니다.</li>
+                <li>Haejo 실행 기록에서 요청과 처리 결과를 확인합니다.</li>
+                <li>저장한 Flow에 새 값을 넣어 명세 6건을 다시 입력합니다. 이 재생에서 모델 호출은 0회였습니다.</li>
+              </ol>
+            </details>
+            </figcaption>
           </figure>
+        </div>
+      </section>
+
+      <section class="section task-examples" id="tasks">
+        <div class="wrap">
+          <div class="section-head">
+            <div>
+              <p class="label">따라 해볼 작업</p>
+              <h2>첫 작업은 결과를 확인하기 쉬운 일로</h2>
+            </div>
+            <div>
+              <p class="lead">작업을 하나 골라 연결된 Claude Code 또는 Codex에 요청을 붙여넣으세요. 에이전트의 답과 앱에 표시된 결과가 맞는지 비교해 보세요.</p>
+              <p class="tasks-guide"><a class="text-link" href="guide/">첫 작업부터 반복 실행까지 가이드 보기</a></p>
+            </div>
+          </div>
+          <ul class="task-list" role="list">
+            <li class="task-card">
+              <h3 id="task-calculator-title">계산기에서 계산하기</h3>
+              <div class="prompt">
+                <p id="task-calculator-prompt">계산기에서 12 × 34를 계산하고 화면에 표시된 결과를 알려줘.</p>
+                <button class="copy" type="button" data-copy="task-calculator-prompt" data-done="복사됨" aria-describedby="task-calculator-title" hidden>복사</button>
+              </div>
+              <p class="task-check"><strong>확인할 결과</strong>계산기 화면과 에이전트의 답에 모두 408이 표시되는지 확인하세요.</p>
+            </li>
+            <li class="task-card">
+              <h3 id="task-textedit-title">TextEdit에서 초안 쓰기</h3>
+              <div class="prompt">
+                <p id="task-textedit-prompt">TextEdit의 새 문서에 “Haejo 연습 메모”라고 쓰고 내용을 보여줘. 파일은 저장하지 마.</p>
+                <button class="copy" type="button" data-copy="task-textedit-prompt" data-done="복사됨" aria-describedby="task-textedit-title" hidden>복사</button>
+              </div>
+              <p class="task-check"><strong>확인할 결과</strong>새 문서에 같은 문구가 있는지 확인하세요. 이번 작업의 확인 범위는 화면에 보이는 입력입니다.</p>
+            </li>
+            <li class="task-card">
+              <h3 id="task-finder-title">Finder에서 폴더 살펴보기</h3>
+              <div class="prompt">
+                <p id="task-finder-prompt">Finder에서 내가 열어 둔 폴더 이름과 화면에 보이는 항목 이름을 알려줘. 파일을 이동하거나 변경하지 마.</p>
+                <button class="copy" type="button" data-copy="task-finder-prompt" data-done="복사됨" aria-describedby="task-finder-title" hidden>복사</button>
+              </div>
+              <p class="task-check"><strong>확인할 결과</strong>답에 나온 폴더와 항목 이름을 열린 Finder 창과 대조하세요.</p>
+            </li>
+          </ul>
         </div>
       </section>
 
@@ -70,26 +120,25 @@
           <div class="split">
             <div>
               <p class="label">바로 조작</p>
-              <h2>쓰던 창은 그대로,<br />일은 뒤에서.</h2>
-              <p class="lead">API가 없는 사내 시스템, 버튼을 눌러야만 바뀌는 설정. Haejo는 그 화면을 직접 읽고, 누르고, 입력합니다. 웹 작업은 로그인해 둔 내 Safari에서, 지금 쓰는 앱 뒤에서 열립니다.</p>
+              <h2>가능한 작업은<br />뒤에서 진행합니다.</h2>
+              <p class="lead">버튼과 입력란이 있는 화면에서 값을 읽고 입력합니다. 웹 작업은 평소 쓰던 Safari에서 진행합니다. 접근성으로 처리할 수 있는 조작은 배경에서 수행하고, 포인터가 필요한 조작은 잠시 전면으로 전환할 수 있습니다.</p>
               <h3 class="sr-only">웹 조작마다 가장 조용한 방법부터 씁니다</h3>
-              <ol class="routes"><li><span class="n" aria-hidden="true">1</span><strong>접근성으로, 뒤에서</strong><p>링크, 버튼, 입력란, 선택 메뉴, 날짜 선택. 마우스와 키보드는 그대로 내 것입니다.</p></li><li><span class="n" aria-hidden="true">2</span><strong>그 창으로 키 전송</strong><p>키 입력에만 반응하는 칸에 씁니다. Safari는 계속 뒤에 있습니다.</p></li><li><span class="n" aria-hidden="true">3</span><strong>잠깐 Safari를 앞으로</strong><p>포인터를 눌러야 열리는 메뉴, 마우스를 올려야 나오는 메뉴에 씁니다. 끝나면 쓰던 앱이 다시 앞에 옵니다.</p></li></ol>
-              <p class="scope">결과에는 어떤 방법을 썼는지 함께 적힙니다. Safari 27.2에서 웹 조작 22종을 측정했고 20종이 뒤에서 끝납니다. <a class="text-link" href="https://github.com/Open330/haejo/blob/main/docs/safari-capability-matrix.md" target="_blank" rel="noopener noreferrer">측정표 보기</a></p>
+              <ol class="routes"><li><span class="n" aria-hidden="true">1</span><strong>접근성으로, 뒤에서</strong><p>링크, 버튼, 입력란, 선택 메뉴, 날짜 선택에 이 경로를 먼저 사용합니다.</p></li><li><span class="n" aria-hidden="true">2</span><strong>그 창으로 키 전송</strong><p>키 입력에만 반응하는 칸에 씁니다. Safari는 계속 뒤에 있습니다.</p></li><li><span class="n" aria-hidden="true">3</span><strong>잠깐 Safari를 앞으로</strong><p>포인터를 눌러야 열리거나 마우스를 올려야 나오는 메뉴에 씁니다. 작업 후 이전 앱으로 돌아가는 경로를 사용합니다.</p></li></ol>
+              <p class="scope">측정에서는 조작마다 사용한 방법을 기록했습니다. Safari 27.2에서 측정한 웹 조작 22종 가운데 20종이 배경에서 완료됐습니다. <a class="text-link" href="https://github.com/Open330/haejo/blob/main/docs/safari-capability-matrix.md" target="_blank" rel="noopener noreferrer">측정표 보기</a></p>
             </div>
             <figure class="scene-figure">
               <div class="scene">
-                <video autoplay muted loop playsinline preload="metadata" poster="assets/direct/haejo-direct.poster.jpg" width="1000" height="1010" aria-label="영상: 앞에는 내가 쓰는 보고서 창이 그대로 있고, 그 뒤 Safari 창에서 Haejo가 경비 등록 페이지의 칸을 하나씩 채웁니다.">
+                <video controls muted playsinline preload="metadata" poster="assets/direct/haejo-direct.poster.jpg" width="1000" height="1010" aria-label="영상: 앞에는 내가 쓰는 보고서 창이 그대로 있고, 그 뒤 Safari 창에서 Haejo가 경비 등록 페이지의 칸을 하나씩 채웁니다.">
                   <source src="assets/direct/haejo-direct.mp4" type="video/mp4" />
                 </video>
                 <div class="scene-bar"><span class="scene-chip"><img src="assets/haejo-logo.svg" alt="" width="20" height="20" />Safari에서 작업 중</span></div>
                 <span class="win-tag back">뒤에서 입력 중</span>
                 <span class="win-tag front">내가 쓰는 창</span>
-                <button class="scene-toggle" type="button" data-pause="일시정지" data-play="재생" hidden>일시정지</button>
               </div>
               <figcaption class="scope">10초 · Safari 창은 다른 앱이 앞에 있는 동안 입력 한 번마다 실제로 찍은 화면이고, 경비 시스템은 촬영용 데모 페이지입니다. 앞의 보고서는 촬영용으로 쓴 TextEdit 문서를 찍은 화면입니다. 두 창의 배치와 라벨은 편집으로 넣었습니다.</figcaption>
             </figure>
           </div>
-          <ul class="abilities"><li><h3>탭</h3><p>열려 있는 탭을 제목으로 골라 그 페이지에서 작업합니다.</p></li><li><h3>파일 첨부</h3><p>지정한 파일을 페이지의 첨부 칸에 넣고, 페이지에 뜬 파일 이름으로 확인합니다. 파일을 고르는 1초 미만 동안만 Safari가 앞에 나옵니다.</p></li><li><h3>페이지 스크립트 <small>선택</small></h3><p>Safari 개발자 설정에서 허용하면 지금 보이지 않는 탭의 글과 값도 읽고 채웁니다.</p></li><li><h3>Mac 앱</h3><p>TextEdit, Finder, 계산기처럼 메뉴와 버튼으로 쓰는 앱도 같은 방식으로 다룹니다.</p></li></ul>
+          <ul class="abilities"><li><h3>탭</h3><p>열려 있는 탭을 제목으로 골라 그 페이지에서 작업합니다.</p></li><li><h3>파일 첨부</h3><p>지정한 파일을 페이지의 첨부 칸에 넣고, 화면에 표시된 파일 이름을 확인합니다. 파일을 고르는 동안 Safari가 잠깐 앞에 나올 수 있습니다.</p></li><li><h3>페이지 스크립트 <small>선택</small></h3><p>Safari 개발자 설정과 macOS 자동화 권한을 허용하면, 배경 탭에서도 지원되는 읽기·입력 작업을 할 수 있습니다.</p></li><li><h3>Mac 앱</h3><p>TextEdit, Finder, 계산기처럼 메뉴와 버튼으로 쓰는 앱도 같은 방식으로 다룹니다.</p></li></ul>
         </div>
       </section>
 
@@ -98,9 +147,9 @@
           <div class="section-head">
             <div>
               <p class="label">기록</p>
-              <h2>뭘 했는지,<br />전부 남습니다.</h2>
+              <h2>작업이 어떻게<br />끝났는지 확인하세요.</h2>
             </div>
-            <p class="lead">요청 하나가 작업 하나로 묶입니다. 어떤 앱에서 무엇을 왜 했고 결과가 어땠는지, Haejo 앱의 실행 기록에서 호출 단위로 확인하세요.</p>
+            <p class="lead">기록을 켜면 지원되는 Haejo 작업의 대상 앱, 동작, 결과와 걸린 시간이 실행 기록에 남습니다. 입력을 보낸 뒤 완료 여부를 확인하지 못했다면, 대상 앱에서 결과를 확인한 다음 다시 실행할지 결정하세요.</p>
           </div>
           <figure class="shot">
             <a href="assets/haejo-activity.png" target="_blank" rel="noopener" aria-label="실행 기록 화면 크게 보기">
@@ -111,7 +160,7 @@
             </a>
             <figcaption class="scope">Haejo 앱의 실행 기록 화면. 작업은 예시로 넣은 것입니다.</figcaption>
           </figure>
-          <ul class="facts"><li><strong>작업마다</strong><p>무슨 요청이었고 목표가 무엇이었는지.</p></li><li><strong>호출마다</strong><p>왜 했는지, 어떤 동작을 했는지, 결과와 걸린 시간.</p></li><li><strong>이 Mac에 저장</strong><p>보관 기간은 7·30·90일 중에서 고릅니다. 기록에는 한 일과 이유가 담기고, 화면 내용과 입력한 값은 담기지 않습니다.</p></li></ul>
+          <ul class="facts"><li><strong>작업마다</strong><p>무슨 요청이었고 목표가 무엇이었는지.</p></li><li><strong>호출마다</strong><p>왜 했는지, 어떤 동작을 했는지, 결과와 걸린 시간.</p></li><li><strong>이 Mac에 저장</strong><p>보관 기간은 7·30·90일 중에서 고릅니다. 자동 실행 기록에는 화면 내용과 입력한 필드 값이 들어가지 않습니다. 직접 켠 상세 추적 파일에는 화면 데이터가 포함될 수 있습니다.</p></li></ul>
         </div>
       </section>
 
@@ -121,10 +170,10 @@
             <div>
               <p class="label">Flow</p>
               <h2>한 번 한 일은,<br />다음 달에도 그대로.</h2>
-              <p class="lead">끝낸 작업을 Flow로 저장하세요. 다음에는 바뀐 값만 넣으면 Haejo가 같은 순서로 실행하고 결과를 확인합니다. 재생할 때는 모델을 부르지 않습니다.</p>
+              <p class="lead">작업을 한 번 실행하고 결과를 확인한 뒤, 같은 순서로 반복할 일이라면 Flow로 저장하세요. 다음에는 값을 바꿔 저장한 단계와 확인 조건을 재생합니다. 일반 재생은 모델을 호출하지 않습니다.</p>
               <dl class="stats"><div><dt>모델 호출</dt><dd>0<small>회</small></dd></div><div><dt>12월 경비 6건 재생</dt><dd>20.7<small>초</small></dd></div></dl>
               <p class="scope">영상에서 12월 경비 6건을 재생한 실측값입니다.</p>
-              <p class="flow-note">화면이 바뀌어 버튼을 찾지 못하면, 자동 수리를 켠 실행은 그 단계만 에이전트가 고쳐서 이어갑니다. <a class="text-link" href="assets/expense-entry.flow.json" target="_blank" rel="noopener">Flow 파일 보기</a></p>
+              <p class="flow-note">처음 Flow를 작성할 때는 에이전트의 모델을 씁니다. 자동 수리를 켠 경우에도 모델을 호출할 수 있으며, 지원하는 일부 오류에서만 복구를 시도합니다. <a class="text-link" href="assets/expense-entry.flow.json" target="_blank" rel="noopener">Flow 파일 보기</a></p>
             </div>
             <div class="flow-panel">
               <section class="card-ink" aria-labelledby="flow-card-title">
@@ -155,13 +204,13 @@
                   <p class="scope">버전 1.0.8 · 68.0MB · Apple Silicon · macOS 27.0 이상 · <a class="text-link" href="https://github.com/Open330/haejo/releases/tag/v1.0.8" target="_blank" rel="noopener noreferrer">릴리스 노트</a></p>
                 </li>
                 <li>
-                  <h3>권한 두 가지 허용</h3>
-                  <p>Haejo 창에서 각 항목의 '설정 열기'를 누르면 시스템 설정 옆에 안내 창이 함께 뜹니다. 앱 조작은 Haejo Helper에, 화면 캡처는 Haejo에 허용합니다. 화면 캡처는 선택입니다.</p>
+                  <h3>앱 조작 권한 허용</h3>
+                  <p>앱 조작 항목의 ‘설정 열기’를 눌러 Haejo Helper를 허용합니다. 창 이미지가 필요한 작업을 할 때만 화면 캡처를 Haejo에 허용하세요.</p>
                 </li>
                 <li>
                   <h3>첫 작업</h3>
-                  <p>앱을 열면 Claude Code와 Codex에 Haejo가 연결됩니다. '첫 작업 시작'을 누르면 에이전트가 TextEdit에 환영 메모를 쓰고 확인합니다. 그다음부터는 평소처럼 말하면 됩니다.</p>
-                  <div class="prompt"><p id="first-prompt">이번 달 법인카드 내역 8건을 경비 시스템에 등록<span class="haejo-word">해줘</span></p><button class="copy" type="button" data-copy="first-prompt" data-done="복사됨" hidden>복사</button></div>
+                  <p>에이전트 연결 상태를 확인하세요. 연결이 필요하면 ‘에이전트에 연결’을 누릅니다. ‘첫 작업 시작’을 누르면 TextEdit 새 문서에 예제 메모를 쓰고 화면에서 확인합니다. 첫 작업을 마친 뒤 아래 계산도 시도해 보세요.</p>
+                  <div class="prompt"><p id="first-prompt">계산기에서 12 × 34를 계산하고 화면에 표시된 결과를 알려줘.</p><button class="copy" type="button" data-copy="first-prompt" data-done="복사됨" hidden>복사</button></div>
                 </li>
               </ol>
             </div>
@@ -185,8 +234,40 @@
             <h2>궁금한 점.</h2>
             <p class="faq-more">여기에 없는 질문은 <a class="text-link" href="https://github.com/Open330/haejo/issues" target="_blank" rel="noopener noreferrer">GitHub 이슈로</a></p>
           </div>
-          <div class="faq-list"><details><summary>Claude와 Codex 둘 다 쓸 수 있나요?</summary><p>네. Haejo 앱을 열면 Claude Code와 Codex에 <code>haejo</code> 명령과 스킬이 연결됩니다. 저장한 Flow는 어느 에이전트가 만들었든 같은 방식으로 재생됩니다.</p></details><details><summary>웹 작업은 어떤 브라우저에서 하나요?</summary><p>내 Safari입니다. 이미 로그인해 둔 계정과 열어 둔 탭을 그대로 쓰고, 지금 쓰는 앱 뒤에서 진행합니다. 브라우저에 따로 설치할 것은 없습니다.</p></details><details><summary>실행 기록은 어디에 저장되나요?</summary><p>이 Mac에만 저장되고 다른 곳으로 올라가지 않습니다. 보관 기간(7·30·90일)을 고르고, 설정에서 기록을 끄거나 저장된 기록을 지울 수 있습니다.</p></details><details><summary>Flow를 재생할 때 정말 모델을 쓰지 않나요?</summary><p>저장한 Flow의 재생은 모델 호출 0회입니다. 처음 Flow를 만들 때와, 자동 수리를 켜 두고 화면이 바뀌었을 때는 에이전트의 모델을 씁니다.</p></details><details><summary>에이전트 여러 개가 한 Mac에서 같이 일해도 되나요?</summary><p>됩니다. 작업마다 쓰는 앱과 창을 맡아 두고, 다른 작업은 온 순서대로 기다리거나 다른 창의 일을 먼저 합니다. 화면 맨 앞은 한 번에 한 작업만 쓰고, 그 작업이 끝나면 쓰던 앱이 다시 앞으로 옵니다.</p></details>
-<details><summary>어떤 Mac에서 되나요?</summary><p>Apple Silicon Mac과 macOS 27.0 이상, 그리고 Claude Code 또는 Codex가 필요합니다. Windows는 실험 단계이고 Intel Mac은 지원하지 않습니다.</p></details><details><summary>에이전트에 내장된 computer use와는 얼마나 다른가요?</summary><p>같은 작업 세 가지를 Codex 내장 computer use와 나란히 실행했을 때 Haejo의 입력 토큰이 최신 모델 Sol 6.2에서 51.1%, Sol 6.1에서 47.0% 적었습니다. 조건과 전체 수치는 <a href="benchmarks/">측정 결과</a>에 있습니다.</p></details></div>
+          <div class="faq-list">
+            <details id="faq-agents">
+              <summary>Claude와 Codex 둘 다 쓸 수 있나요?</summary>
+              <p>Claude Code와 Codex에서 <code>haejo</code> 명령과 스킬을 쓸 수 있습니다. Haejo의 에이전트 연결 상태를 먼저 확인하세요. 작성한 에이전트와 관계없이 같은 Flow를 재생할 수 있습니다.</p>
+            </details>
+            <details id="faq-browser">
+              <summary>Safari와 별도 Chromium은 언제 쓰나요?</summary>
+              <p>열어 둔 탭과 로그인한 계정에서 일할 때는 평소 쓰던 Safari를 이용합니다. 별도 Chromium 환경은 필요한 웹 기능에 한해 <code>haejo web install</code>로 준비할 수 있습니다. Safari의 탭이나 로그인 세션을 이어받지 않습니다.</p>
+            </details>
+            <details id="faq-history">
+              <summary>실행 기록은 어디에 저장되나요?</summary>
+              <p>자동 실행 기록은 이 Mac에 저장되며 자동으로 전송되지 않습니다. 설정에서 7일, 30일, 90일 중 보관 기간을 고르거나 기록을 끄고 삭제할 수 있습니다.</p>
+            </details>
+            <details id="faq-models">
+              <summary>언제 모델을 호출하나요?</summary>
+              <p>일반적인 Flow 재생은 모델 호출 없이 진행됩니다. 처음 Flow를 만드는 작업이나 선택 기능인 자동 수리를 사용하는 작업에서는 모델을 호출할 수 있습니다.</p>
+            </details>
+            <details id="faq-outcome">
+              <summary>완료 여부를 확인하지 못하면 다시 실행해도 되나요?</summary>
+              <p>입력 전 중단이 확인됐으면 원인을 해결하고 대상을 다시 확인한 뒤 시도하세요. 저장·제출 여부가 확실하지 않으면 파일이나 사이트의 처리 내역부터 확인하세요. 성공 여부를 모르는 상태에서 같은 작업을 보내면 중복 처리될 수 있습니다.</p>
+            </details>
+            <details id="faq-parallel">
+              <summary>에이전트 여러 개가 한 Mac에서 같이 일해도 되나요?</summary>
+              <p>작업마다 쓰는 앱과 창을 맡아 두고, 다른 작업은 온 순서대로 기다리거나 다른 창의 일을 먼저 합니다. 화면 맨 앞은 한 번에 한 작업만 쓸 수 있습니다.</p>
+            </details>
+            <details id="faq-requirements">
+              <summary>어떤 Mac에서 되나요?</summary>
+              <p>Apple Silicon Mac과 macOS 27.0 이상, 그리고 Claude Code 또는 Codex가 필요합니다. 이 페이지의 Mac용 다운로드는 Windows와 Intel Mac을 지원하지 않습니다.</p>
+            </details>
+            <details id="faq-comparison">
+              <summary>에이전트에 내장된 computer use와는 얼마나 다른가요?</summary>
+              <p>같은 작업 세 가지를 Codex 내장 computer use와 나란히 실행했을 때 Haejo의 입력 토큰이 Sol 6.2에서 51.1%, Sol 6.1에서 47.0% 적었습니다. 조건과 전체 수치는 <a href="benchmarks/">측정 결과</a>에 있습니다.</p>
+            </details>
+          </div>
         </div>
       </section>
 
