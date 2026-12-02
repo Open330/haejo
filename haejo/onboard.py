@@ -129,10 +129,10 @@ def _run_checks(interactive, narrate):
         locked = lock_state().get('locked')
     except Exception:
         pass
-    # Settings cannot resolve a locked desktop. Keep this check read-only even
-    # when called interactively; permissions and session readiness are separate.
+    # Opening Settings is only useful once the desktop is known to be unlocked.
     screen_locked = locked is True
-    if screen_locked:
+    lock_unknown = locked is None
+    if screen_locked or lock_unknown:
         interactive = False
     # When the signed helper holds the grant, this interpreter does not need it:
     # the whole point of the helper is that permission lives with a named,
@@ -219,6 +219,9 @@ def _run_checks(interactive, narrate):
             narrate("✕ 화면(GUI) 세션을 확인하지 못했어요.")
             gui_unavailable = True
             all_ok = False
+    if lock_unknown:
+        narrate("✕ 화면 잠금 상태를 확인하지 못했어요.")
+        all_ok = False
 
     # Keychain-backed credentials are optional, so this line informs rather
     # than failing readiness. It never prompts.
@@ -239,7 +242,7 @@ def _run_checks(interactive, narrate):
     except Exception:
         pass
 
-    desktop_ready = checks["gui_session"]["attached"] is True and not screen_locked
+    desktop_ready = checks["gui_session"]["attached"] is True and locked is False
     direct = {"ready": bool(direct_accessibility and desktop_ready), "accessibility": direct_accessibility}
     signed_helper = {"ready": helper_covers and helper.get("channel") == "launcher" and desktop_ready}
     if helper.get("built") is False:
@@ -274,6 +277,8 @@ def _run_checks(interactive, narrate):
             narrate("화면 잠금을 해제한 뒤 상태를 다시 확인하세요.")
         elif gui_unavailable:
             narrate("화면 세션에 연결한 뒤 상태를 다시 확인하세요.")
+        elif lock_unknown:
+            narrate("Mac 화면의 잠금을 확인한 뒤 상태를 다시 확인하세요.")
         elif helper.get("channel") == "direct":
             narrate("서명된 런처에서 도우미 상태를 다시 확인하세요.")
         else:
