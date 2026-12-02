@@ -46,7 +46,10 @@ def fake_run(playwright='1.70.0', pip_code=0, browser_code=0, partial=False, rev
         browsers = Path(kwargs['env']['PLAYWRIGHT_BROWSERS_PATH'])
         if browser_code == 0 and not partial:
             (browsers/f'chromium-{revision}').mkdir(parents=True, exist_ok=True)
-            fake_executable(web_runtime._headless_path(browsers.parent/'site.new'/'playwright', browsers))
+            executable = web_runtime._headless_path(browsers.parent/'site.new'/'playwright', browsers)
+            fake_executable(executable)
+            if executable.name in ('chrome-headless-shell', 'chrome-headless-shell.exe'):
+                executable.with_name('icudtl.dat').write_bytes(b'fixture')
         return subprocess.CompletedProcess(command, browser_code, '', 'download failed')
     run.calls = calls
     return run
@@ -140,6 +143,37 @@ class WebRuntime(unittest.TestCase):
         state = web_runtime.install(root=self.root, run=run, emit=lambda _: None)
         self.assertTrue(state['ready'])
         self.assertEqual(['install', '--force', 'chromium'], run.calls[1][0][-3:])
+
+    def test_reinstall_repairs_headless_shell_with_missing_icu_data(self):
+        with mock.patch.object(web_runtime.sys, 'platform', 'darwin'), \
+             mock.patch.object(web_runtime.platform, 'machine', return_value='arm64'):
+            web_runtime.install(root=self.root, run=fake_run(), emit=lambda _: None)
+            browsers = self.root/'browsers'
+            executable = web_runtime._headless_path(self.root/'site'/'playwright', browsers)
+            data = executable.with_name('icudtl.dat')
+            marker = executable.parent.parent/'INSTALLATION_COMPLETE'
+            marker.touch()
+            self.assertTrue(web_runtime.status(self.root)['ready'])
+            data.unlink()
+
+            download = fake_run()
+
+            def run(command, **kwargs):
+                if '--target' in command:
+                    return download(command, **kwargs)
+                if '--force' in command:
+                    data.write_bytes(b'fixture')
+                return subprocess.CompletedProcess(command, 0, '', '')
+
+            state = web_runtime.status(self.root)
+            self.assertFalse(state['ready'])
+            self.assertIn(str(data), state['reason'])
+            incomplete = web_runtime.install(root=self.root, run=fake_run(partial=True), emit=lambda _: None)
+            self.assertEqual('web_runtime_browser_download_failed', incomplete['error'])
+            self.assertIn(str(data), incomplete['detail'])
+            state = web_runtime.install(root=self.root, run=run, emit=lambda _: None)
+            self.assertTrue(state['ready'], state)
+            self.assertTrue(data.is_file())
 
     def test_checkout_uses_its_configured_browser_cache_and_legacy_executable(self):
         package = self.root/'checkout'/'playwright'

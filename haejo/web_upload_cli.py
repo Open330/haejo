@@ -8,9 +8,13 @@ import os
 from pathlib import Path
 import re
 import stat
+import sys
 import time
 from urllib.error import HTTPError
 from urllib.request import Request, build_opener, HTTPRedirectHandler
+
+
+_RECONCILE_UPLOAD = 'Do not resend. Check the receiving inbox for this request before taking further action.'
 
 
 class ConfigurationRefused(ValueError):
@@ -245,10 +249,13 @@ def execute(registration, *, confirm, wrap_driver=lambda driver: driver):
         result = replay(driver, flow, approvals={0: issue_approval(binding, safety)},
             prepare_commit=receipt.prepare_commit, after_commit=receipt.after_commit,
             commit_expected=receipt.commit_expected)
-        return {'ok': result.ok, 'events': result.events,
-                'confirmed_receipts': len(result.commit_evidence),
-                'receipts': {key: asdict(proof) for key, proof in result.commit_evidence.items()},
-                'log': result.log}
+        output = {'ok': result.ok, 'events': result.events,
+                  'confirmed_receipts': len(result.commit_evidence),
+                  'receipts': {key: asdict(proof) for key, proof in result.commit_evidence.items()},
+                  'log': result.log}
+        if not result.ok and result.log and result.log[-1].get('error') == 'commit_unverified':
+            output['next'] = _RECONCILE_UPLOAD
+        return output
     finally:
         browser.close()
 
@@ -268,7 +275,8 @@ def main(argv, *, wrap_driver=lambda driver: driver):
     descriptor = None
     # Ctrl-C may arrive after dispatch. Leave a conservative report without
     # masking the interruption or implying that it is safe to resend.
-    result = {'ok': False, 'error': 'web_upload_interrupted', 'effect': 'unknown'}
+    result = {'ok': False, 'error': 'web_upload_interrupted', 'effect': 'unknown',
+              'next': _RECONCILE_UPLOAD}
     try:
         if args.report:
             descriptor = os.open(args.report, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -281,7 +289,7 @@ def main(argv, *, wrap_driver=lambda driver: driver):
                 if args.yes:
                     return True
                 print(json.dumps(review, ensure_ascii=False))
-                if not __import__('sys').stdin.isatty():
+                if not sys.stdin.isatty():
                     return False
                 return input('Upload these files to this receiver? [y/N] ').strip().lower() == 'y'
             from . import web_runtime
@@ -292,8 +300,13 @@ def main(argv, *, wrap_driver=lambda driver: driver):
                           'next': readiness.get('next', web_runtime.INSTALL_COMMAND)}
             else:
                 result = execute(registration, confirm=confirm, wrap_driver=wrap_driver)
+    except KeyboardInterrupt:
+        print(f'Upload interrupted. Delivery status is unknown. {_RECONCILE_UPLOAD}', file=sys.stderr)
+        raise
     except Exception as error:
         result = {'ok': False, 'error': 'web_upload_refused', 'error_class': type(error).__name__}
+        if isinstance(error, ConfigurationRefused):
+            result['reason'] = str(error)
     finally:
         if descriptor is not None:
             with os.fdopen(descriptor, 'w') as stream:

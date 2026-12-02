@@ -80,6 +80,28 @@ class DoctorCliTests(unittest.TestCase):
 
 
 class DoctorSnapshotTests(unittest.TestCase):
+    def test_gui_probe_failure_cannot_report_ready(self):
+        checks = [onboard.Check("accessibility", True, "Accessibility", "", "")]
+        helper = {"built": True, "trusted": True, "channel": "launcher", "name": "Haejo Helper"}
+        workspace = SimpleNamespace(runningApplications=lambda: None)
+        appkit = SimpleNamespace(NSWorkspace=SimpleNamespace(sharedWorkspace=lambda: workspace))
+        lines = []
+        with patch.object(onboard, "check_all", return_value=checks), \
+             patch.object(onboard, "helper_status", return_value=helper), \
+             patch("haejo.session.lock_state", return_value={"locked": False}), \
+             patch("haejo.credential_vault.keychain_state", return_value={"available": True}), \
+             patch.dict("sys.modules", {"AppKit": appkit}):
+            report = onboard.status()
+            text_ok = onboard.run(interactive=False, narrate=lines.append)
+        self.assertFalse(report["ok"])
+        self.assertFalse(text_ok)
+        self.assertEqual({"locked": False, "attached": None}, report["checks"]["gui_session"])
+        self.assertFalse(report["backends"]["direct"]["ready"])
+        self.assertEqual({"ready": False, "reason": "desktop_unavailable"},
+                         report["backends"]["signed_helper"])
+        self.assertIn("화면(GUI) 세션을 확인하지 못했어요", "\n".join(lines))
+        self.assertNotIn("준비 끝", "\n".join(lines))
+
     def test_native_snapshot_keeps_optional_capabilities_separate(self):
         checks = [onboard.Check("accessibility", False, "Accessibility", "", ""),
                   onboard.Check("screen_recording", False, "Screen Recording", "", "")]

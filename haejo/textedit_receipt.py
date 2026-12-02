@@ -10,7 +10,7 @@ from pathlib import Path
 
 from .artifact_receipt import ArtifactReceiptError
 from .native_document import FORMAT_MENU_PLAIN_TITLES
-from .rtf_receipt import FreshRTFReceipt
+from .rtf_receipt import FreshRTFReceipt, _ReadbackPending
 from .commit_evidence import (SavePanelCommitPreparation, save_panel_dispatch_parameters,
                               _event_binding_matches, CommitEvidence, ArtifactEvidence, DocumentSaveEvidence)
 
@@ -221,9 +221,16 @@ class TextEditReceipt:
         if ('evidence.document_text' in (getattr(self._driver, 'capabilities', ()) or ())
                 and callable(getattr(self._driver, 'document_text', None))):
             from .document_snapshot import _body
-            current = _body(self._driver.document_text(TARGET,
-                            document_token=self._initial['document_token']),
-                            self._initial['document_token'])
+            token = self._initial['document_token']
+            reply = self._driver.document_text(TARGET, document_token=token)
+            # Native readback can straddle the URL change while the pin still
+            # matches. Discard that sample and let the bounded receipt re-read.
+            if (isinstance(reply, dict) and reply.get('type') == 'error'
+                    and reply.get('error') == 'document_snapshot_unavailable'
+                    and reply.get('effect') == 'not_started'
+                    and reply.get('detail') == 'document path changed during observation'):
+                raise _ReadbackPending('document path changed during readback')
+            current = _body(reply, token)
             if current['text'] != self._initial['text']:
                 raise ArtifactReceiptError('document text changed after save preparation')
             return current['document_path']

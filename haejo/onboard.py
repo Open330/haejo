@@ -216,7 +216,9 @@ def _run_checks(interactive, narrate):
             else:
                 narrate(f"✓ 화면 세션 연결됨 (앱 {len(gui)}개 보임).")
         except Exception:
-            pass
+            narrate("✕ 화면(GUI) 세션을 확인하지 못했어요.")
+            gui_unavailable = True
+            all_ok = False
 
     # Keychain-backed credentials are optional, so this line informs rather
     # than failing readiness. It never prompts.
