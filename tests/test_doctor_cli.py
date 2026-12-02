@@ -111,7 +111,8 @@ class DoctorSnapshotTests(unittest.TestCase):
         appkit = SimpleNamespace(NSWorkspace=SimpleNamespace(sharedWorkspace=lambda: workspace))
         with patch.object(onboard, "check_all", return_value=checks), \
              patch.object(onboard, "helper_status", return_value=helper), \
-             patch("haejo.session.lock_state", side_effect=[{"locked": False}, {"locked": True}]), \
+             patch("haejo.session.lock_state", side_effect=[
+                 {"locked": False}, {"locked": True}, {"locked": None}]), \
              patch.dict("sys.modules", {"AppKit": appkit}), \
              patch.object(cli.sys, "platform", "darwin"), \
              patch("haejo.credential_vault.keychain_state",
@@ -120,6 +121,7 @@ class DoctorSnapshotTests(unittest.TestCase):
              patch.object(onboard, "request_accessibility") as prompt:
             available = onboard.status()
             locked = onboard.status()
+            unknown = onboard.status()
         self.assertTrue(available["ok"])
         self.assertFalse(locked["ok"])
         self.assertEqual({"locked": False, "attached": True}, available["checks"]["gui_session"])
@@ -134,6 +136,11 @@ class DoctorSnapshotTests(unittest.TestCase):
         self.assertTrue(available["backends"]["signed_helper"]["ready"])
         self.assertEqual({"ready": False, "reason": "desktop_unavailable"},
                          locked["backends"]["signed_helper"])
+        self.assertFalse(unknown["ok"])
+        self.assertEqual({"locked": None, "attached": True}, unknown["checks"]["gui_session"])
+        self.assertFalse(unknown["backends"]["direct"]["ready"])
+        self.assertEqual({"ready": False, "reason": "desktop_unavailable"},
+                         unknown["backends"]["signed_helper"])
         open_settings.assert_not_called()
         prompt.assert_not_called()
 

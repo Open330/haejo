@@ -42,11 +42,16 @@ class LockedSessionReadinessTests(unittest.TestCase):
         self.assertNotIn('준비 끝', text)
         self.assertNotIn('설정에서 권한을 켜신 뒤', text)
 
-    def test_unlocked_session_stays_ready_and_unknown_does_not_add_a_blocker(self):
-        for locked in (False, None):
-            ok, text = self.run_state(locked)
-            self.assertTrue(ok)
-            self.assertIn('준비 끝', text)
+    def test_unlocked_session_is_ready(self):
+        ok, text = self.run_state(False)
+        self.assertTrue(ok)
+        self.assertIn('준비 끝', text)
+
+    def test_unknown_lock_state_never_reports_ready_even_with_visible_apps(self):
+        ok, text = self.run_state(None, interactive=True)
+        self.assertFalse(ok)
+        self.assertIn('화면 잠금 상태를 확인하지 못했어요', text)
+        self.assertNotIn('준비 끝', text)
 
     def test_absent_gui_is_not_reported_as_a_permission_fix(self):
         ok, text = self.run_state(False, apps=False)
@@ -58,7 +63,7 @@ class LockedSessionReadinessTests(unittest.TestCase):
         from types import SimpleNamespace
         workspace = SimpleNamespace(runningApplications=lambda:[SimpleNamespace(activationPolicy=lambda:0)])
         missing = onboard.Check('accessibility',False,'앱 조작 권한','enable','x-owned-settings')
-        for locked in (True,False):
+        for locked in (True, False, None):
             with self.subTest(locked=locked), \
                  patch.object(onboard,'helper_status',return_value={'built':False}), \
                  patch.object(onboard,'check_all',return_value=[missing]), \
@@ -67,7 +72,7 @@ class LockedSessionReadinessTests(unittest.TestCase):
                  patch.object(onboard,'request_accessibility') as request, \
                  patch.object(onboard,'open_settings') as settings:
                 self.assertFalse(onboard.run(interactive=True,narrate=lambda _:None))
-                if locked:
+                if locked is not False:
                     request.assert_not_called();settings.assert_not_called()
                 else:
                     request.assert_called_once_with(prompt=True)
