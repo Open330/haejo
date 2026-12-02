@@ -16,6 +16,7 @@ import tempfile
 import time
 
 ROOT=Path(__file__).resolve().parents[1]
+VOLUME_NAME = 'Haejo'
 
 
 def private_parent(path):
@@ -84,7 +85,7 @@ def build(app,output):
                 '버전별 변경 사항과 검증 결과는 GitHub 릴리스 안내를 확인하세요. / See the GitHub release notes for changes and validation.\n',encoding='utf-8')
             image=base/'payload.dmg'
             run(['/usr/bin/hdiutil','create','-srcfolder',str(stage),'-format','UDZO',
-                 '-volname','Haejo','-nospotlight',str(image)])
+                 '-volname',VOLUME_NAME,'-nospotlight',str(image)])
             run(['/usr/bin/hdiutil','verify',str(image)])
             if app_manifest(app)!=before:raise RuntimeError('source_app_changed')
             with image.open('rb') as source:shutil.copyfileobj(source,sink,8*1024*1024)

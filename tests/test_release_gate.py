@@ -1,5 +1,6 @@
 """Release must not turn missing, stale or broken evidence into approval."""
 import importlib.util
+import plistlib
 from pathlib import Path
 import sys
 import tempfile
@@ -48,7 +49,11 @@ class ReleaseGateTests(unittest.TestCase):
     def test_assessment_is_for_both_packaged_app_and_image(self):
         self._inspect(mismatch=True)
 
-    def _inspect(self, mismatch=False, verify_failure=False, detach_failure=False):
+    def test_wrong_volume_label_blocks_even_at_the_private_mountpoint(self):
+        self._inspect(volume_name='Haejo 1.0.9-rc.2')
+
+    def _inspect(self, mismatch=False, verify_failure=False, detach_failure=False,
+                 volume_name='Haejo'):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder).resolve(); app = root/'Haejo.app'; app.mkdir()
             image = root/'candidate.dmg'; image.write_bytes(b'image')
@@ -61,6 +66,9 @@ class ReleaseGateTests(unittest.TestCase):
                     (volume/'Applications').symlink_to('/Applications')
                     import unicodedata
                     (volume/unicodedata.normalize('NFD', '먼저 읽어주세요.txt')).write_text('guide')
+                if argv == ['/usr/sbin/diskutil', 'info', '-plist', str(volume)]:
+                    return subprocess.CompletedProcess(
+                        argv, 0, plistlib.dumps({'VolumeName': volume_name}), b'')
                 failed = '--assess' in argv or 'stapler' in argv or ('detach' in argv and detach_failure)
                 return subprocess.CompletedProcess(argv, int(failed), b'', b'')
             def verify(path):
@@ -79,7 +87,9 @@ class ReleaseGateTests(unittest.TestCase):
                     self.assertEqual({'stage': 'verify_packaged', 'error_class': 'ValueError'}, result['inspection_error'])
                 else:
                     self.assertEqual('blocked', result['status'])
-                    self.assertIn('packaged_app_matches', result['blockers'])
+                    self.assertEqual(mismatch, 'packaged_app_matches' in result['blockers'])
+                    self.assertEqual(volume_name == 'Haejo', result['automated_checks']['volume_name'])
+                    self.assertEqual(volume_name != 'Haejo', 'volume_name' in result['blockers'])
                     for key in ('packaged_gatekeeper_accepted', 'packaged_notarization_ticket',
                                 'image_gatekeeper_accepted', 'image_notarization_ticket'):
                         self.assertIn(key, result['blockers'])

@@ -2,7 +2,7 @@
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 from haejo.artifact_receipt import ArtifactReceiptError
 from haejo.commit_evidence import make_event
@@ -286,6 +286,53 @@ class TextEditReceiptTests(unittest.TestCase):
         self.assertIsNone(proof.evidence.source_path)
         self.assertEqual('o', proof.evidence.observation_id)
         self.assertEqual(str(self.path), proof.evidence.path)
+
+    def test_uncertain_save_polls_same_pin_after_native_path_transition(self):
+        self.driver.capabilities |= {'evidence.document_text'}
+        original = self.driver.act
+
+        def uncertain(*args, **kwargs):
+            original(*args, **kwargs)
+            return {'type': 'error', 'error': 'action_failed', 'effect': 'unknown'}
+
+        self.driver.act = uncertain
+        transition = {'type': 'error', 'error': 'document_snapshot_unavailable',
+                      'effect': 'not_started', 'detail': 'document path changed during observation'}
+        saved = {'type': 'document_text', 'document_token': 'window-1', 'text': '한글',
+                 'text_complete': True, 'document_path': str(self.path)}
+        self.driver.document_text = Mock(side_effect=[
+            transition, {**saved, 'document_path': str(self.home / 'other.rtf')}, saved,
+        ])
+        adapter = self.adapter()
+        with patch('haejo.rtf_receipt.FreshRTFReceipt._decode', return_value='한글') as decode:
+            result = self.run_save(adapter)
+
+        self.assertTrue(result.ok, result.log)
+        self.assertEqual(1, self.driver.dispatches)
+        self.assertEqual(3, decode.call_count)
+        self.assertEqual([call('com.apple.TextEdit', document_token='window-1')] * 3,
+                         self.driver.document_text.call_args_list)
+        event = result.events[0]
+        self.assertEqual('confirmed', event['state'])
+        self.assertEqual({'type': 'error', 'effect': 'unknown'}, event['dispatch_response'])
+        self.assertEqual(str(self.path), result.commit_evidence[event['event_id']].evidence.path)
+
+    def test_native_readback_stops_on_stale_pin(self):
+        self.driver.capabilities |= {'evidence.document_text'}
+        self.driver.document_text = Mock(return_value={
+            'type': 'error', 'error': 'document_snapshot_unavailable',
+            'effect': 'not_started', 'detail': 'document token is stale',
+        })
+        adapter = self.adapter()
+        with patch('haejo.rtf_receipt.FreshRTFReceipt._decode', return_value='한글'):
+            result = self.run_save(adapter)
+
+        self.assertFalse(result.ok)
+        self.assertEqual('unknown', result.log[-1]['effect'])
+        self.assertEqual({}, result.commit_evidence)
+        self.assertEqual(1, self.driver.dispatches)
+        self.driver.document_text.assert_called_once_with('com.apple.TextEdit',
+                                                          document_token='window-1')
 
     def test_wrong_action_or_observation_cannot_prepare_a_save(self):
         cases = [({'name': 'click', 'element_index': 999}, 'o'),

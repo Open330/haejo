@@ -21,8 +21,84 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
 from haejo import cli
+from haejo import web_upload_cli
+from haejo.browser_upload import BrowserUploadFile, BrowserUploadScope
+from haejo.flow import ReplayResult, Selector
 from haejo.web_upload_cli import load_registration, ConfigurationRefused, _canonical_url
 from tests import test_delivery_receipt_integration as fixture_module
+
+
+class WebUploadCLIDiagnosticTests(unittest.TestCase):
+    def test_unverified_receipt_reports_inbox_check(self):
+        selector = Selector(title='attachments')
+        origin = 'https://fixture.invalid'
+        scope = BrowserUploadScope(origin, selector, selector, (BrowserUploadFile('fixture.txt', b'fixture'),))
+        registration = web_upload_cli.Registration('owned', origin + '/', scope,
+            {'account': 'sender', 'recipient': 'receiver', 'text': 'fixture', 'request_id': 'fixture-request'},
+            {}, selector, .5)
+        replay_result = ReplayResult()
+        replay_result.ok = False
+        replay_result.events.append({'state': 'dispatched'})
+        replay_result.log.append({'error': 'commit_unverified', 'effect': 'unknown',
+                                  'detail': 'delivery_not_observed_before_deadline'})
+        with patch('haejo.browser.BrowserDriver') as browser, \
+             patch('haejo.browser_upload.BrowserUploadDriver') as adapter, \
+             patch('haejo.web_upload_cli.build_opener'), \
+             patch('haejo.flow.replay', return_value=replay_result) as replay:
+            adapter.return_value.parameters.return_value = {'scope': 'owned', 'attachment_digest': scope.digest}
+            result = web_upload_cli.execute(registration, confirm=lambda _: True)
+
+        replay.assert_called_once()
+        browser.return_value.close.assert_called_once()
+        self.assertFalse(result['ok'])
+        self.assertEqual(0, result['confirmed_receipts'])
+        self.assertEqual(replay_result.log, result['log'])
+        self.assertIn('Do not resend', result.get('next', ''))
+        self.assertIn('receiving inbox', result['next'])
+
+    def test_invalid_registration_reports_fixed_reason(self):
+        with tempfile.TemporaryDirectory() as folder:
+            config = Path(folder) / 'registration.json'
+            config.write_text('{"version": 1, "version": 1}')
+            config.chmod(0o600)
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                code = web_upload_cli.main([str(config), '--scope', 'owned', '--check'])
+        self.assertEqual(1, code)
+        result = json.loads(output.getvalue())
+        self.assertEqual('web_upload_refused', result['error'])
+        self.assertEqual('ConfigurationRefused', result['error_class'])
+        self.assertEqual('duplicate_json_key', result.get('reason'))
+
+    def test_interrupt_warns_against_resending_without_report(self):
+        stderr = io.StringIO()
+        with patch('haejo.web_upload_cli.load_registration'), \
+             patch('haejo.web_runtime.headless_readiness', return_value={'ready': True}), \
+             patch('haejo.web_runtime.activate', return_value=True), \
+             patch('haejo.web_upload_cli.execute', side_effect=KeyboardInterrupt) as execute, \
+             contextlib.redirect_stderr(stderr):
+            with self.assertRaises(KeyboardInterrupt):
+                web_upload_cli.main(['/fixture.json', '--scope', 'owned', '--yes'])
+        execute.assert_called_once()
+        self.assertIn('Do not resend', stderr.getvalue())
+        self.assertIn('receiving inbox', stderr.getvalue())
+
+    def test_interrupt_report_preserves_unknown_effect(self):
+        with tempfile.TemporaryDirectory() as folder:
+            report = Path(folder) / 'interrupted.json'
+            with patch('haejo.web_upload_cli.load_registration'), \
+                 patch('haejo.web_runtime.headless_readiness', return_value={'ready': True}), \
+                 patch('haejo.web_runtime.activate', return_value=True), \
+                 patch('haejo.web_upload_cli.execute', side_effect=KeyboardInterrupt), \
+                 contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(KeyboardInterrupt):
+                    web_upload_cli.main(['/fixture.json', '--scope', 'owned', '--yes', '--report', str(report)])
+            result = json.loads(report.read_text())
+            self.assertEqual(0o600, report.stat().st_mode & 0o777)
+        self.assertFalse(result['ok'])
+        self.assertEqual('web_upload_interrupted', result['error'])
+        self.assertEqual('unknown', result['effect'])
+        self.assertIn('Do not resend', result['next'])
 
 
 @unittest.skipUnless(importlib.util.find_spec('playwright'), 'optional Playwright required')

@@ -7,13 +7,14 @@ import argparse
 import hashlib
 import json
 import os
+import plistlib
 import unicodedata
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 
-from build_drag_preview import app_manifest, private_parent, verify_app
+from build_drag_preview import VOLUME_NAME, app_manifest, private_parent, verify_app
 
 GATES = (
     'fresh_install', 'real_app_tasks', 'failure_recovery', 'upgrade_rollback',
@@ -95,6 +96,11 @@ def inspect(app, image, evidence=None):
         verify_app(packaged)
         checks['packaged_signature'] = True
         checks['packaged_app_matches'] = app_manifest(packaged) == before
+        stage = 'inspect_volume'
+        volume_info = command(['/usr/sbin/diskutil', 'info', '-plist', str(volume)])
+        volume_info.check_returncode()
+        # The private mountpoint masks the image label Finder uses on install.
+        checks['volume_name'] = plistlib.loads(volume_info.stdout).get('VolumeName') == VOLUME_NAME
         checks['applications_link'] = (volume/'Applications').is_symlink() and (
             volume/'Applications').readlink() == Path('/Applications')
         checks['volume_entries'] = not (set(unicodedata.normalize('NFC', p.name) for p in volume.iterdir()) - {

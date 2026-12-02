@@ -103,16 +103,28 @@ def _browser_readiness(package, browsers, install_command):
     if executable is None:
         reason = 'the required Chromium executable could not be determined from Playwright metadata'
     else:
-        if _is_executable(executable):
+        reason = _browser_file_problem(executable)
+        if reason is None:
             return {'ready': True}
-        reason = f'Chromium executable is missing or not executable: {executable}'
     return {'ready': False, 'reason': reason, 'next': install_command}
 
 
-def _is_executable(path):
+def _browser_file_problem(executable):
+    if not _has_file(executable, os.X_OK):
+        return f'Chromium executable is missing or not executable: {executable}'
+
+    # Chrome for Testing's headless shell loads ICU data next to the binary.
+    if executable.name in ('chrome-headless-shell', 'chrome-headless-shell.exe'):
+        data = executable.with_name('icudtl.dat')
+        if not _has_file(data, os.R_OK):
+            return f'Chromium ICU data is missing or unreadable: {data}'
+    return None
+
+
+def _has_file(path, access):
     try:
         info = path.stat()
-        return stat.S_ISREG(info.st_mode) and info.st_size > 0 and os.access(path, os.X_OK)
+        return stat.S_ISREG(info.st_mode) and info.st_size > 0 and os.access(path, access)
     except OSError:
         return False
 
@@ -252,11 +264,10 @@ def install(version=None, root=None, run=subprocess.run, emit=print):
               'from playwright.__main__ import main; main()')
     browser_options = []
     executable = _headless_path(staged/'playwright', browsers)
-    if executable is not None and not _is_executable(executable):
+    if executable is not None and _browser_file_problem(executable) is not None:
         revision_folder = executable.relative_to(browsers).parts[0]
         if (browsers/revision_folder/'INSTALLATION_COMPLETE').is_file():
-            # Playwright skips this revision if its marker survived the missing
-            # binary. Force the incomplete download to be replaced.
+            # Playwright skips this revision when the completion marker survives.
             browser_options.append('--force')
     try:
         chromium = run([sys.executable, '-I', '-B', '-c', driver, str(staged), 'install', *browser_options, 'chromium'],
