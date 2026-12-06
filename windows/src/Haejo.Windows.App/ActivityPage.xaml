@@ -6,14 +6,20 @@
         <Style x:Key="StatusDot" TargetType="Ellipse">
             <Setter Property="Width" Value="10"/>
             <Setter Property="Height" Value="10"/>
-            <Setter Property="Fill" Value="{StaticResource StatusGray}"/>
+            <!-- Outlined so the dot stays visible on a selected (accent-coloured) row. -->
+            <Setter Property="Stroke" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
+            <Setter Property="StrokeThickness" Value="1"/>
+            <Setter Property="Fill" Value="{DynamicResource SystemFillColorNeutralBrush}"/>
             <Style.Triggers>
-                <DataTrigger Binding="{Binding StatusCode}" Value="completed"><Setter Property="Fill" Value="{StaticResource StatusGreen}"/></DataTrigger>
-                <DataTrigger Binding="{Binding StatusCode}" Value="failed"><Setter Property="Fill" Value="{StaticResource StatusRed}"/></DataTrigger>
-                <DataTrigger Binding="{Binding StatusCode}" Value="unverified"><Setter Property="Fill" Value="{StaticResource StatusAmber}"/></DataTrigger>
-                <DataTrigger Binding="{Binding StatusCode}" Value="incomplete"><Setter Property="Fill" Value="{StaticResource StatusAmber}"/></DataTrigger>
-                <DataTrigger Binding="{Binding StatusCode}" Value="in_progress"><Setter Property="Fill" Value="{StaticResource StatusBlue}"/></DataTrigger>
+                <DataTrigger Binding="{Binding StatusCode}" Value="completed"><Setter Property="Fill" Value="{DynamicResource SystemFillColorSuccessBrush}"/></DataTrigger>
+                <DataTrigger Binding="{Binding StatusCode}" Value="failed"><Setter Property="Fill" Value="{DynamicResource SystemFillColorCriticalBrush}"/></DataTrigger>
+                <DataTrigger Binding="{Binding StatusCode}" Value="unverified"><Setter Property="Fill" Value="{DynamicResource SystemFillColorCautionBrush}"/></DataTrigger>
+                <DataTrigger Binding="{Binding StatusCode}" Value="incomplete"><Setter Property="Fill" Value="{DynamicResource SystemFillColorCautionBrush}"/></DataTrigger>
+                <DataTrigger Binding="{Binding StatusCode}" Value="in_progress"><Setter Property="Fill" Value="{DynamicResource SystemFillColorAttentionBrush}"/></DataTrigger>
             </Style.Triggers>
+        </Style>
+        <Style x:Key="DetailItem" TargetType="ContentPresenter">
+            <Setter Property="AutomationProperties.Name" Value="{Binding Text}"/>
         </Style>
         <Style x:Key="DetailText" TargetType="TextBlock">
             <Setter Property="TextWrapping" Value="Wrap"/>
@@ -25,7 +31,7 @@
                     <Setter Property="Margin" Value="0,0,0,8"/>
                 </DataTrigger>
                 <DataTrigger Binding="{Binding Kind}" Value="{x:Static core:DetailKind.Field}">
-                    <Setter Property="Opacity" Value="0.85"/>
+                    <Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}"/>
                 </DataTrigger>
                 <DataTrigger Binding="{Binding Kind}" Value="{x:Static core:DetailKind.Run}">
                     <Setter Property="FontWeight" Value="SemiBold"/>
@@ -40,14 +46,15 @@
                 </DataTrigger>
                 <DataTrigger Binding="{Binding Kind}" Value="{x:Static core:DetailKind.Note}">
                     <Setter Property="Margin" Value="0,14,0,2"/>
-                    <Setter Property="Foreground" Value="{StaticResource StatusBlue}"/>
+                    <Setter Property="FontStyle" Value="Italic"/>
+                    <Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}"/>
                 </DataTrigger>
                 <DataTrigger Binding="{Binding Kind}" Value="{x:Static core:DetailKind.Warning}">
                     <Setter Property="Margin" Value="16,2,0,2"/>
-                    <Setter Property="Foreground" Value="{StaticResource StatusAmber}"/>
+                    <Setter Property="Foreground" Value="{DynamicResource SystemFillColorCautionBrush}"/>
                 </DataTrigger>
                 <DataTrigger Binding="{Binding StatusCode}" Value="failed">
-                    <Setter Property="Foreground" Value="{StaticResource StatusRed}"/>
+                    <Setter Property="Foreground" Value="{DynamicResource SystemFillColorCriticalBrush}"/>
                 </DataTrigger>
             </Style.Triggers>
         </Style>
@@ -63,7 +70,7 @@
 
         <DockPanel Grid.Row="0" Margin="0,0,0,12">
             <TextBlock Text="실행 기록" FontSize="24" FontWeight="SemiBold" VerticalAlignment="Center"/>
-            <TextBlock x:Name="Summary" Margin="16,0,0,0" VerticalAlignment="Center" Opacity="0.75"
+            <TextBlock x:Name="Summary" Margin="16,0,0,0" VerticalAlignment="Center" Foreground="{DynamicResource TextFillColorSecondaryBrush}"
                        TextTrimming="CharacterEllipsis" AutomationProperties.LiveSetting="Polite"/>
         </DockPanel>
 
@@ -76,7 +83,7 @@
             <Grid>
                 <TextBox x:Name="Search" TextChanged="OnQueryChanged" VerticalContentAlignment="Center"
                          AutomationProperties.Name="앱 또는 작업 검색" AutomationProperties.HelpText="Ctrl+F"/>
-                <TextBlock x:Name="SearchHint" Text="앱 또는 작업 검색" IsHitTestVisible="False" Opacity="0.55"
+                <TextBlock x:Name="SearchHint" Text="앱 또는 작업 검색" IsHitTestVisible="False" Foreground="{DynamicResource TextFillColorSecondaryBrush}"
                            Margin="12,0,0,0" VerticalAlignment="Center"/>
             </Grid>
             <ComboBox x:Name="Filter" Grid.Column="1" Margin="12,0,0,0" MinWidth="150" SelectedIndex="0"
@@ -90,7 +97,7 @@
         </Grid>
 
         <Border x:Name="Problem" Grid.Row="2" Visibility="Collapsed" Margin="0,0,0,12" Padding="12,8" CornerRadius="6"
-                BorderThickness="1" BorderBrush="{StaticResource StatusAmber}">
+                BorderThickness="1" BorderBrush="{DynamicResource SystemFillColorCautionBrush}">
             <TextBlock x:Name="ProblemText" TextWrapping="Wrap" AutomationProperties.LiveSetting="Assertive"/>
         </Border>
 
@@ -119,7 +126,7 @@
                             <Ellipse Style="{StaticResource StatusDot}" VerticalAlignment="Top" Margin="0,7,10,0"/>
                             <StackPanel Grid.Column="1">
                                 <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
-                                <TextBlock Opacity="0.75" TextTrimming="CharacterEllipsis">
+                                <TextBlock Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis">
                                     <Run Text="{Binding StatusText, Mode=OneWay}"/><Run Text=" · "/><Run Text="{Binding Apps, Mode=OneWay}"/><Run Text=" · "/><Run Text="{Binding Time, Mode=OneWay}"/>
                                 </TextBlock>
                             </StackPanel>
@@ -131,14 +138,15 @@
                           Background="Transparent" Focusable="False"/>
             <ScrollViewer Grid.Column="2" VerticalScrollBarVisibility="Auto" Padding="8,0,4,0">
                 <Grid>
-                    <ItemsControl x:Name="Detail" AutomationProperties.Name="선택한 기록의 자세한 내용" Focusable="True">
+                    <ItemsControl x:Name="Detail" ItemContainerStyle="{StaticResource DetailItem}" AutomationProperties.Name="선택한 기록의 자세한 내용" Focusable="True">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
-                                <TextBlock Text="{Binding Text}" Style="{StaticResource DetailText}"/>
+                                <TextBlock Text="{Binding Text}" Style="{StaticResource DetailText}"
+                                           AutomationProperties.Name="{Binding Text}"/>
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
-                    <TextBlock x:Name="EmptyDetail" Text="왼쪽에서 기록을 선택하세요." Opacity="0.6" Margin="0,8"/>
+                    <TextBlock x:Name="EmptyDetail" Text="왼쪽에서 기록을 선택하세요." Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,8"/>
                 </Grid>
             </ScrollViewer>
         </Grid>

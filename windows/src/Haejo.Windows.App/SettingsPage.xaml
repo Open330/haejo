@@ -8,7 +8,7 @@
             <TextBlock Text="실행 기록" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,8"/>
             <CheckBox x:Name="Logging" Content="실행 기록 자동 저장" Margin="0,4"
                       Checked="OnSettingChanged" Unchecked="OnSettingChanged"/>
-            <TextBlock TextWrapping="Wrap" Opacity="0.75" Margin="28,0,0,8"
+            <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="28,0,0,8"
                        Text="어떤 앱에서 어떤 동작을 했는지만 저장합니다. 화면 내용과 입력한 값은 저장하지 않습니다. 꺼도 기존 기록은 지워지지 않습니다."/>
             <StackPanel Orientation="Horizontal" Margin="0,8">
                 <Label x:Name="RetentionLabel" Content="보관 기간" Target="{Binding ElementName=Retention}"
@@ -20,7 +20,7 @@
                     <ComboBoxItem Content="90일" Tag="90"/>
                 </ComboBox>
             </StackPanel>
-            <TextBlock TextWrapping="Wrap" Opacity="0.75" Margin="0,0,0,12"
+            <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,0,0,12"
                        Text="변경 내용은 바로 저장되고 다음 실행부터 적용됩니다."/>
             <WrapPanel Margin="0,4">
                 <Button x:Name="OpenFolder" Content="기록 폴더 열기" Padding="16,6" Margin="0,0,12,8" Click="OnOpenFolder"/>
@@ -29,9 +29,9 @@
             <TextBlock x:Name="Status" TextWrapping="Wrap" Margin="0,4" AutomationProperties.LiveSetting="Polite"/>
 
             <TextBlock Text="Haejo 명령" FontSize="16" FontWeight="SemiBold" Margin="0,24,0,8"/>
-            <TextBlock x:Name="Executable" TextWrapping="Wrap" Opacity="0.85"/>
-            <TextBlock x:Name="Folder" TextWrapping="Wrap" Opacity="0.85" Margin="0,4,0,0"/>
-            <TextBlock TextWrapping="Wrap" Opacity="0.75" Margin="0,12,0,0"
+            <TextBlock x:Name="Executable" TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+            <TextBlock x:Name="Folder" TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,4,0,0"/>
+            <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,12,0,0"
                        Text="Windows는 UI Automation을 쓰므로 따로 허용할 권한이 없습니다. 단계별 승인 카드는 다음 버전에서 제공됩니다."/>
         </StackPanel>
     </ScrollViewer>

@@ -7,12 +7,17 @@ public sealed record ActivityRow(string Key, string Title, string StatusText, st
 {
     /// <summary>What a screen reader announces for the row.</summary>
     public string AccessibleName => $"{Title}, {StatusText}, {Apps}, {Time}";
+    public override string ToString() => AccessibleName;
 }
 
 public enum DetailKind { Heading, Field, Run, Reason, Step, Note, Warning }
 
 /// <summary>One line of the detail pane; the window styles it by kind.</summary>
-public sealed record DetailLine(DetailKind Kind, string Text, string? StatusCode = null);
+public sealed record DetailLine(DetailKind Kind, string Text, string? StatusCode = null)
+{
+    /// <summary>What item containers and screen readers show for the line.</summary>
+    public override string ToString() => Text;
+}
 
 /// <summary>Filtering, searching and describing groups, as setup/ActivityCenter.swift does.</summary>
 public static class ActivityView
