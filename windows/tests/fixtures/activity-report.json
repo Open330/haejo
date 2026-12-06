@@ -1,0 +1,174 @@
+{
+ "type": "activity",
+ "schema": 1,
+ "directory": "C:\\Users\\person\\AppData\\Local\\Haejo\\Logs",
+ "logging_enabled": true,
+ "retention_days": 90,
+ "more": false,
+ "groups": [
+  {
+   "key": "t-0123456789abcdef01234567",
+   "task_id": "t-0123456789abcdef01234567",
+   "task": {
+    "id": "t-0123456789abcdef01234567",
+    "goal": "메모장에 회의 메모 저장",
+    "detail": "오늘 회의 내용을 메모장에 적고 저장",
+    "state": "closed",
+    "result": "done",
+    "notes": [
+     {
+      "at": "2026-12-06T01:01:30+00:00",
+      "text": "창이 하나뿐이라 그대로 진행"
+     }
+    ],
+    "reasons": {
+     "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": "저장된 Flow로 입력"
+    }
+   },
+   "runs": [
+    {
+     "name": "haejo-20261206T010200000000Z-22222222222222222222222222222222.jsonl",
+     "command": "replay",
+     "target": "notepad.exe",
+     "started_at": "2026-12-06T01:02:00+00:00",
+     "elapsed_ms": 1250.0,
+     "exit_code": 0,
+     "error": "",
+     "truncated": false,
+     "damaged": false,
+     "foreground_verified": false,
+     "presentation_skipped": false,
+     "model_calls": 0,
+     "task_id": "t-0123456789abcdef01234567",
+     "invocation_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+     "steps": [
+      {
+       "operation": "observe",
+       "action": "",
+       "target": "notepad.exe",
+       "elapsed_ms": 3.0,
+       "outcome": "rechecked",
+       "error": "observation_unavailable"
+      },
+      {
+       "operation": "act",
+       "action": "set_value",
+       "target": "notepad.exe",
+       "elapsed_ms": 41.0,
+       "outcome": "responded",
+       "error": ""
+      }
+     ],
+     "status": "completed"
+    },
+    {
+     "name": "haejo-20261206T010100000000Z-11111111111111111111111111111111.jsonl",
+     "command": "observe",
+     "target": "notepad.exe",
+     "started_at": "2026-12-06T01:01:00+00:00",
+     "elapsed_ms": 61.0,
+     "exit_code": 0,
+     "error": "",
+     "truncated": false,
+     "damaged": false,
+     "foreground_verified": null,
+     "presentation_skipped": false,
+     "model_calls": null,
+     "task_id": "t-0123456789abcdef01234567",
+     "invocation_id": null,
+     "steps": [
+      {
+       "operation": "observe",
+       "action": "",
+       "target": "notepad.exe",
+       "elapsed_ms": 2.0,
+       "outcome": "responded",
+       "error": ""
+      }
+     ],
+     "status": "completed"
+    }
+   ],
+   "latest_at": "2026-12-06T01:02:00+00:00",
+   "status": "completed",
+   "failed": false,
+   "complete": true
+  },
+  {
+   "key": "haejo-20261205T090000000000Z-33333333333333333333333333333333.jsonl",
+   "task_id": null,
+   "task": null,
+   "runs": [
+    {
+     "name": "haejo-20261205T090000000000Z-33333333333333333333333333333333.jsonl",
+     "command": "run",
+     "target": "notepad.exe",
+     "started_at": "2026-12-05T09:00:00+00:00",
+     "elapsed_ms": 10.0,
+     "exit_code": 1,
+     "error": "target_changed",
+     "truncated": false,
+     "damaged": false,
+     "foreground_verified": null,
+     "presentation_skipped": false,
+     "model_calls": null,
+     "task_id": null,
+     "invocation_id": null,
+     "steps": [
+      {
+       "operation": "act",
+       "action": "click",
+       "target": "notepad.exe",
+       "elapsed_ms": 5.0,
+       "outcome": "failed",
+       "error": "target_changed"
+      }
+     ],
+     "status": "failed"
+    }
+   ],
+   "latest_at": "2026-12-05T09:00:00+00:00",
+   "status": "failed",
+   "failed": true,
+   "complete": true
+  },
+  {
+   "key": "haejo-20261204T090000000000Z-44444444444444444444444444444444.jsonl",
+   "task_id": null,
+   "task": null,
+   "runs": [
+    {
+     "name": "haejo-20261204T090000000000Z-44444444444444444444444444444444.jsonl",
+     "command": "apps",
+     "target": "",
+     "started_at": "2026-12-04T09:00:00+00:00",
+     "elapsed_ms": 3.0,
+     "exit_code": null,
+     "error": "",
+     "truncated": false,
+     "damaged": false,
+     "foreground_verified": null,
+     "presentation_skipped": false,
+     "model_calls": null,
+     "task_id": null,
+     "invocation_id": null,
+     "steps": [
+      {
+       "operation": "list_targets",
+       "action": "",
+       "target": "",
+       "elapsed_ms": 3.0,
+       "outcome": "unconfirmed",
+       "error": ""
+      }
+     ],
+     "status": "incomplete"
+    }
+   ],
+   "latest_at": "2026-12-04T09:00:00+00:00",
+   "status": "incomplete",
+   "failed": false,
+   "complete": false
+  }
+ ]
+}

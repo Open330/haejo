@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Haejo.Windows.App/Haejo.Windows.App.csproj" />
+    <Project Path="src/Haejo.Windows.Core/Haejo.Windows.Core.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Haejo.Windows.Core.Tests/Haejo.Windows.Core.Tests.csproj" />
+  </Folder>
+</Solution>

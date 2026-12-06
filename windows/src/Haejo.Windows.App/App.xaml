@@ -1,0 +1,14 @@
+<Application x:Class="Haejo.Windows.App.App"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             ThemeMode="System"
+             StartupUri="MainWindow.xaml">
+    <Application.Resources>
+        <FontFamily x:Key="UiFont">Segoe UI Variable Text, Segoe UI, Malgun Gothic</FontFamily>
+        <SolidColorBrush x:Key="StatusGreen" Color="#2E7D32"/>
+        <SolidColorBrush x:Key="StatusRed" Color="#C62828"/>
+        <SolidColorBrush x:Key="StatusAmber" Color="#B26A00"/>
+        <SolidColorBrush x:Key="StatusBlue" Color="#1565C0"/>
+        <SolidColorBrush x:Key="StatusGray" Color="#757575"/>
+    </Application.Resources>
+</Application>

@@ -18,6 +18,7 @@ Usage:
   haejo doctor [--check] [--json]  # check Mac permissions and the desktop session
   haejo apps              # list running apps (GUI session check)
   haejo logs [--json|--open]  # automatic access receipts (no screen/input contents)
+  haejo activity [--json] [--limit N]  # runs grouped by task, as the activity window shows them
   haejo uninstall [--remove-data] [--yes]  # remove links and app (data kept unless asked) to the Trash
   haejo launch <bundle-id> [--helper]  # explicitly start an installed app in background
   haejo activate <bundle-id> [--window TEXT] [--helper]  # on a person's request: bring the app (and that window) forward
@@ -915,6 +916,9 @@ def _dispatch_command(cmd, rest):
     if cmd == 'uninstall':
         from .uninstall import main as uninstall_main
         return uninstall_main(rest)
+    if cmd == 'activity':
+        from .activity import main as activity_main
+        return activity_main(rest)
     if cmd == 'logs':
         from .access_log import recent_logs, private_directory, log_directory
         if rest not in ([], ['--json'], ['--open']):
