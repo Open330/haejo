@@ -177,6 +177,69 @@ class WebUploadCLITests(unittest.TestCase):
         self.assertEqual(0o600,report.stat().st_mode & 0o777)
         self.assertEqual(self.fixture.attachment_payload,self.fixture.messages[self.fixture.request_id]['attachments'])
 
+    def register_submit(self, path='/send', method='POST'):
+        self.config['scopes']['owned']['receipt']['submit'] = {'url': self.fixture.origin + path, 'method': method}
+        self.write_config()
+
+    def serve_page_sending_to(self, path):
+        handler = self.fixture.server.RequestHandlerClass
+        original = handler.reply
+        def reply(h, code, value, content_type='application/json'):
+            if content_type == 'text/html':
+                value = value.replace("fetch('/send'", f"fetch('{path}'")
+            return original(h, code, value, content_type)
+        handler.reply = reply
+        self.addCleanup(setattr, handler, 'reply', original)
+
+    def test_registered_submit_destination_delivers_once_and_is_reviewed(self):
+        self.register_submit()
+        reviews = []
+        real = web_upload_cli.execute
+        def spy(registration, *, confirm, **kwargs):
+            return real(registration, confirm=lambda review: reviews.append(review) or confirm(review), **kwargs)
+        with patch.object(web_upload_cli, 'execute', spy):
+            code, result = self.run_cli('--yes')
+        self.assertEqual(0, code, result)
+        self.assertEqual(1, result['confirmed_receipts']); self.assertEqual(1, self.fixture.posts)
+        self.assertNotIn('blocked_requests', result)
+        self.assertEqual({'url': self.fixture.origin + '/send', 'method': 'POST'}, reviews[0]['submit'])
+
+    def test_changed_same_origin_submit_path_is_blocked_before_transmit(self):
+        self.register_submit()
+        self.serve_page_sending_to('/send-elsewhere')
+        code, result = self.run_cli('--yes')
+        self.assertEqual(1, code)
+        self.assertEqual(0, self.fixture.posts, 'an unregistered destination must receive nothing')
+        self.assertEqual([{'method': 'POST', 'url': self.fixture.origin + '/send-elsewhere'}], result['blocked_requests'])
+        self.assertEqual(0, result['registered_submits'])
+        self.assertIn('blocked it in the browser', result['next']); self.assertIn('Do not resend', result['next'])
+
+    def test_changed_submit_method_is_blocked(self):
+        self.register_submit(method='PUT')
+        code, result = self.run_cli('--yes')
+        self.assertEqual(1, code); self.assertEqual(0, self.fixture.posts)
+        self.assertEqual('POST', result['blocked_requests'][0]['method'])
+
+    def test_unregistered_submit_keeps_previous_after_the_fact_check(self):
+        self.serve_page_sending_to('/send-elsewhere')
+        code, result = self.run_cli('--yes')
+        self.assertEqual(1, code); self.assertEqual(1, self.fixture.posts)
+        self.assertNotIn('blocked_requests', result)
+        self.assertEqual(web_upload_cli._RECONCILE_UPLOAD, result['next'])
+
+    def test_invalid_submit_destination_refuses_before_browser(self):
+        for submit in ({'url': self.fixture.origin + '/send', 'method': 'GET'},
+                       {'url': self.fixture.origin + '/send#x', 'method': 'POST'},
+                       {'url': self.fixture.origin + '/send'},
+                       {'url': self.fixture.origin + '/send', 'method': 'POST', 'extra': 1}):
+            with self.subTest(submit=submit):
+                self.config['scopes']['owned']['receipt']['submit'] = submit
+                self.write_config()
+                with patch('haejo.browser.BrowserDriver', side_effect=AssertionError('no browser')):
+                    code, result = self.run_cli('--yes')
+                self.assertEqual(1, code); self.assertEqual('web_upload_refused', result['error'])
+        self.assertEqual(0, self.fixture.posts)
+
     def test_equivalent_loopback_urls_deliver_exactly_once(self):
         # Both navigation and the authenticated inbox use their canonical URL.
         for host in ('LOCALHOST', '127.1', '0x7f000001'):

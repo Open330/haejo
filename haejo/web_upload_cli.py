@@ -21,6 +21,12 @@ class ConfigurationRefused(ValueError):
     pass
 
 
+_SUBMIT_METHODS = ('POST', 'PUT', 'PATCH')
+_READ_METHODS = ('GET', 'HEAD', 'OPTIONS')
+_BLOCKED_SUBMIT = ('The page tried to send to a destination outside this registration and Haejo '
+                   'blocked it in the browser. Review the page and registration before retrying.')
+
+
 def _json_object(pairs):
     result = {}
     for key, value in pairs:
@@ -131,8 +137,16 @@ def load_registration(path, name):
     receipt = selected['receipt']
     keys = {'account', 'recipient', 'text', 'request_id', 'request_control',
             'request_attribute', 'fields', 'inbox_url', 'headers', 'timeout_seconds'}
-    if type(receipt) is not dict or set(receipt) != keys:
+    if type(receipt) is not dict or set(receipt) - {'submit'} != keys:
         raise ConfigurationRefused('invalid_receipt_configuration')
+    if 'submit' in receipt:
+        # Optional: the one network request the page may send while the files
+        # are attached. Anything else that would write is blocked in the browser.
+        submit = receipt['submit']
+        if (type(submit) is not dict or set(submit) != {'url', 'method'}
+                or submit['method'] not in _SUBMIT_METHODS):
+            raise ConfigurationRefused('invalid_submit_destination')
+        receipt = {**receipt, 'submit': {'url': _canonical_url(submit['url'])[0], 'method': submit['method']}}
     for field in ('account', 'recipient', 'request_id', 'text'):
         value = receipt[field]
         if type(value) is not str or len(value.encode()) > 100000 or (field != 'text' and not value):
@@ -203,7 +217,32 @@ def execute(registration, *, confirm, wrap_driver=lambda driver: driver):
                 raise InboxTemporarilyUnavailable() from None
             raise
     browser = BrowserDriver()
+    blocked, submitted = [], []
+    def guard(route):
+        request = route.request
+        if request.method in _READ_METHODS:
+            return route.continue_()
+        try:
+            url = _canonical_url(request.url)[0]
+        except ConfigurationRefused:
+            url = None
+        if request.method == submit['method'] and url == submit['url']:
+            submitted.append(1)
+            return route.continue_()
+        # Origin and path only: a query string may carry the page's own secrets.
+        location = request.url.split('?', 1)[0][:256]
+        blocked.append({'method': request.method, 'url': location})
+        return route.abort('blockedbyclient')
+    def refuse_socket(socket):
+        blocked.append({'method': 'WEBSOCKET', 'url': socket.url.split('?', 1)[0][:256]})
+        socket.close()
+    submit = config.get('submit')
     try:
+        if submit:
+            context = browser._page.context
+            context.route('**/*', guard)
+            if hasattr(context, 'route_web_socket'):
+                context.route_web_socket('**/*', refuse_socket)
         browser.goto(registration.url)
         adapter = BrowserUploadDriver(browser, {registration.name: scope})
         params = adapter.parameters(registration.name)
@@ -243,6 +282,8 @@ def execute(registration, *, confirm, wrap_driver=lambda driver: driver):
         review = {'scope': registration.name, 'origin': scope.origin, 'account': config['account'],
                   'recipient': config['recipient'], 'text': config['text'],
                   'files': [dict(filename=a.filename, size_bytes=a.size_bytes, sha256=a.sha256) for a in manifest]}
+        if submit:
+            review['submit'] = dict(submit)
         if confirm(review) is not True:
             return {'ok': False, 'error': 'approval_declined', 'events': []}
         driver = wrap_driver(adapter)
@@ -255,6 +296,11 @@ def execute(registration, *, confirm, wrap_driver=lambda driver: driver):
                   'log': result.log}
         if not result.ok and result.log and result.log[-1].get('error') == 'commit_unverified':
             output['next'] = _RECONCILE_UPLOAD
+        if blocked:
+            output['blocked_requests'] = blocked
+            output['registered_submits'] = len(submitted)
+            if not result.ok:
+                output['next'] = f'{_BLOCKED_SUBMIT} {_RECONCILE_UPLOAD}'
         return output
     finally:
         browser.close()

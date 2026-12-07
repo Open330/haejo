@@ -653,6 +653,18 @@ The version1 configuration is exact-key JSON (duplicate keys refused):
 }
 ```
 
+Optionally add `"submit": {"url": "http://127.0.0.1:8000/send", "method": "POST"}`
+to `receipt` (method POST, PUT or PATCH; the URL is canonicalized like the others).
+Approval then shows this destination, and while the browser session is open every
+request other than GET/HEAD/OPTIONS must match it exactly. Other writing requests
+and WebSockets are aborted in the browser before they leave it. The result lists
+them as `blocked_requests` (origin and path only) with `registered_submits`, and
+`next` says the page sent to an unregistered destination. Without `submit`, a
+changed destination is only caught afterwards, when no receipt arrives
+(`commit_unverified`). The guard does not cover GET requests, which a hostile page
+can still use to leak data; it checks where the page sends, not whether the page
+is trustworthy.
+
 Configure the URLs, selectors and expected identities for the authorized site;
 this example is not a universal upload adapter. The configuration must be an
 absolute, owner600, single-link regular file (maximum1 MiB). Selected attachment
