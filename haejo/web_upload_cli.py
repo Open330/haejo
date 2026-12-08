@@ -11,6 +11,7 @@ import stat
 import sys
 import time
 from urllib.error import HTTPError
+from urllib.parse import urlsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 
 
@@ -25,6 +26,74 @@ _SUBMIT_METHODS = ('POST', 'PUT', 'PATCH')
 _READ_METHODS = ('GET', 'HEAD', 'OPTIONS')
 _BLOCKED_SUBMIT = ('The page tried to send to a destination outside this registration and Haejo '
                    'blocked it in the browser. Review the page and registration before retrying.')
+_BLOCKED_AFTER_DELIVERY = ('The registered upload was delivered, but the page also tried to send to a '
+                           'destination outside this registration and Haejo blocked it. Do not resend. '
+                           'Review the page before using this registration again.')
+
+
+def _redact_location(url):
+    """Origin and path of a blocked request, without anything the page may have put
+    in credentials, the query, the fragment or an inline (data:/blob:) payload."""
+    try:
+        parts = urlsplit(url if type(url) is str else '')
+        scheme = parts.scheme.lower()
+        if scheme not in ('http', 'https', 'ws', 'wss') or not parts.hostname:
+            return f'{scheme}:' if scheme.isalnum() else 'unknown:'
+        host = parts.hostname if ':' not in parts.hostname else f'[{parts.hostname}]'
+        port = f':{parts.port}' if parts.port is not None else ''
+    except ValueError:
+        return 'unknown:'
+    return f'{scheme}://{host}{port}{parts.path[:256]}'
+
+
+class SubmitGuard:
+    """While files are attached, only the registered request may write."""
+
+    def __init__(self, submit):
+        self.submit = submit
+        self.blocked = []
+        self.submitted = 0
+
+    def route(self, route):
+        request = route.request
+        if request.method in _READ_METHODS:
+            return route.continue_()
+        try:
+            url = _canonical_url(request.url)[0]
+        except ConfigurationRefused:
+            url = None
+        if request.method == self.submit['method'] and url == self.submit['url']:
+            self.submitted += 1
+            return route.continue_()
+        self.blocked.append({'method': str(request.method)[:16], 'url': _redact_location(request.url)})
+        return route.abort('blockedbyclient')
+
+    def socket(self, socket):
+        # A routed WebSocket that is never connected to the server sends nothing.
+        self.blocked.append({'method': 'WEBSOCKET', 'url': _redact_location(socket.url)})
+        socket.close()
+
+    def install(self, context):
+        # route_web_socket arrived in Playwright 1.48. Without it a WebSocket would
+        # bypass the guard, so refuse rather than run half-protected.
+        if not callable(getattr(context, 'route_web_socket', None)):
+            raise ConfigurationRefused('submit_guard_requires_websocket_routing')
+        context.route('**/*', self.route)
+        context.route_web_socket('**/*', self.socket)
+
+    def report(self, output):
+        if not self.blocked:
+            return output
+        output['blocked_requests'] = list(self.blocked)
+        output['registered_submits'] = self.submitted
+        if output.get('ok'):
+            # Delivered, but the page also attempted an unapproved write.
+            output['ok'] = False
+            output['error'] = 'unregistered_request_blocked'
+            output['next'] = _BLOCKED_AFTER_DELIVERY
+        else:
+            output['next'] = f'{_BLOCKED_SUBMIT} {_RECONCILE_UPLOAD}'
+        return output
 
 
 def _json_object(pairs):
@@ -217,32 +286,11 @@ def execute(registration, *, confirm, wrap_driver=lambda driver: driver):
                 raise InboxTemporarilyUnavailable() from None
             raise
     browser = BrowserDriver()
-    blocked, submitted = [], []
-    def guard(route):
-        request = route.request
-        if request.method in _READ_METHODS:
-            return route.continue_()
-        try:
-            url = _canonical_url(request.url)[0]
-        except ConfigurationRefused:
-            url = None
-        if request.method == submit['method'] and url == submit['url']:
-            submitted.append(1)
-            return route.continue_()
-        # Origin and path only: a query string may carry the page's own secrets.
-        location = request.url.split('?', 1)[0][:256]
-        blocked.append({'method': request.method, 'url': location})
-        return route.abort('blockedbyclient')
-    def refuse_socket(socket):
-        blocked.append({'method': 'WEBSOCKET', 'url': socket.url.split('?', 1)[0][:256]})
-        socket.close()
     submit = config.get('submit')
+    guard = SubmitGuard(submit) if submit else None
     try:
-        if submit:
-            context = browser._page.context
-            context.route('**/*', guard)
-            if hasattr(context, 'route_web_socket'):
-                context.route_web_socket('**/*', refuse_socket)
+        if guard:
+            guard.install(browser._page.context)
         browser.goto(registration.url)
         adapter = BrowserUploadDriver(browser, {registration.name: scope})
         params = adapter.parameters(registration.name)
@@ -296,12 +344,7 @@ def execute(registration, *, confirm, wrap_driver=lambda driver: driver):
                   'log': result.log}
         if not result.ok and result.log and result.log[-1].get('error') == 'commit_unverified':
             output['next'] = _RECONCILE_UPLOAD
-        if blocked:
-            output['blocked_requests'] = blocked
-            output['registered_submits'] = len(submitted)
-            if not result.ok:
-                output['next'] = f'{_BLOCKED_SUBMIT} {_RECONCILE_UPLOAD}'
-        return output
+        return guard.report(output) if guard else output
     finally:
         browser.close()
 

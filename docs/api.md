@@ -657,9 +657,15 @@ Optionally add `"submit": {"url": "http://127.0.0.1:8000/send", "method": "POST"
 to `receipt` (method POST, PUT or PATCH; the URL is canonicalized like the others).
 Approval then shows this destination, and while the browser session is open every
 request other than GET/HEAD/OPTIONS must match it exactly. Other writing requests
-and WebSockets are aborted in the browser before they leave it. The result lists
-them as `blocked_requests` (origin and path only) with `registered_submits`, and
-`next` says the page sent to an unregistered destination. Without `submit`, a
+and WebSockets are aborted in the browser before they leave it. WebSocket routing
+needs Playwright 1.48 or later; with an older Playwright a registration with
+`submit` is refused before the page opens. The result lists blocked requests as
+`blocked_requests` with `registered_submits`. Each entry keeps only the scheme,
+host, port and path (at most 256 characters); credentials, query, fragment and
+inline `data:`/`blob:` contents are dropped. `next` says the page sent to an
+unregistered destination. If the registered upload was confirmed but something
+else was blocked, the result is `ok: false` with `unregistered_request_blocked`
+and still counts the confirmed receipt: do not resend. Without `submit`, a
 changed destination is only caught afterwards, when no receipt arrives
 (`commit_unverified`). The guard does not cover GET requests, which a hostile page
 can still use to leak data; it checks where the page sends, not whether the page
