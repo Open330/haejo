@@ -1,6 +1,6 @@
 # Windows GUI plan
 
-Status: draft for decision (2026-12-06). Base: `main` 4e95ca2 (1.0.9rc3).
+Status: M1 (activity, settings) and M2 (approval cards) implemented on `feat/windows-gui`, 2026-12-10. Decisions taken: WPF/.NET 10, M1 first, `haejo activity --json`. Base: `main` 4e95ca2 (1.0.9rc3).
 
 ## 1. What the macOS setup app does, and what Windows needs
 

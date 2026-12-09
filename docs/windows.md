@@ -97,14 +97,32 @@ stay usable whether Haejo first ran from an administrator terminal, over
 OpenSSH or from an ordinary one. Standard streams are UTF-8 whatever the
 console code page.
 
+## Windows app (preview)
+
+`windows/` holds a WPF app (.NET 10): the activity record, settings, and
+step approval. Build it with `dotnet build windows/src/Haejo.Windows.App`.
+
+- **단계 승인** (settings) writes `require_menu_approval`. While it is on, the
+  app listens on `\\.\pipe\haejo-approval-<your SID>` (owner-only, no
+  network access) and every confirm step is decided on a card in the app,
+  whatever flags the caller passes. If the app is not running, the step does
+  not run (`approval_unavailable`). The CLI checks that the process serving
+  the pipe runs as the same user before sending anything.
+- Cards stay on top but never take focus (Haejo may be driving another app);
+  the taskbar button flashes and the card is answered by a click, then Esc
+  refuses. A card left unanswered refuses when its time runs out.
+- The signer of the target app is not resolved on Windows yet, so cards offer
+  only 이번만 허용 / 거절; task and always grants come later.
+- With approval on, closing the window keeps the app in the notification area.
+
 ## Not available on Windows yet
 
 - The signed helper and `--helper` (refused on Windows), menus (`menu`),
   document receipts, visual (screenshot) reads and window preparation.
   `haejo doctor`, `launch`, `activate`, `open-url`, `windows`, `parallel`,
   `first-run`, `document-attachments`, `capture`, `drag`, `resize`, `hover`,
-  `--journal-dir`, onboarding and the setup app are macOS-only; each says so
-  and stops before touching anything.
+  `--journal-dir` and onboarding are macOS-only; each says so and stops
+  before touching anything.
 - Model providers: `compile`, learning a request no saved flow knows,
   `promote`'s review and `--auto-repair` need a model and say so. Saved flows
   run without one: `replay`, `run`, `batch`, and `do` with a sentence a saved
