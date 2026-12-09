@@ -214,7 +214,7 @@ uv sync
 ~/.local/bin/haejo run flow.json --helper
 ```
 
-[설치·권한 안내](docs/installation.md) · [Windows(실험적)](docs/windows.md) · [Flow 작성 가이드](docs/recipes.md) · [에이전트 스킬](skill/SKILL.md)
+[설치·권한 안내](docs/installation.md) · [Windows(실험적)](docs/windows.md) · [Windows 앱 계획](docs/windows-gui-plan.md) · [Flow 작성 가이드](docs/recipes.md) · [에이전트 스킬](skill/SKILL.md)
 
 <details>
 <summary>설치 문제와 반복 실행</summary>

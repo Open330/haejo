@@ -61,7 +61,9 @@ public partial class SettingsPage : UserControl
         if (approvals is null) { ApprovalState.Text = ""; return; }
         ApprovalState.Text = approvals.Problem
             ?? (approvals.Listening ? "승인 요청을 받는 중이에요." : MenuApproval.IsChecked == true ? "" : "꺼져 있어요. 확인이 필요한 단계는 명령의 기존 방식(--yes 또는 터미널 확인)을 따릅니다.");
-        ClearAlways.IsEnabled = approvals.Center.LoadAlways().Count > 0;
+        // Windows cards offer only once/deny until the target's signer is resolved,
+        // so the clear button shows only when an always grant actually exists.
+        ClearAlways.Visibility = approvals.Center.LoadAlways().Count > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     void OnClearAlways(object sender, RoutedEventArgs e)
