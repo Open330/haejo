@@ -54,7 +54,8 @@ public class PreferencesTests
         var path = folder.File("Haejo/preferences.json");
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllText(path, """{"schema":1,"require_menu_approval":true,"helper_idle_minutes":5,"future":{"a":[1]}}""");
-        PreferencesFile.Save(path, new HaejoPreferences(false, 90));
+        Assert.True(PreferencesFile.Load(path).RequireMenuApproval);
+        PreferencesFile.Save(path, PreferencesFile.Load(path) with { LoggingEnabled = false, RetentionDays = 90 });
         var saved = JsonNode.Parse(File.ReadAllText(path))!.AsObject();
         Assert.Equal(1, (int)saved["schema"]!);
         Assert.False((bool)saved["logging_enabled"]!);
@@ -63,7 +64,23 @@ public class PreferencesTests
         Assert.Equal(5, (int)saved["helper_idle_minutes"]!);
         Assert.Equal(1, (int)saved["future"]!["a"]![0]!);
         Assert.Equal(["preferences.json"], Directory.EnumerateFiles(Path.GetDirectoryName(path)!).Select(Path.GetFileName));
-        Assert.Equal(new HaejoPreferences(false, 90), PreferencesFile.Load(path));
+        Assert.Equal(new HaejoPreferences(false, 90, true), PreferencesFile.Load(path));
+        PreferencesFile.Save(path, new HaejoPreferences(false, 90, false));
+        Assert.False((bool)JsonNode.Parse(File.ReadAllText(path))!["require_menu_approval"]!);
+    }
+
+    [Fact]
+    public void OnlyAJsonTrueTurnsMenuApprovalOn()
+    {
+        using var folder = new TempFolder();
+        var path = folder.File("preferences.json");
+        foreach (var value in new[] { "1", "\"true\"", "null", "false", "{}" })
+        {
+            File.WriteAllText(path, "{\"require_menu_approval\":" + value + "}");
+            Assert.False(PreferencesFile.Load(path).RequireMenuApproval);
+        }
+        File.WriteAllText(path, "{\"require_menu_approval\":true}");
+        Assert.True(PreferencesFile.Load(path).RequireMenuApproval);
     }
 
     [Fact]

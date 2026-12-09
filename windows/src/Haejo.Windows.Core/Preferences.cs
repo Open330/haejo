@@ -8,7 +8,7 @@ namespace Haejo.Windows.Core;
 /// reads this file (haejo/preferences.py); validation here matches it, and
 /// keys this app does not edit are kept as they were.
 /// </summary>
-public sealed record HaejoPreferences(bool LoggingEnabled = true, int RetentionDays = 30)
+public sealed record HaejoPreferences(bool LoggingEnabled = true, int RetentionDays = 30, bool RequireMenuApproval = false)
 {
     public static readonly int[] RetentionChoices = [7, 30, 90];
     public const int MaxBytes = 16384;
@@ -51,10 +51,12 @@ public static class PreferencesFile
         var retention = 30;
         if (value["retention_days"] is JsonNode r && IntegerToken(r) is int days && HaejoPreferences.RetentionChoices.Contains(days))
             retention = days;
-        return new HaejoPreferences(logging, retention);
+        // Like preferences.py: only a JSON true turns approval on.
+        var approval = value["require_menu_approval"] is JsonNode a && a.GetValueKind() == JsonValueKind.True;
+        return new HaejoPreferences(logging, retention, approval);
     }
 
-    /// <summary>Writes the two settings, keeping every other key, by atomic replace.</summary>
+    /// <summary>Writes the settings this app edits, keeping every other key, by atomic replace.</summary>
     public static void Save(string path, HaejoPreferences preferences)
     {
         if (!HaejoPreferences.RetentionChoices.Contains(preferences.RetentionDays))
@@ -67,6 +69,7 @@ public static class PreferencesFile
         value["schema"] = 1;
         value["logging_enabled"] = preferences.LoggingEnabled;
         value["retention_days"] = preferences.RetentionDays;
+        value["require_menu_approval"] = preferences.RequireMenuApproval;
         var bytes = JsonSerializer.SerializeToUtf8Bytes(value);
         if (bytes.Length > HaejoPreferences.MaxBytes) throw new IOException("preferences would be too large");
         var temporary = Path.Combine(directory, ".haejo-" + Guid.NewGuid().ToString("N") + ".tmp");

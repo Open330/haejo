@@ -20,11 +20,10 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
-        // --background: open without taking the foreground from what the person is doing.
-        ShowActivated = !Environment.GetCommandLineArgs().Skip(1).Contains("--background");
         var executable = HaejoCli.Locate();
         Activity.Configure(executable is null ? null : new HaejoCli(executable));
-        Settings.Configure(paths, executable, onRecordsChanged: () => Activity.RequestRefresh());
+        Settings.Configure(paths, executable, onRecordsChanged: () => Activity.RequestRefresh(),
+            approvals: (Application.Current as App)?.Approvals);
         debounce.Tick += (_, _) =>
         {
             debounce.Stop();

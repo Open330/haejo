@@ -1,0 +1,17 @@
+<Window x:Class="Haejo.Windows.App.ApprovalCard"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Haejo 승인 요청" Width="460" SizeToContent="Height" MinHeight="180"
+        ResizeMode="NoResize" Topmost="True" ShowActivated="False" ShowInTaskbar="True"
+        WindowStartupLocation="Manual" FontFamily="{StaticResource UiFont}"
+        AutomationProperties.Name="Haejo 승인 요청">
+    <StackPanel Margin="20,16,20,16">
+        <TextBlock x:Name="Heading" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,10"/>
+        <TextBox x:Name="Details" IsReadOnly="True" TextWrapping="Wrap" BorderThickness="0" Background="Transparent"
+                 MaxHeight="320" VerticalScrollBarVisibility="Auto" Margin="0,0,0,8"
+                 AutomationProperties.Name="요청 내용"/>
+        <TextBlock x:Name="Remaining" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,0,0,12"
+                   TextWrapping="Wrap"/>
+        <WrapPanel x:Name="Buttons" HorizontalAlignment="Right"/>
+    </StackPanel>
+</Window>

@@ -28,11 +28,21 @@
             </WrapPanel>
             <TextBlock x:Name="Status" TextWrapping="Wrap" Margin="0,4" AutomationProperties.LiveSetting="Polite"/>
 
+            <TextBlock Text="단계 승인" FontSize="16" FontWeight="SemiBold" Margin="0,24,0,8"/>
+            <CheckBox x:Name="MenuApproval" Content="확인이 필요한 단계를 이 앱에서 승인하기" Margin="0,4"
+                      Checked="OnSettingChanged" Unchecked="OnSettingChanged"/>
+            <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="28,0,0,8"
+                       Text="켜면 메시지 전송이나 삭제처럼 확인이 필요한 단계마다 이 앱에 승인 카드가 뜹니다. 에이전트가 --yes를 붙여도 카드 없이는 진행되지 않고, 이 앱이 꺼져 있으면 그 단계는 실행되지 않습니다. 창을 닫아도 알림 영역에서 계속 실행됩니다."/>
+            <TextBlock x:Name="ApprovalState" TextWrapping="Wrap" Margin="28,0,0,8" AutomationProperties.LiveSetting="Polite"/>
+            <WrapPanel Margin="0,4">
+                <Button x:Name="ClearAlways" Content="‘항상 허용’ 모두 지우기" Padding="16,6" Margin="0,0,12,8" Click="OnClearAlways"/>
+            </WrapPanel>
+
             <TextBlock Text="Haejo 명령" FontSize="16" FontWeight="SemiBold" Margin="0,24,0,8"/>
             <TextBlock x:Name="Executable" TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
             <TextBlock x:Name="Folder" TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,4,0,0"/>
             <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,12,0,0"
-                       Text="Windows는 UI Automation을 쓰므로 따로 허용할 권한이 없습니다. 단계별 승인 카드는 다음 버전에서 제공됩니다."/>
+                       Text="Windows는 UI Automation을 쓰므로 따로 허용할 권한이 없습니다."/>
         </StackPanel>
     </ScrollViewer>
 </UserControl>
