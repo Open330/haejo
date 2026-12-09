@@ -38,6 +38,7 @@ public partial class ApprovalCard : Window
                 IsCancel = choice == ApprovalChoice.Deny,
             };
             AutomationProperties.SetName(button, ApprovalCenter.Label(choice));
+            AutomationProperties.SetAutomationId(button, "choice-" + choice.ToString().ToLowerInvariant());
             button.Click += (_, _) => Answer(choice);
             Buttons.Children.Add(button);
         }

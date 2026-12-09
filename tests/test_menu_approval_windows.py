@@ -50,7 +50,7 @@ class WindowsTransportTests(unittest.TestCase):
     def test_plan_with_app_absent_does_not_start_the_run(self):
         with mock.patch.object(sys, 'platform', 'win32'), \
                 mock.patch.object(approval_pipe, 'call', side_effect=FileNotFoundError(2, 'absent')):
-            approvals, blocked, result = menu_approval.plan(flow(), Agent(driver=None))
+            approvals, blocked, result = menu_approval.plan(flow(), Agent(driver=mock.Mock()))
         self.assertEqual('approval_unavailable', result['type'])
         self.assertEqual('not_started', result['effect'])
 

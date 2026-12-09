@@ -82,6 +82,7 @@ class FakeMenu:
         self.server.close()
 
 
+@unittest.skipUnless(hasattr(socket, 'AF_UNIX'), 'the stand-in menu app listens on a Unix socket; Windows is covered by test_menu_approval_windows')
 class MenuApprovalTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix='haejo-menu-')
