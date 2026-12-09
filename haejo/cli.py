@@ -1742,7 +1742,8 @@ def _dispatch_command(cmd, rest):
             return 2 if not rest else 0
         from .flow import Flow as _F, replay as _replay
         try:
-            with open(rest[0], encoding="utf-8") as fh:
+            # utf-8-sig: Windows PowerShell 5 writes UTF-8 files with a BOM.
+            with open(rest[0], encoding="utf-8-sig") as fh:
                 flow = _F.from_json(fh.read())
         except (OSError, ValueError, TypeError, KeyError) as exc:
             # The author is a model reading this output; a traceback buries
