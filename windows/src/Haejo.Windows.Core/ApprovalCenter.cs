@@ -374,8 +374,16 @@ public sealed class ApprovalCenter
 
     // ------------------------------------------------------------------ card text
 
-    public static string Title(Request entry) =>
-        "Haejo 승인 요청" + (Str(entry.Body["target"]) is { Length: > 0 } target ? " — " + target : "");
+    public static string Title(Request entry, Func<int, string?>? processName = null) =>
+        "Haejo 승인 요청" + (Str(entry.Body["target"]) is { Length: > 0 } target ? " — " + TargetLabel(target, processName) : "");
+
+    /// <summary>A <c>pid:N</c> target names a process the person cannot recognise; show its name too.</summary>
+    public static string TargetLabel(string target, Func<int, string?>? processName = null)
+    {
+        if (!target.StartsWith("pid:", StringComparison.Ordinal) || !int.TryParse(target.AsSpan(4), System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out var pid)) return target;
+        return processName?.Invoke(pid) is { Length: > 0 } name ? $"{name} (pid {pid})" : target;
+    }
 
     public static string Summary(Request entry)
     {

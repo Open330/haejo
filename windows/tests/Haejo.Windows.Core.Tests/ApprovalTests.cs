@@ -226,6 +226,15 @@ public sealed class ApprovalTests : IDisposable
     }
 
     [Fact]
+    public void PidTargetsShowTheProcessName()
+    {
+        Assert.Equal("notepad (pid 7456)", ApprovalCenter.TargetLabel("pid:7456", pid => pid == 7456 ? "notepad" : null));
+        Assert.Equal("pid:9", ApprovalCenter.TargetLabel("pid:9", _ => null));
+        Assert.Equal("pid:-1", ApprovalCenter.TargetLabel("pid:-1", _ => "x"));
+        Assert.Equal("notepad.exe", ApprovalCenter.TargetLabel("notepad.exe", _ => "x"));
+    }
+
+    [Fact]
     public async Task PipeAnswersOneLinePerConnection()
     {
         if (!OperatingSystem.IsWindows()) return;

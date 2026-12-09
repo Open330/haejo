@@ -28,7 +28,7 @@ public partial class ApprovalCard : Window
         this.center = center;
         this.entry = entry;
         deadline = DateTime.UtcNow + lifetime;
-        Heading.Text = ApprovalCenter.Title(entry);
+        Heading.Text = ApprovalCenter.Title(entry, ProcessName);
         Details.Text = ApprovalCenter.Summary(entry);
         foreach (var choice in choices)
         {
@@ -51,6 +51,12 @@ public partial class ApprovalCard : Window
         };
         // The window is not active until the person clicks it; then Esc refuses.
         PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape) { Answer(ApprovalChoice.Deny); e.Handled = true; } };
+    }
+
+    static string? ProcessName(int pid)
+    {
+        try { using var process = System.Diagnostics.Process.GetProcessById(pid); return process.ProcessName; }
+        catch (Exception e) when (e is ArgumentException or InvalidOperationException) { return null; }
     }
 
     void Answer(ApprovalChoice choice)
