@@ -16,6 +16,7 @@ public sealed class ApprovalHost : IDisposable
     readonly HaejoPaths paths;
     readonly Queue<(ApprovalCenter.Request, TimeSpan, bool)> queue = new();
     ApprovalPipeServer? server;
+    long? stoppedAt;
     bool showing;
 
     public ApprovalHost(HaejoPaths paths, Dispatcher dispatcher)
@@ -44,8 +45,10 @@ public sealed class ApprovalHost : IDisposable
         var on = PreferencesFile.Load(paths.Preferences).RequireMenuApproval;
         if (on && server is null)
         {
-            // Just after approval was turned off, an asker may take a moment to close its end
-            // of the old pipe, so retry briefly before blaming another copy of the app.
+            // Just after this app stopped its own server, an asker may take a moment to close its
+            // end of the old pipe: only then retry briefly (the UI waits at most about a second).
+            // Any other failure is another copy holding the name, reported at once.
+            var retries = stoppedAt is long at && Environment.TickCount64 - at < 5000 ? 10 : 0;
             for (var attempt = 0; server is null; attempt++)
             {
                 try
@@ -57,7 +60,7 @@ public sealed class ApprovalHost : IDisposable
                 }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException)
                 {
-                    if (attempt < 10) { Thread.Sleep(100); continue; }
+                    if (attempt < retries) { Thread.Sleep(100); continue; }
                     Problem = "승인 연결을 열지 못했어요. 다른 Haejo 창이 이미 열려 있는지 확인해 주세요.";
                     break;
                 }
@@ -68,6 +71,7 @@ public sealed class ApprovalHost : IDisposable
             server.Dispose();
             server = null;
             Problem = null;
+            stoppedAt = Environment.TickCount64;
         }
         Changed?.Invoke();
     }
