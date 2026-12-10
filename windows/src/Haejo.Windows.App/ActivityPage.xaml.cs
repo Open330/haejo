@@ -51,6 +51,11 @@ public partial class ActivityPage : UserControl
                 {
                     ShowProblem(e.Message);
                 }
+                catch (Exception e) when (e is System.IO.IOException or InvalidOperationException or System.ComponentModel.Win32Exception)
+                {
+                    // Never let a refresh (async void) take the app, and its approval pipe, down.
+                    ShowProblem("실행 기록을 읽지 못했어요. 잠시 후 새로고침해 주세요.");
+                }
                 Apply();
             } while (again);
         }

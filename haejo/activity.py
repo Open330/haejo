@@ -130,8 +130,9 @@ def _finish(run):
     else:
         run['status'] = 'completed'
     # Waits re-read a window that is still opening; in a run that succeeded
-    # those failed reads are retries, not failures.
-    if run['status'] == 'completed':
+    # those failed reads are retries, not failures. Like Swift ActivityCenter,
+    # that holds for a delivered (unverified) run too.
+    if run['status'] in ('completed', 'unverified'):
         for step in run['steps']:
             if step['outcome'] == 'failed' and step['operation'] != 'act':
                 step['outcome'] = 'rechecked'
@@ -159,7 +160,10 @@ def _day_runs(path, info):
         name = row.pop('run', None)
         if not isinstance(name, str) or not access_log._NAMES.fullmatch(name):
             continue
-        key = (name, row.get('sequence'))
+        # A line without a sequence (a damaged_line marker) is kept by its own
+        # text, as Swift does, not folded into the run's first such line.
+        sequence = row.get('sequence')
+        key = (name, sequence if sequence is not None else line)
         if key in seen:
             continue
         seen.add(key)
@@ -272,7 +276,7 @@ def main(args):
         arg = rest.pop(0)
         if arg == '--json' and not as_json:
             as_json = True
-        elif arg == '--limit' and rest and rest[0].isdigit() and 1 <= int(rest[0]) <= MAX_LIMIT:
+        elif arg == '--limit' and rest and rest[0].isascii() and rest[0].isdigit() and 1 <= int(rest[0]) <= MAX_LIMIT:
             limit = int(rest.pop(0))
         else:
             print(USAGE)

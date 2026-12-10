@@ -1,4 +1,6 @@
+using System.Collections.Concurrent;
 using System.IO.Pipes;
+using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Principal;
@@ -21,6 +23,7 @@ public sealed class ApprovalPipeServer : IDisposable
     readonly ApprovalCenter center;
     readonly CancellationTokenSource stop = new();
     readonly SecurityIdentifier user = WindowsIdentity.GetCurrent().User!;
+    readonly ConcurrentDictionary<Task, byte> serving = new();
     Task? loop;
 
     public ApprovalPipeServer(ApprovalCenter center, string? name = null)
@@ -65,7 +68,9 @@ public sealed class ApprovalPipeServer : IDisposable
             catch (Exception e) when (e is OperationCanceledException or ObjectDisposedException) { pipe.Dispose(); return; }
             catch (IOException) { pipe.Dispose(); next = Create(first: false); continue; }
             next = Create(first: false);
-            _ = Task.Run(() => Serve(pipe));
+            var serve = Task.Run(() => Serve(pipe));
+            serving[serve] = 0;
+            _ = serve.ContinueWith(t => serving.TryRemove(t, out _), TaskScheduler.Default);
         }
         next.Dispose();
     }
@@ -81,7 +86,7 @@ public sealed class ApprovalPipeServer : IDisposable
             try
             {
                 reply = JsonNode.Parse(line) is JsonObject message
-                    ? center.Handle(message, () => !pipe.IsConnected)
+                    ? center.Handle(message, () => stop.IsCancellationRequested || CallerLeft(pipe))
                     : new JsonObject { ["status"] = "invalid" };
             }
             catch (JsonException) { reply = new JsonObject { ["status"] = "invalid" }; }
@@ -92,6 +97,21 @@ public sealed class ApprovalPipeServer : IDisposable
         }
         // A caller that leaves before the answer must not take this app down.
         catch (Exception e) when (e is IOException or OperationCanceledException or ObjectDisposedException) { }
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool PeekNamedPipe(Microsoft.Win32.SafeHandles.SafePipeHandle pipe, IntPtr buffer, uint size,
+        IntPtr read, out uint available, IntPtr left);
+
+    /// <summary>
+    /// Whether the client closed its end. PipeStream.IsConnected only turns false after a read or
+    /// write fails, and none happens while a card waits, so ask the pipe itself.
+    /// </summary>
+    static bool CallerLeft(NamedPipeServerStream pipe)
+    {
+        try { return !PeekNamedPipe(pipe.SafePipeHandle, IntPtr.Zero, 0, IntPtr.Zero, out _, IntPtr.Zero); }
+        catch (Exception e) when (e is ObjectDisposedException or InvalidOperationException) { return true; }
     }
 
     async Task<byte[]?> ReadLine(NamedPipeServerStream pipe)
@@ -112,7 +132,9 @@ public sealed class ApprovalPipeServer : IDisposable
     public void Dispose()
     {
         stop.Cancel();
-        try { loop?.Wait(TimeSpan.FromSeconds(2)); } catch (AggregateException) { }
+        // Requests still waiting on a card end too (their callers see the pipe close), so every
+        // instance is gone and turning approval back on can take the name again.
+        try { Task.WaitAll([.. serving.Keys, loop ?? Task.CompletedTask], TimeSpan.FromSeconds(3)); } catch (AggregateException) { }
         stop.Dispose();
     }
 }

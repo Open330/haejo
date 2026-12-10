@@ -102,7 +102,11 @@ public sealed class HaejoCli(string executable) : IActivitySource
         }
         catch (OperationCanceledException)
         {
-            try { process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
+            // Kill throws more than InvalidOperationException (part of the tree may refuse to end);
+            // none of that may escape as anything but "activity unavailable".
+            try { process.Kill(entireProcessTree: true); }
+            catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception
+                or AggregateException or NotSupportedException) { }
             if (cancellation.IsCancellationRequested) throw;
             throw new ActivityUnavailableException("실행 기록을 읽는 데 너무 오래 걸려요. 잠시 후 새로고침해 주세요.");
         }

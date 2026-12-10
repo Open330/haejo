@@ -42,7 +42,10 @@ public partial class App : Application
         Approvals = new ApprovalHost(HaejoPaths.ForCurrentUser(), Dispatcher);
         Approvals.Changed += UpdateTray;
         Approvals.Refresh();
-        ShowMain(activate: !e.Args.Contains("--background"));
+        // Like the macOS app, a --background launch opens no window: it waits in the
+        // notification area, or shows the window unfocused when there is no tray to wait in.
+        var background = e.Args.Contains("--background");
+        if (!background || !Approvals.Listening) ShowMain(activate: !background);
     }
 
     public void ShowMain(bool activate)

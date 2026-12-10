@@ -63,7 +63,7 @@ class WindowsTransportTests(unittest.TestCase):
 
     def test_pipe_transport_refuses_off_windows(self):
         if sys.platform == 'win32':
-            self.skipTest('Windows runs the live pipe tests instead')
+            self.skipTest('off-Windows refusal only; the live client is checked against the app on the Windows test VM')
         with self.assertRaises(OSError):
             approval_pipe.call(b'{}\n', 1.0, name=r'\\.\pipe\haejo-approval-test')
 

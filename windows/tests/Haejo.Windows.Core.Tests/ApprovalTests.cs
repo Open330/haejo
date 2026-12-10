@@ -258,4 +258,52 @@ public sealed class ApprovalTests : IDisposable
         Assert.Equal("allowed", S(plan["status"]));
         Assert.True(B((await Ask(new JsonObject { ["op"] = "claim", ["approval_id"] = S(plan["approval_id"]), ["run_id"] = "r" }.ToJsonString()))["ok"]));
     }
+
+    static async Task<NamedPipeClientStream> SendRuntime(string name)
+    {
+        var client = new NamedPipeClientStream(".", name, PipeDirection.InOut);
+        await client.ConnectAsync(5000);
+        var line = new JsonObject { ["op"] = "runtime", ["target"] = "notepad.exe", ["question"] = "q", ["wait"] = 30 }.ToJsonString();
+        await client.WriteAsync(Encoding.UTF8.GetBytes(line + "\n"));
+        await client.FlushAsync();
+        return client;
+    }
+
+    async Task<ApprovalCenter.Request> Shown()
+    {
+        for (var i = 0; i < 100; i++) { lock (shown) if (shown.Count > 0) return shown[0].Entry; await Task.Delay(50); }
+        throw new TimeoutException("no card");
+    }
+
+    [Fact]
+    public async Task CallerThatLeavesEndsItsCard()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        answer = null;
+        var name = "haejo-approval-test-" + Guid.NewGuid().ToString("N");
+        using var server = new ApprovalPipeServer(center, name);
+        server.Start();
+        var client = await SendRuntime(name);
+        var entry = await Shown();
+        Assert.True(center.IsPending(entry));
+        client.Dispose();
+        for (var i = 0; i < 40 && center.IsPending(entry); i++) await Task.Delay(100);
+        Assert.False(center.IsPending(entry));
+    }
+
+    [Fact]
+    public async Task ApprovalTurnedOffAndOnTakesThePipeAgain()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        answer = null;
+        var name = "haejo-approval-test-" + Guid.NewGuid().ToString("N");
+        var server = new ApprovalPipeServer(center, name);
+        server.Start();
+        using var client = await SendRuntime(name);
+        var entry = await Shown();
+        server.Dispose();
+        Assert.False(center.IsPending(entry));
+        using var again = new ApprovalPipeServer(center, name);
+        again.Start();
+    }
 }

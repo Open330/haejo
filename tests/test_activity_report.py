@@ -61,6 +61,11 @@ class ParseRun(unittest.TestCase):
         run = self.parse(line('command_start', command='run'), line('task_result', error='target_changed'),
                          line('command_end', exit_code=1))
         self.assertEqual(('failed', 'target_changed'), (run['status'], run['error']))
+        # As in Swift, a delivered run's failed reads are rechecks too.
+        run = self.parse(line('command_start', command='run'),
+                         line('access_start', operation='observe'), line('access_end', operation='observe', type='error'),
+                         line('task_result', error='commit_unverified'), line('command_end', exit_code=1))
+        self.assertEqual(('unverified', ['rechecked']), (run['status'], [s['outcome'] for s in run['steps']]))
 
     def test_no_end_or_no_start_is_incomplete(self):
         self.assertEqual('incomplete', self.parse(line('command_start', command='run'))['status'])
@@ -140,6 +145,18 @@ class RunsAndGroups(unittest.TestCase):
         found, _ = activity.runs(self.logs)
         self.assertEqual([('run', 'completed'), ('observe', 'failed')], [(r['command'], r['status']) for r in found])
 
+    def test_day_lines_without_a_sequence_are_each_kept(self):
+        name = 'haejo-20261201T000000000000Z-' + 'e' * 32 + '.jsonl'
+        rows = [{'run': name, 'sequence': 1, 'schema': 1, 'event': 'command_start', 'command': 'run'},
+                {'run': name, 'schema': 1, 'event': 'damaged_line'},
+                {'run': name, 'schema': 1, 'event': 'damaged_line', 'note': 'second'},
+                {'run': name, 'schema': 1, 'event': 'damaged_line', 'note': 'second'}]
+        path = self.logs/'haejo-day-20261201.jsonl'
+        self.logs.mkdir(parents=True, exist_ok=True)
+        path.write_text(''.join(json.dumps(r) + '\n' for r in rows))
+        [(found, data)] = activity._day_runs(path, path.stat())
+        self.assertEqual((name, 3), (found, len(data.decode().splitlines())))
+
     def test_limit_reports_more(self):
         for i, suffix in enumerate('123'):
             run_file(self.logs, suffix, line('command_start', command='run', at=f'2026-12-0{i + 1}T00:00:00+00:00'),
@@ -216,7 +233,7 @@ class Command(unittest.TestCase):
             self.assertEqual(['preferences.json'], os.listdir(root))
 
     def test_bad_arguments_print_usage(self):
-        for args in (['--limit', '0'], ['--limit'], ['--json', '--json'], ['--open']):
+        for args in (['--limit', '0'], ['--limit', '\u00b2'], ['--limit'], ['--json', '--json'], ['--open']):
             with self.subTest(args=args), contextlib.redirect_stdout(io.StringIO()) as out:
                 self.assertEqual(2, activity.main(args))
                 self.assertIn('usage: haejo activity', out.getvalue())
