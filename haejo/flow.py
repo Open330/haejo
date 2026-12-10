@@ -1066,7 +1066,9 @@ class Flow:
     def from_json(text: str, *, allow_legacy: bool = False, strict_checks: bool = False) -> "Flow":
         # New session input can reject impossible checks before input. Stored
         # recipes retain their existing load/show/repair and skip_if semantics.
-        d = json.loads(text)
+        # A leading BOM is not JSON; Windows PowerShell 5 writes UTF-8 files with one,
+        # and every file route (run, batch template, parameterize, flows) ends here.
+        d = json.loads(text[1:] if text.startswith("\ufeff") else text)
         if not isinstance(d, dict):
             raise ValueError("Flow must be a JSON object")
         schema = d.get("schema", 2)

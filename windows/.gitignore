@@ -1,0 +1,4 @@
+bin/
+obj/
+# Required by the build (per-monitor DPI, asInvoker); some global ignores drop *.manifest.
+!app.manifest

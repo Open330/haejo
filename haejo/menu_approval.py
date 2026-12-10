@@ -16,6 +16,7 @@ import hashlib
 import json
 import os
 import socket
+import sys
 import time
 import uuid
 from dataclasses import dataclass
@@ -45,13 +46,30 @@ class MenuUnavailable(Exception):
 
 
 def call(message: dict, timeout: float) -> dict:
-    """One JSON request and one JSON reply over the menu app's private socket."""
+    """One JSON request and one JSON reply over the menu app's private socket.
+
+    Any transport failure (no app, wrong owner, timeout, a platform without
+    the transport) is MenuUnavailable, so callers always fail closed."""
+    line = json.dumps(message, ensure_ascii=False, separators=(',', ':')).encode() + b'\n'
+    if sys.platform == 'win32':
+        try:
+            from . import approval_pipe
+            data = approval_pipe.call(line, timeout + 5.0)
+            reply = json.loads(data.decode())
+        except Exception as exc:
+            raise MenuUnavailable(str(exc) or type(exc).__name__) from None
+        if not isinstance(reply, dict):
+            raise MenuUnavailable('malformed reply')
+        return reply
     path = str(socket_path())
     try:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+        family = getattr(socket, 'AF_UNIX', None)
+        if family is None:
+            raise MenuUnavailable('no local approval transport on this platform')
+        with socket.socket(family, socket.SOCK_STREAM) as conn:
             conn.settimeout(timeout + 5.0)
             conn.connect(path)
-            conn.sendall(json.dumps(message, ensure_ascii=False, separators=(',', ':')).encode() + b'\n')
+            conn.sendall(line)
             data = b''
             while not data.endswith(b'\n'):
                 chunk = conn.recv(65536)

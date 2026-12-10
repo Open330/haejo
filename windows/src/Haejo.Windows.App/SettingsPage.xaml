@@ -1,0 +1,48 @@
+<UserControl x:Class="Haejo.Windows.App.SettingsPage"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel Margin="20,16,20,16" MaxWidth="720" HorizontalAlignment="Left">
+            <TextBlock Text="설정" FontSize="24" FontWeight="SemiBold" Margin="0,0,0,16"/>
+
+            <TextBlock Text="실행 기록" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,8"/>
+            <CheckBox x:Name="Logging" Content="실행 기록 자동 저장" Margin="0,4"
+                      Checked="OnSettingChanged" Unchecked="OnSettingChanged"/>
+            <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="28,0,0,8"
+                       Text="어떤 앱에서 어떤 동작을 했는지만 저장합니다. 화면 내용과 입력한 값은 저장하지 않습니다. 꺼도 기존 기록은 지워지지 않습니다."/>
+            <StackPanel Orientation="Horizontal" Margin="0,8">
+                <Label x:Name="RetentionLabel" Content="보관 기간" Target="{Binding ElementName=Retention}"
+                       VerticalAlignment="Center" Padding="0,0,12,0"/>
+                <ComboBox x:Name="Retention" MinWidth="120" SelectionChanged="OnSettingChanged"
+                          AutomationProperties.LabeledBy="{Binding ElementName=RetentionLabel}">
+                    <ComboBoxItem Content="7일" Tag="7"/>
+                    <ComboBoxItem Content="30일" Tag="30"/>
+                    <ComboBoxItem Content="90일" Tag="90"/>
+                </ComboBox>
+            </StackPanel>
+            <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,0,0,12"
+                       Text="변경 내용은 바로 저장되고 다음 실행부터 적용됩니다."/>
+            <WrapPanel Margin="0,4">
+                <Button x:Name="OpenFolder" Content="기록 폴더 열기" Padding="16,6" Margin="0,0,12,8" Click="OnOpenFolder"/>
+                <Button x:Name="DeleteRecords" Content="저장된 기록 모두 삭제…" Padding="16,6" Margin="0,0,12,8" Click="OnDeleteRecords"/>
+            </WrapPanel>
+            <TextBlock x:Name="Status" TextWrapping="Wrap" Margin="0,4" AutomationProperties.LiveSetting="Polite"/>
+
+            <TextBlock Text="단계 승인" FontSize="16" FontWeight="SemiBold" Margin="0,24,0,8"/>
+            <CheckBox x:Name="MenuApproval" Content="확인이 필요한 단계를 이 앱에서 승인하기" Margin="0,4"
+                      Checked="OnSettingChanged" Unchecked="OnSettingChanged"/>
+            <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="28,0,0,8"
+                       Text="켜면 메시지 전송이나 삭제처럼 확인이 필요한 단계마다 이 앱에 승인 카드가 뜹니다. 에이전트가 --yes를 붙여도 카드 없이는 진행되지 않고, 이 앱이 꺼져 있으면 그 단계는 실행되지 않습니다. 창을 닫아도 알림 영역에서 계속 실행됩니다."/>
+            <TextBlock x:Name="ApprovalState" TextWrapping="Wrap" Margin="28,0,0,8" AutomationProperties.LiveSetting="Polite"/>
+            <WrapPanel Margin="0,4">
+                <Button x:Name="ClearAlways" Content="‘항상 허용’ 모두 지우기" Padding="16,6" Margin="0,0,12,8" Click="OnClearAlways"/>
+            </WrapPanel>
+
+            <TextBlock Text="Haejo 명령" FontSize="16" FontWeight="SemiBold" Margin="0,24,0,8"/>
+            <TextBlock x:Name="Executable" TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+            <TextBlock x:Name="Folder" TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,4,0,0"/>
+            <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,12,0,0"
+                       Text="Windows는 UI Automation을 쓰므로 따로 허용할 권한이 없습니다."/>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

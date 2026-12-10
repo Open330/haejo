@@ -16,7 +16,10 @@ on:
       - "haejo/command_help.py"
       - "haejo/flow_library.py"
       - "haejo/flow_batch.py"
+      - "haejo/approval_*.py"
+      - "haejo/menu_approval.py"
       - "tests/test_windows_*.py"
+      - "windows/**"
       - "pyproject.toml"
       - "uv.lock"
       - ".github/workflows/windows.yml"
@@ -42,3 +45,16 @@ jobs:
           HAEJO_WINDOWS_LIVE: "1"
           HAEJO_WINDOWS_LIVE_REQUIRED: "1"
         run: uv run python -B -m unittest -v tests.test_windows_live
+
+  app:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-dotnet@v6.1.0
+        with:
+          dotnet-version: "10.0.x"
+      - name: Build the Windows app
+        run: dotnet build windows/Haejo.Windows.slnx -c Release
+      - name: Core tests
+        run: dotnet test windows/Haejo.Windows.slnx -c Release --no-build

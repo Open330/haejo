@@ -1,0 +1,10 @@
+<Application x:Class="Haejo.Windows.App.App"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             ThemeMode="System"
+             ShutdownMode="OnExplicitShutdown">
+    <Application.Resources>
+        <!-- Colours come from the Fluent theme (SystemFillColor*Brush), so they follow light/dark and keep contrast. -->
+        <FontFamily x:Key="UiFont">Segoe UI Variable Text, Segoe UI, Malgun Gothic</FontFamily>
+    </Application.Resources>
+</Application>
