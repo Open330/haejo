@@ -44,16 +44,23 @@ public sealed class ApprovalHost : IDisposable
         var on = PreferencesFile.Load(paths.Preferences).RequireMenuApproval;
         if (on && server is null)
         {
-            try
+            // Just after approval was turned off, an asker may take a moment to close its end
+            // of the old pipe, so retry briefly before blaming another copy of the app.
+            for (var attempt = 0; server is null; attempt++)
             {
-                var started = new ApprovalPipeServer(Center);
-                started.Start();
-                server = started;
-                Problem = null;
-            }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-            {
-                Problem = "승인 연결을 열지 못했어요. 다른 Haejo 창이 이미 열려 있는지 확인해 주세요.";
+                try
+                {
+                    var started = new ApprovalPipeServer(Center);
+                    started.Start();
+                    server = started;
+                    Problem = null;
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                    if (attempt < 10) { Thread.Sleep(100); continue; }
+                    Problem = "승인 연결을 열지 못했어요. 다른 Haejo 창이 이미 열려 있는지 확인해 주세요.";
+                    break;
+                }
             }
         }
         else if (!on && server is not null)

@@ -64,12 +64,16 @@ public sealed class ApprovalCenter
 
     // ------------------------------------------------------------------ protocol
 
-    public JsonObject Handle(JsonObject message, Func<bool>? callerGone = null)
+    /// <param name="callerGone">The asker closed its end: a runtime card ends with it.</param>
+    /// <param name="stopping">The server is shutting down: every wait returns now, so its pipe can close.</param>
+    public JsonObject Handle(JsonObject message, Func<bool>? callerGone = null, Func<bool>? stopping = null)
     {
-        callerGone ??= () => false;
+        stopping ??= () => false;
+        var gone = callerGone ?? (() => false);
+        callerGone = () => gone() || stopping();
         return (message["op"] as JsonValue)?.TryGetValue(out string? op) == true ? op switch
         {
-            "plan" => Plan(message),
+            "plan" => Plan(message, stopping),
             "resume" => Resume(message),
             "claim" => Claim(message),
             "consume" => Consume(message),
@@ -161,18 +165,19 @@ public sealed class ApprovalCenter
         TimeSpan.FromSeconds(Math.Min(Math.Max(Num(message["wait"]) ?? fallback, 1), max));
 
     /// <summary>Waits for the decision in slices so a caller that leaves ends its card.</summary>
-    void Await(Request entry, TimeSpan wait, Func<bool> callerGone, string onTimeout)
+    void Await(Request entry, TimeSpan wait, Func<bool> callerGone, string onTimeout, Func<bool>? stopping = null)
     {
         // Real elapsed time (a monotonic timestamp), not the wall clock grants use.
         var started = clock.GetTimestamp();
         while (!entry.Decided.Wait(TimeSpan.FromMilliseconds(250)))
         {
+            if (stopping?.Invoke() == true) break;
             if (callerGone()) { lock (state) if (entry.Status == "pending") entry.Status = "cancelled"; break; }
             if (clock.GetElapsedTime(started) >= wait) { if (onTimeout.Length > 0) lock (state) if (entry.Status == "pending") entry.Status = onTimeout; break; }
         }
     }
 
-    JsonObject Plan(JsonObject message)
+    JsonObject Plan(JsonObject message, Func<bool> stopping)
     {
         if (message["request"] is not JsonObject raw || raw["items"] is not JsonArray items || items.Count == 0
             || items.Any(i => i is not JsonObject)) return new() { ["status"] = "invalid" };
@@ -190,7 +195,8 @@ public sealed class ApprovalCenter
         Present(entry, PendingLifetime, true);
         // The card stays up for its own lifetime; this call only waits so long, then says pending.
         // A caller that leaves does not cancel it: the card can still be resumed with --approval.
-        Await(entry, Wait(message, 45, 120), () => false, "");
+        // A server that stops ends only this wait, never the card.
+        Await(entry, Wait(message, 45, 120), () => false, "", stopping);
         lock (state)
         {
             return new() { ["status"] = entry.Status, ["approval_id"] = entry.Id, ["scope"] = entry.Scope };

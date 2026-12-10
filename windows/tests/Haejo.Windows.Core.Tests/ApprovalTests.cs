@@ -299,11 +299,27 @@ public sealed class ApprovalTests : IDisposable
         var name = "haejo-approval-test-" + Guid.NewGuid().ToString("N");
         var server = new ApprovalPipeServer(center, name);
         server.Start();
-        using var client = await SendRuntime(name);
+        var client = await SendRuntime(name);
         var entry = await Shown();
         server.Dispose();
         Assert.False(center.IsPending(entry));
+        // The name lasts until the asker closes its end too, as approval_pipe.py does on EOF.
+        client.Dispose();
         using var again = new ApprovalPipeServer(center, name);
         again.Start();
+    }
+
+    [Fact]
+    public async Task StoppingEndsAPlanWaitButKeepsItsCard()
+    {
+        answer = null;
+        var stopping = false;
+        var reply = Task.Run(() => center.Handle(new JsonObject { ["op"] = "plan", ["request"] = Request(), ["wait"] = 60 },
+            stopping: () => stopping));
+        var entry = await Shown();
+        stopping = true;
+        Assert.Same(reply, await Task.WhenAny(reply, Task.Delay(5000)));
+        Assert.Equal("pending", S((await reply)["status"]));
+        Assert.True(center.IsPending(entry));
     }
 }

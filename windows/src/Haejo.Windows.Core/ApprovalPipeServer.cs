@@ -86,7 +86,7 @@ public sealed class ApprovalPipeServer : IDisposable
             try
             {
                 reply = JsonNode.Parse(line) is JsonObject message
-                    ? center.Handle(message, () => stop.IsCancellationRequested || CallerLeft(pipe))
+                    ? center.Handle(message, () => CallerLeft(pipe), () => stop.IsCancellationRequested)
                     : new JsonObject { ["status"] = "invalid" };
             }
             catch (JsonException) { reply = new JsonObject { ["status"] = "invalid" }; }

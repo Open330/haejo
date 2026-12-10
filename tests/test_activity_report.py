@@ -150,12 +150,13 @@ class RunsAndGroups(unittest.TestCase):
         rows = [{'run': name, 'sequence': 1, 'schema': 1, 'event': 'command_start', 'command': 'run'},
                 {'run': name, 'schema': 1, 'event': 'damaged_line'},
                 {'run': name, 'schema': 1, 'event': 'damaged_line', 'note': 'second'},
-                {'run': name, 'schema': 1, 'event': 'damaged_line', 'note': 'second'}]
+                {'run': name, 'schema': 1, 'event': 'damaged_line', 'note': 'second'},
+                {'run': name, 'sequence': [2], 'schema': 1, 'event': 'damaged_line'}]
         path = self.logs/'haejo-day-20261201.jsonl'
         self.logs.mkdir(parents=True, exist_ok=True)
         path.write_text(''.join(json.dumps(r) + '\n' for r in rows))
         [(found, data)] = activity._day_runs(path, path.stat())
-        self.assertEqual((name, 3), (found, len(data.decode().splitlines())))
+        self.assertEqual((name, 4), (found, len(data.decode().splitlines())))
 
     def test_limit_reports_more(self):
         for i, suffix in enumerate('123'):

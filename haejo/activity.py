@@ -163,6 +163,8 @@ def _day_runs(path, info):
         # A line without a sequence (a damaged_line marker) is kept by its own
         # text, as Swift does, not folded into the run's first such line.
         sequence = row.get('sequence')
+        if not isinstance(sequence, (int, str)):  # a list or object cannot key a set
+            sequence = None
         key = (name, sequence if sequence is not None else line)
         if key in seen:
             continue
