@@ -301,10 +301,14 @@ public sealed class ApprovalTests : IDisposable
         server.Start();
         var client = await SendRuntime(name);
         var entry = await Shown();
-        server.Dispose();
+        // Like approval_pipe.py, the asker reads its answer and then closes its end; the name
+        // lasts until it does.
+        var reader = new StreamReader(client, Encoding.UTF8);
+        var answered = reader.ReadLineAsync();
+        await Task.Run(server.Dispose);
         Assert.False(center.IsPending(entry));
-        // The name lasts until the asker closes its end too, as approval_pipe.py does on EOF.
-        client.Dispose();
+        Assert.Equal("cancelled", S(JsonNode.Parse((await answered)!)!["status"]));
+        reader.Dispose();
         using var again = new ApprovalPipeServer(center, name);
         again.Start();
     }
@@ -320,6 +324,28 @@ public sealed class ApprovalTests : IDisposable
         stopping = true;
         Assert.Same(reply, await Task.WhenAny(reply, Task.Delay(5000)));
         Assert.Equal("pending", S((await reply)["status"]));
+        Assert.True(center.IsPending(entry));
+    }
+
+    [Fact]
+    public async Task StoppedServerStillSendsAPendingPlanItsId()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        answer = null;
+        var name = "haejo-approval-test-" + Guid.NewGuid().ToString("N");
+        var server = new ApprovalPipeServer(center, name);
+        server.Start();
+        using var client = new NamedPipeClientStream(".", name, PipeDirection.InOut);
+        await client.ConnectAsync(5000);
+        var line = new JsonObject { ["op"] = "plan", ["request"] = Request(), ["wait"] = 60 }.ToJsonString();
+        await client.WriteAsync(Encoding.UTF8.GetBytes(line + "\n"));
+        var entry = await Shown();
+        var stopped = Task.Run(server.Dispose);
+        using var reader = new StreamReader(client, Encoding.UTF8);
+        var reply = (JsonObject)JsonNode.Parse((await reader.ReadLineAsync())!)!;
+        await stopped;
+        Assert.Equal("pending", S(reply["status"]));
+        Assert.Equal(entry.Id, S(reply["approval_id"]));
         Assert.True(center.IsPending(entry));
     }
 }

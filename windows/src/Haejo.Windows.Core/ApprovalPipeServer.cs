@@ -91,8 +91,11 @@ public sealed class ApprovalPipeServer : IDisposable
             }
             catch (JsonException) { reply = new JsonObject { ["status"] = "invalid" }; }
             var bytes = Encoding.UTF8.GetBytes(reply.ToJsonString() + "\n");
-            await pipe.WriteAsync(bytes, stop.Token).ConfigureAwait(false);
-            await pipe.FlushAsync(stop.Token).ConfigureAwait(false);
+            // Not stop.Token: when the server stops, a plan that is still waiting answers
+            // "pending" with its id, and that answer must reach the asker to be resumed.
+            using var send = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            await pipe.WriteAsync(bytes, send.Token).ConfigureAwait(false);
+            await pipe.FlushAsync(send.Token).ConfigureAwait(false);
             pipe.WaitForPipeDrain();
         }
         // A caller that leaves before the answer must not take this app down.
