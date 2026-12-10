@@ -15,6 +15,7 @@ public partial class App : Application
     EventWaitHandle? showSignal;
     Forms.NotifyIcon? tray;
     MainWindow? window;
+    bool quitting;
 
     public ApprovalHost Approvals { get; private set; } = null!;
 
@@ -51,7 +52,8 @@ public partial class App : Application
             window = new MainWindow { ShowActivated = activate };
             window.Closing += (_, args) =>
             {
-                if (!Approvals.Listening) return;
+                // Quitting from the tray closes for real, without the stay-in-tray notice.
+                if (quitting || !Approvals.Listening) return;
                 // Keep answering approval requests from the notification area.
                 args.Cancel = true;
                 window.Hide();
@@ -90,8 +92,8 @@ public partial class App : Application
 
     void Quit()
     {
+        quitting = true;
         window?.Close();
-        if (window is not null) { window.Hide(); window = null; }
         Shutdown();
     }
 

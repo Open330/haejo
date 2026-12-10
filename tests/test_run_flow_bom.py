@@ -30,5 +30,19 @@ class RunFlowBomTests(unittest.TestCase):
         self.assertEqual(['{"schema":2,"name":"n","target":"t","steps":[]}'], seen)
 
 
+class FlowJsonBomTests(unittest.TestCase):
+    """Every route that loads a Flow file (batch template, parameterize, flows) goes through Flow.from_json."""
+
+    def test_from_json_ignores_a_leading_bom(self):
+        from haejo.flow import Flow
+        flow = Flow.from_json('\ufeff{"schema":2,"name":"n","target":"t","steps":[]}')
+        self.assertEqual("n", flow.name)
+
+    def test_a_bom_inside_the_document_is_still_rejected(self):
+        from haejo.flow import Flow
+        with self.assertRaises(ValueError):
+            Flow.from_json('{"schema":2,\ufeff"name":"n","target":"t","steps":[]}')
+
+
 if __name__ == '__main__':
     unittest.main()
