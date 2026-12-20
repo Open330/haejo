@@ -12,6 +12,7 @@ Flow before it replaces the file.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -30,6 +31,8 @@ ASKS = frozenset({'confirm', 'handoff', 'blocked'})
 MAX_INTENTS = 20
 MAX_TEXT = 500
 MAX_FILE = 4 * 1024 * 1024
+_BUNDLE_ID = re.compile(r'[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+')
+_CHECK_PREDICATES = ('equals', 'contains', 'absent', 'absent_role', 'exists')
 
 
 class LibraryError(Exception):
@@ -101,7 +104,84 @@ def _label(step) -> str:
     return ''
 
 
-def _steps(flow: Flow) -> list[dict]:
+def _predicates(check) -> list[str]:
+    predicates = [key for key in _CHECK_PREDICATES if getattr(check, key) is not None]
+    if check.all_of:
+        predicates.append('all_of')
+    return predicates
+
+
+def _verification(step) -> dict:
+    """Describe saved checks without evaluating or copying their operands."""
+    checks = []
+    for kind in ('postcondition', 'until', 'skip_if'):
+        check = getattr(step, kind)
+        if check is not None:
+            checks.append({'kind': kind, 'predicates': _predicates(check)})
+    if step.expect is not None:
+        checks.append({'kind': 'expect', 'predicates': ['contains']})
+    if step.ready_when is not None:
+        checks.append({'kind': 'ready_when', 'predicates': ['equals']})
+    return {'outcome': 'not_run', 'checks': checks, 'unverified_ok': step.unverified_ok}
+
+
+def _app_readiness(target: str, backend) -> tuple[str, str, str]:
+    """Match the runtime's bundle/name precedence using a read-only snapshot."""
+    apps = [app for app in backend.workspace.runningApplications() if not app.isTerminated()]
+    if not apps:
+        # A process outside Aqua can receive an empty workspace list.
+        return 'unknown', 'workspace_unavailable', 'unknown'
+    want = target.lower()
+    matches = [app for app in apps if (app.bundleIdentifier() or '').lower() == want]
+    if not matches:
+        matches = [app for app in apps if app.activationPolicy() == 0
+                   and (app.localizedName() or '').lower() == want]
+    usable = [app for app in matches if app.processIdentifier() > 0]
+    preferred = [app for app in usable if app.activationPolicy() == 0] or usable
+    if len(preferred) > 1:
+        return 'unknown', 'app_resolution_ambiguous', 'unknown'
+    if preferred:
+        return 'available', 'target_running', 'running'
+    if matches:
+        return 'unknown', 'app_process_unavailable', 'unknown'
+    if not _BUNDLE_ID.fullmatch(target):
+        # Runtime display-name matching is limited to running regular apps.
+        return 'unknown', 'app_name_unresolved', 'unknown'
+    if backend.resolve(target) is not None:
+        return 'available', 'target_installed', 'installed'
+    return 'unknown', 'app_not_found', 'not_found'
+
+
+def _readiness(target) -> dict:
+    """Report target and console facts only. Never start a driver or an app."""
+    def result(status, reason, target_state='unknown'):
+        return {'status': status, 'reason': reason, 'target_state': target_state}
+
+    if not isinstance(target, str) or not target.strip():
+        return result('unknown', 'unsupported_target')
+    if '{{' in target:
+        return result('unknown', 'parameterized_target')
+    if any(char in target for char in ':/\\\x00'):
+        return result('unknown', 'unsupported_target')
+    if sys.platform != 'darwin':
+        return result('unknown', 'unsupported_platform')
+    try:
+        from .session import lock_state
+        state = lock_state()
+        if state.get('on_console') is not True:
+            return result('unknown', 'console_unavailable')
+        if state.get('locked') is True:
+            return result('blocked', 'screen_locked')
+        if state.get('locked') is not False or state.get('login_done') is not True:
+            return result('unknown', 'console_unavailable')
+        from .app_launch import NativeLaunchBackend
+        return result(*_app_readiness(target, NativeLaunchBackend()))
+    except Exception:
+        # Offline installations may lack AppKit or access to LaunchServices.
+        return result('unknown', 'target_resolution_unavailable')
+
+
+def _steps(flow: Flow, *, inspect: bool = False) -> list[dict]:
     from .contract import policy
     out = []
     for index, step in enumerate(every_step(flow.steps), 1):
@@ -114,6 +194,8 @@ def _steps(flow: Flow) -> list[dict]:
                     'effects': effects, 'policy': level, 'policy_reason': reason[:MAX_TEXT],
                     'consequential': level in ASKS,
                     'reads_value': bool(step.captures)})
+        if inspect:
+            out[-1]['verification'] = _verification(step)
     return out
 
 
@@ -138,7 +220,7 @@ def _entry(store: FlowStore, name: str, *, steps: bool = False, builtins=None) -
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
         entry.update(ok=False, error='corrupt_flow', detail=str(exc)[:MAX_TEXT])
         return entry
-    walked = _steps(flow)
+    walked = _steps(flow, inspect=steps)
     entry.update(ok=True, target=flow.target, schema=flow.schema,
                  params={k: v for k, v in flow.params.items()},
                  literal_params=sorted(flow.literal_params),
@@ -149,6 +231,8 @@ def _entry(store: FlowStore, name: str, *, steps: bool = False, builtins=None) -
                  decisions=sum(s['action'] == 'decide' for s in walked))
     if steps:
         entry['steps'] = walked
+        entry['content_sha256'] = hashlib.sha256(text.encode('utf-8')).hexdigest()
+        entry['readiness'] = _readiness(flow.target)
     return entry
 
 

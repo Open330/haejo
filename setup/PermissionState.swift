@@ -3,6 +3,35 @@ import CoreGraphics
 
 enum AgentConnection { case missing, current, other, conflict }
 
+enum DesktopSession {
+    case available, locked, unavailable
+
+    init(_ session: [String: Any]?) {
+        let onConsole = session?["kCGSSessionOnConsoleKey"] ?? session?["OnConsole"]
+        let loggedIn = session?["kCGSessionLoginDoneKey"]
+        let lock = session?["CGSSessionScreenIsLocked"]
+        if Self.flag(lock) == true { self = .locked }
+        else if Self.flag(onConsole) == true && Self.flag(loggedIn) == true &&
+                (lock == nil || Self.flag(lock) == false) { self = .available }
+        else { self = .unavailable }
+    }
+
+    private static func flag(_ value: Any?) -> Bool? {
+        guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else { return nil }
+        return number.boolValue
+    }
+
+    static func current() -> Self { Self(CGSessionCopyCurrentDictionary() as? [String: Any]) }
+
+    var blocker: String? {
+        switch self {
+        case .available: return nil
+        case .locked: return "화면이 잠겨 있어요. 이 Mac에서 잠금을 해제하면 실행할 수 있어요."
+        case .unavailable: return "화면 세션을 확인할 수 없어요. 이 Mac의 화면에 로그인한 뒤 다시 확인하세요."
+        }
+    }
+}
+
 struct FirstRunAgent {
     let name: String
     let executable: URL

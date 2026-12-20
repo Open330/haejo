@@ -9,7 +9,8 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 from haejo import flow_library as L
 from haejo.store import FlowStore
@@ -60,6 +61,138 @@ class FlowLibraryTests(unittest.TestCase):
         calc = L.detail('calc_arith', self.store)['flow']
         self.assertEqual(0, calc['consequential_steps'])
         self.assertEqual('계산기를 지웁니다', calc['steps'][0]['label'])
+
+    def test_detail_describes_saved_checks_without_operands_or_runtime_outcomes(self):
+        path = Path(self.store.path, 'calc_arith.json')
+        raw = json.loads(path.read_text())
+        steps = raw['steps']
+        steps[0].update(
+            postcondition={'equals': 'private-exact-result',
+                           'all_of': [{'absent_role': 'private-role'}]},
+            skip_if={'field': {'identifier': 'private-check-selector'}, 'exists': True},
+            ready_when={'field': {'identifier': 'private-hint-selector'},
+                        'attribute': 'Value', 'equals': 'private-ready-value'},
+        )
+        steps[1].pop('postcondition', None)
+        steps[1].pop('ready_when', None)
+        steps[1].update(expect='private-legacy-text', unverified_ok=True)
+        steps.extend([
+            {'action': 'wait_until', 'until': {'contains': 'private-wait-text'}, 'timeout_s': 15},
+            {'action': 'click', 'selector': {'identifier': 'another-button'}},
+        ])
+        path.write_text(json.dumps(raw))
+
+        flow = L.detail('calc_arith', self.store)['flow']
+        self.assertTrue(flow['ok'], flow.get('detail'))
+        checks = [step['verification'] for step in flow['steps']]
+        self.assertEqual({
+            'outcome': 'not_run',
+            'checks': [
+                {'kind': 'postcondition', 'predicates': ['equals', 'all_of']},
+                {'kind': 'skip_if', 'predicates': ['exists']},
+                {'kind': 'ready_when', 'predicates': ['equals']},
+            ],
+            'unverified_ok': False,
+        }, checks[0])
+        self.assertEqual({'outcome': 'not_run', 'checks': [
+            {'kind': 'expect', 'predicates': ['contains']},
+        ], 'unverified_ok': True}, checks[1])
+        self.assertEqual([{'kind': 'until', 'predicates': ['contains']}], checks[-2]['checks'])
+        self.assertEqual({'outcome': 'not_run', 'checks': [], 'unverified_ok': False}, checks[-1])
+        self.assertNotIn('private-', json.dumps(flow))
+        summaries = L.list_flows(self.store)['flows']
+        self.assertTrue(all('readiness' not in item and 'steps' not in item for item in summaries))
+
+    def test_detail_preflights_an_unlocked_console_without_launch_or_ax(self):
+        def app(bundle, name, *, policy=0, pid=42):
+            return SimpleNamespace(bundleIdentifier=lambda: bundle, localizedName=lambda: name,
+                                   activationPolicy=lambda: policy, processIdentifier=lambda: pid,
+                                   isTerminated=lambda: False)
+
+        path = Path(self.store.path, 'preflight_app.json')
+        raw = json.loads(Path(self.store.path, 'calc_arith.json').read_text())
+        other = app('test.other', 'Other')
+        regular = app('test.editor', 'Editor')
+        agent = app('test.editor.agent', 'Editor', policy=2)
+        unusable = app('test.editor', 'Editor', pid=-1)
+        backend = Mock()
+        cases = [
+            ('TEST.EDITOR', [regular], None, 'available', 'target_running', 'running'),
+            ('Editor', [agent, regular], None, 'available', 'target_running', 'running'),
+            ('Editor', [agent], None, 'unknown', 'app_name_unresolved', 'unknown'),
+            ('Editor', [regular, app('test.another', 'Editor')], None,
+             'unknown', 'app_resolution_ambiguous', 'unknown'),
+            ('test.editor', [unusable], None, 'unknown', 'app_process_unavailable', 'unknown'),
+            ('test.editor', [other], '/Applications/Editor.app',
+             'available', 'target_installed', 'installed'),
+            ('test.editor', [other], None, 'unknown', 'app_not_found', 'not_found'),
+            ('test.editor', [], None, 'unknown', 'workspace_unavailable', 'unknown'),
+        ]
+        with patch.object(L.sys, 'platform', 'darwin'), \
+                patch('haejo.session.lock_state', return_value={
+                    'on_console': True, 'locked': False, 'login_done': True,
+                }), patch('haejo.app_launch.NativeLaunchBackend', return_value=backend):
+            for target, apps, installed, status, reason, target_state in cases:
+                with self.subTest(target=target, reason=reason):
+                    backend.reset_mock()
+                    backend.workspace.runningApplications.return_value = apps
+                    backend.resolve.return_value = installed
+                    raw['target'] = target
+                    path.write_text(json.dumps(raw))
+                    self.assertEqual({'status': status, 'reason': reason, 'target_state': target_state},
+                                     L.detail('preflight_app', self.store)['flow']['readiness'])
+                    backend.start.assert_not_called()
+                    backend.pump.assert_not_called()
+                    if reason not in ('target_installed', 'app_not_found'):
+                        backend.resolve.assert_not_called()
+
+    def test_reviewed_copy_runs_its_own_target_and_refuses_changed_contents(self):
+        from contextlib import redirect_stderr
+        from haejo import cli
+
+        path = Path(self.store.path, 'calc_arith.json')
+        raw = json.loads(path.read_text())
+        raw['target'] = 'unrelated.application'
+        path.write_text(json.dumps(raw))
+        with patch.object(L, '_readiness', return_value={}) as check:
+            detail = L.detail('calc_arith', self.store)['flow']
+        self.assertEqual('unrelated.application', detail['target'])
+        self.assertTrue(detail['shadowed_by_builtin'])
+        check.assert_called_once_with('unrelated.application')
+        self.assertEqual('com.apple.calculator', cli._load_recipe('calc_arith').target)
+        args = ['run', str(path), '--flow-sha256', detail['content_sha256']]
+        with patch.object(cli, '_run_flow', return_value=0) as dispatch:
+            self.assertEqual(0, cli.main(args))
+            self.assertEqual('unrelated.application', dispatch.call_args.args[0].target)
+            dispatch.reset_mock()
+            path.write_text(path.read_text() + '\n')
+            stderr = io.StringIO()
+            with redirect_stderr(stderr):
+                self.assertEqual(2, cli.main(args))
+            self.assertIn('flow_changed', stderr.getvalue())
+            dispatch.assert_not_called()
+
+    def test_preflight_leaves_parameterized_and_unavailable_targets_inspectable(self):
+        with patch.object(L.sys, 'platform', 'darwin'), \
+                patch('haejo.session.lock_state') as lock, \
+                patch('haejo.app_launch.NativeLaunchBackend') as backend:
+            self.assertEqual('parameterized_target', L._readiness('{{apps[choice]}}')['reason'])
+            self.assertEqual('unsupported_target', L._readiness('ios:safari')['reason'])
+            lock.assert_not_called()
+            lock.return_value = {'on_console': True, 'locked': True, 'login_done': False}
+            result = L.detail('calc_arith', self.store)['flow']['readiness']
+            self.assertEqual(('blocked', 'screen_locked'), (result['status'], result['reason']))
+            lock.return_value = {'on_console': True, 'locked': None, 'login_done': True}
+            self.assertEqual('console_unavailable', L._readiness('TextEdit')['reason'])
+            backend.assert_not_called()
+            lock.return_value = {'on_console': True, 'locked': False, 'login_done': True}
+            backend.side_effect = ImportError('private native error')
+            flow = L.detail('calc_arith', self.store)['flow']
+            self.assertTrue(flow['ok'])
+            self.assertEqual('target_resolution_unavailable', flow['readiness']['reason'])
+            self.assertNotIn('private native error', json.dumps(flow))
+        with patch.object(L.sys, 'platform', 'linux'):
+            self.assertEqual('unsupported_platform', L._readiness('TextEdit')['reason'])
 
     def test_set_keeps_unmodelled_fields_and_types(self):
         path = Path(self.store.path, 'calc_arith.json')
@@ -161,15 +294,25 @@ class FlowPageTests(unittest.TestCase):
             (folder / 'run.py').write_text(
                 'import sys\nsys.path.insert(0, %r)\nimport haejo.store as s\n'
                 's.default_directory = lambda: %r\ns.builtin_directory = lambda: None\n'
-                'from haejo.flow_library import main\nsys.exit(main(sys.argv[1:]))\n' % (str(ROOT), str(lib)))
+                'from pathlib import Path\nimport haejo.session as session\n'
+                'session.lock_state = lambda: dict(on_console=True, login_done=True, locked=Path(%r).exists())\n'
+                'from haejo.flow_library import main\nsys.exit(main(sys.argv[1:]))\n' %
+                (str(ROOT), str(lib), str(folder / 'screen-locked')))
             (folder / 'ActivityCenter.swift').write_text((ROOT / 'setup/ActivityCenter.swift').read_text().replace('private ', ''))
             (folder / 'main.swift').write_text(r'''
 import AppKit
 let app=NSApplication.shared; app.setActivationPolicy(.prohibited)
 let W=CommandLine.arguments[1], python=CommandLine.arguments[2]
 var replays:[[String]]=[]
+let releaseDetail = DispatchSemaphore(value: 0)
+let delayFile = URL(fileURLWithPath: W + "/delay-detail")
 let page=FlowLibraryPage(runner:{ args in
-  if args.first == "replay" { replays.append(args); return (0, Data("  done — 결과: 418\n".utf8)) }
+  if args.first == "run" { replays.append(args); return (0, Data("  done — 결과: 418\n".utf8)) }
+  if args.prefix(3).elementsEqual(["flows", "show", "finder_open_folder"]),
+     FileManager.default.fileExists(atPath: delayFile.path) {
+      try FileManager.default.removeItem(at: delayFile)
+      _ = releaseDetail.wait(timeout: .now() + 5)
+  }
   let p=Process(); p.executableURL=URL(fileURLWithPath:python); p.arguments=["-I",W+"/run.py"]+Array(args.dropFirst())
   let o=Pipe(); p.standardOutput=o; try p.run(); let d=o.fileHandleForReading.readDataToEndOfFile(); p.waitUntilExit(); return (p.terminationStatus,d)
 })
@@ -179,13 +322,65 @@ center.presentFlows()
 pump { page.current != nil && !page.busy }
 assert(page.flows.count==4 && page.flows.last!.name=="broken_one" && !page.flows.last!.ok)
 assert(page.split.subviews[0].frame.width>=240)
+try! Data().write(to: delayFile)
+page.search.stringValue="finder_open_folder"; page.applyFilter()
+page.search.stringValue="no-match"; page.applyFilter()
+releaseDetail.signal()
+pump { !page.busy }
+assert(page.current == nil && page.filtered.isEmpty && page.actionButtons.isEmpty,
+       "An older detail request restored actions after the search became empty")
 page.search.stringValue="save_as"; page.applyFilter(); pump { page.current?.name=="textedit_save_as" && !page.busy }
 assert(page.current!.consequential==1 && page.current!.shadowed)
 page.search.stringValue="calc_arith"; page.applyFilter(); pump { page.current?.name=="calc_arith" && !page.busy }
-page.paramFields["a"]!.stringValue="99"
-assert(page.runArguments(confirmed:false)==["replay","calc_arith","-p","a=99","-p","b=34","-p","op=*","--helper"])
+let rootView = center.window!.contentView!
+center.window!.setContentSize(NSSize(width: 900, height: 600))
+rootView.layoutSubtreeIfNeeded()
+page.split.setPosition(page.split.bounds.width - 300 - page.split.dividerThickness, ofDividerAt: 0)
+rootView.layoutSubtreeIfNeeded()
+page.layoutDetail()
+let detailViewport = (page.split.subviews[1] as! NSScrollView).contentView
+assert(detailViewport.bounds.width <= 301)
+for control in page.actionButtons.map({ $0 as NSControl }) + page.paramFields.values.map({ $0 as NSControl }) {
+    let frame = control.convert(control.bounds, to: detailViewport)
+    assert(frame.minX >= 0 && frame.maxX <= detailViewport.bounds.maxX + 1,
+           "Flow control is clipped at minimum width: \(frame)")
+}
+let runButton = page.actionButtons.first { $0.accessibilityIdentifier() == "haejo.flows.run" }!
+assert(runButton.keyEquivalent.isEmpty, "Return in an editor must not launch a Flow")
+let calculatorRow = page.table.selectedRow
+page.table.deselectAll(nil)
+assert(page.table.selectedRow == -1 && page.current == nil && page.actionButtons.isEmpty,
+       "Deselection left an old Flow actionable")
+assert(page.detail.arrangedSubviews.contains { ($0 as? NSTextField)?.stringValue == "Flow를 선택하세요" })
+page.runFlow()
+assert(!page.running && replays.isEmpty)
+page.table.selectRowIndexes(IndexSet(integer: calculatorRow), byExtendingSelection: false)
+pump { page.current?.name=="calc_arith" && !page.busy }
+let activeInput = page.paramFields["a"]!
+assert(center.window!.makeFirstResponder(activeInput))
+activeInput.currentEditor()!.string = "99"
+assert(page.parameterArguments().contains("a=99"), "Run ignored the active editor")
+assert(page.saveArguments().contains("a=99"), "Save ignored the active editor")
+let digest = page.current!.contentDigest
+assert(digest.count == 64)
+assert(page.runArguments(confirmed:false)==["run",W+"/lib/calc_arith.json","--flow-sha256",digest,"-p","a=99","-p","b=34","-p","op=*","--helper"])
+assert(page.current?.steps.contains(where: { !$0.verification.isEmpty }) == true)
+let reviewSteps = (1...7).map { FlowStepSummary(index: $0, action: "click", label: "검토 \($0)", reason: "변경 \($0)", consequential: true) }
+let reviewAlert = page.confirmation(for: "fixture", steps: reviewSteps)
+let reviewScroll = reviewAlert.accessoryView as! NSScrollView
+let reviewText = reviewScroll.documentView as! NSTextView
+assert(reviewAlert.informativeText.contains("7개") && !reviewText.isEditable)
+assert(reviewText.string.split(separator: "\n").count == 7 && reviewText.string.contains("검토 7"))
+let lockFile = URL(fileURLWithPath:W+"/screen-locked")
+try! Data().write(to:lockFile)
+page.runFlow(); pump { !page.running && page.status.stringValue.contains("잠겨") }
+assert(replays.isEmpty && page.current?.readiness?.status=="blocked")
+assert(page.paramFields["a"]?.stringValue=="99")
+try! FileManager.default.removeItem(at:lockFile)
 page.runFlow(); pump { !page.running && page.status.stringValue.contains("완료") }
 assert(replays.count==1 && page.status.stringValue.contains("418"))
+assert(replays[0].contains("a=99"))
+assert(center.window!.makeFirstResponder(nil))
 page.paramFields["b"]!.stringValue=""; page.runFlow(); assert(page.status.stringValue.contains("b") && replays.count==1)
 page.paramFields["b"]!.stringValue="34"
 page.intentsView.string="계산기로 {{a}} 곱하기 {{b}}\n"

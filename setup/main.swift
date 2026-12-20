@@ -136,31 +136,49 @@ final class PermissionRow: SurfaceStack {
     let completed = label("허용됨", size: 13, weight: .semibold, color: successText)
     init(_ permission: Permission, target: AnyObject, selector: Selector) {
         self.permission = permission
-        detail = label("", size: 11, color: mutedText, width: 450)
+        let padding: CGFloat = 18
+        let gap: CGFloat = 14
+        let iconSize: CGFloat = 24
+        let actionWidth: CGFloat = 118
+        let textWidth = contentWidth - 2 * padding - 2 * gap - iconSize - actionWidth
+        detail = label("", size: 11, color: mutedText, width: textWidth)
         action = NSButton(title: "켜기", target: target, action: selector)
         super.init(frame: .zero)
-        orientation = .horizontal; alignment = .top; spacing = 14
-        edgeInsets = NSEdgeInsets(top: 18, left: 18, bottom: 18, right: 18)
+        orientation = .horizontal
+        alignment = .top
+        spacing = gap
+        edgeInsets = NSEdgeInsets(top: padding, left: padding, bottom: padding, right: padding)
         wantsLayer = true
         layer?.cornerRadius = 12
         layer?.borderWidth = 1
         layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
-        status.widthAnchor.constraint(equalToConstant: 24).isActive = true
+        // The native image view's alignment rect can vary with the symbol.
+        // Keep the row's geometry tied to a plain fixed-size slot instead.
+        let statusSlot = NSView(frame: NSRect(x: 0, y: 0, width: iconSize, height: iconSize))
+        status.frame = statusSlot.bounds
+        status.autoresizingMask = [.width, .height]
+        status.imageAlignment = .alignCenter
+        status.imageScaling = .scaleProportionallyDown
+        statusSlot.addSubview(status)
+        NSLayoutConstraint.activate([
+            statusSlot.widthAnchor.constraint(equalToConstant: iconSize),
+            statusSlot.heightAnchor.constraint(equalToConstant: iconSize)
+        ])
         let text = NSStackView(views: [
-            label(permission.title, size: 15, weight: .semibold, width: 450),
-            label(permission == .control ? "버튼을 누르고 글자를 입력합니다." : "작업에 필요한 앱 화면을 확인합니다.", size: 13, color: mutedText, width: 450),
+            label(permission.title, size: 15, weight: .semibold, width: textWidth),
+            label(permission == .control ? "버튼을 누르고 글자를 입력합니다." : "작업에 필요한 앱 화면을 확인합니다.", size: 13, color: mutedText, width: textWidth),
             detail])
         text.orientation = .vertical; text.alignment = .leading; text.spacing = 6
         text.setContentCompressionResistancePriority(.required, for: .vertical)
         heightAnchor.constraint(greaterThanOrEqualToConstant: 96).isActive = true
         action.bezelStyle = .rounded
-        action.widthAnchor.constraint(equalToConstant: 118).isActive = true
+        action.widthAnchor.constraint(equalToConstant: actionWidth).isActive = true
         action.setAccessibilityLabel("\(permission.title) 설정 열기")
-        completed.widthAnchor.constraint(equalToConstant: 118).isActive = true
+        completed.widthAnchor.constraint(equalToConstant: actionWidth).isActive = true
         completed.alignment = .right
         let actions = NSStackView(views: [action, completed])
         actions.orientation = .vertical; actions.alignment = .centerX
-        addArrangedSubview(status); addArrangedSubview(text); addArrangedSubview(actions)
+        addArrangedSubview(statusSlot); addArrangedSubview(text); addArrangedSubview(actions)
         widthAnchor.constraint(equalToConstant: contentWidth).isActive = true
     }
     func showApp(_ app: URL) {
@@ -391,6 +409,9 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var permissionDetails = false
     var permissionDetailsButton: NSButton!
     let permissionTitle = label("앱 조작 권한", size: 15, weight: .semibold)
+    var readDesktopSession: () -> DesktopSession = DesktopSession.current
+    let desktopStatus = label("", size: 12, color: mutedText, width: contentWidth)
+    private var lastDesktopSession: DesktopSession?
     let firstRunTitle = label("첫 작업", size: 15, weight: .semibold)
     let screenStatus = label("", size: 12, color: mutedText, width: contentWidth)
     var firstRunLaunchControls: NSStackView!
@@ -438,6 +459,10 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var pollTimer: Timer?
     var reportDirectory: URL?
     var activityCenter: ActivityCenter?
+#if HAEJO_LIVE
+    /// Created on the first menu choice only; never at launch.
+    var liveController: LiveController?
+#endif
     var snapshot: (URL, SetupState, Permission?)?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -522,19 +547,19 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
         panel.delegate = self
         panel.reposition = { [weak self] in if self?.panel.isVisible == true { self?.placeAccessory() } }
         let stack = DocumentStack(); stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 10
-        let margin: CGFloat = standalonePreview ? 32 : 12
-        stack.edgeInsets = NSEdgeInsets(top: 18, left: margin, bottom: 18, right: margin)
+        let margin: CGFloat = standalonePreview ? 32 : 0
+        stack.edgeInsets = NSEdgeInsets(top: standalonePreview ? 18 : 0, left: margin, bottom: 18, right: margin)
         stack.wantsLayer = true
-        stack.fill = canvas
+        stack.fill = standalonePreview ? canvas : .clear
         contentStack = stack
         stack.translatesAutoresizingMaskIntoConstraints = false
         let scroll = NSScrollView()
-        scroll.contentView = CenteredClipView()
-        scroll.drawsBackground = true; scroll.backgroundColor = canvas
+        if standalonePreview { scroll.contentView = CenteredClipView() }
+        scroll.drawsBackground = standalonePreview; scroll.backgroundColor = canvas
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true; scroll.scrollerStyle = .legacy
         scroll.documentView = stack
-        scroll.contentView.drawsBackground = true; scroll.contentView.backgroundColor = canvas
+        scroll.contentView.drawsBackground = standalonePreview; scroll.contentView.backgroundColor = canvas
         stack.widthAnchor.constraint(equalToConstant: contentWidth + 2 * margin).isActive = true
         scrollView = scroll
         let logo = NSImageView()
@@ -582,6 +607,8 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
         for row in rows where row.permission == .control { stack.addArrangedSubview(row) }
         stack.addArrangedSubview(status)
         stack.setCustomSpacing(12, after: status)
+        desktopStatus.setAccessibilityIdentifier("haejo.permissions.desktop-session")
+        stack.addArrangedSubview(desktopStatus)
         let connect = CoralButton(title: "에이전트에 연결", target: self, action: #selector(connect))
         connect.isEnabled = false
         connectButton = connect
@@ -650,7 +677,10 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func render() {
         let controlReady = known && state.ready
-        let basicReady = controlReady && connection == .current
+        let setupComplete = controlReady && connection == .current
+        let desktop = readDesktopSession()
+        lastDesktopSession = desktop
+        let basicReady = setupComplete && desktop == .available
         let firstRunReady = basicReady && !checkInFlight && !installing
         if !installing {
             switch connection {
@@ -668,6 +698,10 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 connectionInfo.stringValue = "명령 또는 스킬 위치에 다른 파일이 있어요. 기존 파일을 보호하고 있습니다."
             }
         }
+        // A locked or absent screen session blocks every GUI run. Before setup
+        // completes it gets its own line; afterwards the first-task hint says it.
+        desktopStatus.stringValue = controlReady && !setupComplete ? (desktop.blocker ?? "") : ""
+        desktopStatus.isHidden = desktopStatus.stringValue.isEmpty
         firstRunLaunchControls.isHidden = detectedAgents.isEmpty
         if checkInFlight {
             firstRunHint.stringValue = "Mac 권한을 확인하는 중이에요."
@@ -679,6 +713,8 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
             firstRunHint.stringValue = "위의 앱 조작 권한을 허용하면 시작할 수 있어요."
         } else if connection != .current {
             firstRunHint.stringValue = "위의 ‘\(connectButton.title)’을 눌러 주세요."
+        } else if let blocker = desktop.blocker {
+            firstRunHint.stringValue = blocker
         } else if detectedAgents.isEmpty {
             firstRunHint.stringValue = "첫 요청을 복사해 사용 중인 에이전트의 새 대화에 붙여넣으세요."
         } else {
@@ -713,6 +749,8 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
             badge.stringValue = !checkInFlight && notice != nil ? "권한 확인 실패" : "권한 확인 중"
         } else if basicReady {
             badge.stringValue = "기본 작업 준비 완료"
+        } else if setupComplete {
+            badge.stringValue = desktop == .locked ? "화면 잠김 · 작업 대기" : "화면 세션 확인 필요"
         } else {
             badge.stringValue = controlReady ? "에이전트 연결 필요" : "앱 조작 권한 필요"
         }
@@ -780,6 +818,7 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func startFirstRun() {
         guard known && state.ready && connection == .current && !checkInFlight && !installing && !startingFirstRun
               && firstRunLaunch == .idle else { return }
+        guard readDesktopSession() == .available else { render(); return }
         let selected = agentPicker.titleOfSelectedItem
         refreshFirstRunAgents()
         guard let agent = detectedAgents.first(where: { $0.name == selected }) ?? (detectedAgents.count == 1 ? detectedAgents.first : nil) else {
@@ -1098,6 +1137,16 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
         runtimeStop = menu.addItem(withTitle:"현재 작업 중단", action:#selector(stopRuntime), keyEquivalent:"")
         runtimeStop?.target = self
         menu.addItem(.separator())
+#if HAEJO_LIVE
+        let live = menu.addItem(withTitle: "Haejo 라이브…", action: #selector(showLive), keyEquivalent: "")
+        live.target = self
+        if !LiveController.isAvailable(bundleIdentifier: Bundle.main.bundleIdentifier) {
+            // The launcher accepts Live only from the installed app; say so instead of failing later.
+            live.title = "Haejo 라이브… (설치된 Haejo 앱 전용)"
+            live.isEnabled = false
+            live.toolTip = "개발용 빌드에서는 Haejo 라이브를 쓸 수 없어요."
+        }
+#endif
         let show = menu.addItem(withTitle: "Haejo 열기", action: #selector(reopen), keyEquivalent: "")
         show.target = self
         let logs = menu.addItem(withTitle: "실행 기록 보기", action: #selector(showAccessLogs), keyEquivalent: "")
@@ -1120,7 +1169,11 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
         DistributedNotificationCenter.default().postNotificationName(HaejoRuntimeStatus.query,
             object:nil,userInfo:nil,deliverImmediately:true)
-        let timer = Timer(timeInterval:1,repeats:true) { [weak self] _ in self?.updateRuntimeMenu() }
+        let timer = Timer(timeInterval:1,repeats:true) { [weak self] _ in
+            guard let self else { return }
+            if self.lastDesktopSession != self.readDesktopSession() { self.render() }
+            else { self.updateRuntimeMenu() }
+        }
         RunLoop.main.add(timer,forMode:.common)
         runtimeTimer = timer
         render()
@@ -1205,6 +1258,14 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func showPreferences() { workspace().presentSettings(.general) }
     @objc func showFlows() { workspace().presentFlows() }
     @objc func showMemory() { workspace().presentMemory() }
+#if HAEJO_LIVE
+    @MainActor @objc func showLive() {
+        guard let root, LiveController.isAvailable(bundleIdentifier: Bundle.main.bundleIdentifier) else { return }
+        let live = liveController ?? LiveController(root: root)
+        liveController = live
+        live.show()
+    }
+#endif
     func workspace() -> ActivityCenter {
         if let activityCenter { return activityCenter }
         let runner = FlowLibraryPage.launcherRunner(root?.appendingPathComponent("launcher/haejo"))
@@ -1221,7 +1282,7 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 DispatchQueue.main.async { self?.quit() }
             }
         }
-        center.installPermissionsView(scrollView)
+        center.installPermissionsView(scrollView, width: contentWidth + scrollerWidth)
         center.updateStatus(badge.stringValue)
         window = center.window
         activityCenter = center
@@ -1249,6 +1310,9 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func applicationWillTerminate(_ notification: Notification) {
+#if HAEJO_LIVE
+        liveController?.close()
+#endif
         if let directory = reportDirectory { try? FileManager.default.removeItem(at: directory) }
     }
 
@@ -1288,6 +1352,7 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if CommandLine.arguments.contains("--connected") { connection = .current }
         if CommandLine.arguments.contains("--other-install") { connection = .other }
         if CommandLine.arguments.contains("--dark") { NSApp.appearance = NSAppearance(named: .darkAqua) }
+        readDesktopSession = { CommandLine.arguments.contains("--screen-locked") ? .locked : .available }
         build(standalonePreview: true)
         state = snapshotState; known = true
         permissionDetails = CommandLine.arguments.contains("--permission-details")

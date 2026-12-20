@@ -48,6 +48,12 @@ let root = exe.deletingLastPathComponent().deletingLastPathComponent()
 let python = root.appendingPathComponent(".venv/bin/python")
 let helperApp = root.appendingPathComponent("helper/Haejo Helper.app")
 
+// Haejo Live is admitted (or refused) before anything else is created: the
+// argv shape, the private pipes and the signed menu app as the direct parent.
+// An ordinary invocation is untouched, except that it may not spell its way
+// into the live command (see HaejoLive below).
+let liveDirective = HaejoLive.admitOrExit(CommandLine.arguments)
+
 guard FileManager.default.isExecutableFile(atPath: python.path) else {
     FileHandle.standardError.write(Data(
         "haejo: \(python.path) 이 없습니다. `uv sync` 를 먼저 실행하세요.\n".utf8))
@@ -1171,6 +1177,26 @@ var helperStartError = "helper_unavailable"
     }
 }
 
+// A live directive has its own run: one per-command helper (never warm), a
+// launcher-owned copy of the menu's pipes, the live allowlist, and no ask.
+if let liveDirective {
+    env = HaejoLive.environment(inherited)
+    let code = HaejoLive.run(liveDirective, python: python.path, environment: env,
+                             connect: { startHelper() },
+                             helperPeer: { fd in
+                                 peerToken(fd).map { ["pid": Int($0.val.5), "pid_version": Int($0.val.7)] as [String: Any] }
+                             })
+    if let app = helperRunning, !app.isTerminated {
+        app.terminate()
+        let deadline = ProcessInfo.processInfo.systemUptime + 2
+        while !app.isTerminated && ProcessInfo.processInfo.systemUptime < deadline {
+            _ = CFRunLoopRunInMode(CFRunLoopMode.defaultMode, 0.05, false)
+        }
+        if !app.isTerminated { app.forceTerminate() }
+    }
+    exit(code)
+}
+
 // MARK: - Child on an inherited socket
 
 var pair: [Int32] = [0, 0]
@@ -1655,3 +1681,1714 @@ if let app = helperRunning, !app.isTerminated {
     if !app.isTerminated { app.forceTerminate() }
 }
 exit((status & 0x7F) == 0 ? (status >> 8) & 0xFF : 1)
+
+// MARK: - Live directive
+//
+// Haejo Live v1 (2026-12-16): one spoken directive is one run of this launcher,
+// started by the signed menu app with exactly
+//
+//     haejo live <bundle> <pid> <windowID> <epoch>
+//
+// and nothing the person said on argv. The boundary this section draws:
+//
+// - WHO may start it. The direct parent must satisfy `identifier
+//   "open330.haejo.app"` under this launcher's own Apple-issued team, and fd
+//   0/1 must be anonymous pipes (the menu's private input and output). An
+//   unsigned launcher, an unsigned or foreign parent, a terminal, a file or a
+//   named FIFO is refused before Python or the helper exists. Only the exact
+//   first word `live` enters this path (as only it enters Python's); every
+//   other invocation is the ordinary CLI, unchanged.
+// - WHAT may cross to the helper. The ordinary vetted() first (unchanged), then
+//   this allowlist: ping, observe, release_targets and at most ONE act, always
+//   on the pinned bundle and Quartz window, the act being an indexed click or a
+//   digits-only set_value carrying the observation's 64-hex binding, and only
+//   on the obs_id of the latest COMPLETE observation — never before one, after
+//   a release until a new one, or on a stale id. The launcher adds
+//   live_epoch/live_pid itself; Python never names them. A helper that does not
+//   advertise the live and release capabilities, or answers an observation
+//   without the matching live block, never receives an observe or act.
+//   The one other act is a `scroll_vertical` (live.scroll_v1 helpers only):
+//   it acts solely on a ready area of a dedicated, flagged observation after
+//   its own scroll card, and neither path can authorize the other.
+// - HOW it ends. The menu's pipes stay with this process: Python gets
+//   launcher-owned copies, so this launcher's end — SIGTERM, deadline, a
+//   refused frame, or SIGKILL — is EOF to Python, and the helper connection is
+//   shut down with it. The menu closing its input revokes helper traffic at
+//   once. There is no reconnect and no second act. A stop after input may have
+//   been sent is reported to the menu as `unknown`, never `error`. A final
+//   whose whole text is one stop word, arriving while Python is still busy
+//   with this directive (after an earlier final, or during a preview's helper
+//   call), ends the run the same way at once: `stopped`/user_stop before any
+//   act, `unknown` after one, nothing if Python's outcome already started out.
+//   Revocation never waits for the menu: a frame being written first finishes
+//   and the stop's frame follows it.
+//
+// Nothing here logs or echoes a frame: refusals carry static codes only.
+//
+// The one cross-directive datum is an optional `reference` (64 lowercase
+// hex): only on a located/locate reply and on a partial/final request, as a
+// passive display hint. It crosses menu↔Python only — never argv, never the
+// helper (vetted() and the gate refuse it), never a confirm.
+
+enum HaejoLive {
+    struct Directive: Sendable, Equatable {
+        let bundle: String
+        let pid: Int32
+        let windowID: UInt32
+        let epoch: String
+    }
+
+    static let menuIdentifier = "open330.haejo.app"
+    /// What the helper must advertise before any observe or act reaches it.
+    static let requiredHelperCapabilities: Set<String> = ["live.v1", "session.window_scope", "session.release_targets"]
+    /// Added to the pong Python sees, so it can refuse an ordinary launcher.
+    static let launcherCapability = "live_launcher_v1"
+    static let maxMenuFrameBytes = 16 * 1024
+    static let maxReplyFrameBytes = 16 * 1024
+    static let maxTextBytes = 4096
+    static let lifetimeSeconds: Double = 180
+    /// After the menu closes its input, helper traffic is already revoked;
+    /// this is only how long Python may take to exit on its own.
+    static let menuEOFGraceSeconds: Double = 1
+    static let killGraceSeconds: Double = 1
+
+    // MARK: Admission
+
+    enum Admission: Equatable { case ordinary, live(Directive), refused }
+
+    static func classify(_ argv: [String]) -> Admission {
+        let args = Array(argv.dropFirst())
+        // Exactly Python's own test (`arguments[:1] == ['live']`): nothing
+        // else reaches the live runtime, so nothing else is inspected here.
+        guard args.first == "live" else { return .ordinary }
+        guard let directive = directive(args) else { return .refused }
+        return .live(directive)
+    }
+
+    static func directive(_ args: [String]) -> Directive? {
+        guard args.count == 5, args[0] == "live", isBundle(args[1]),
+              let pid = decimal(args[2], max: UInt64(Int32.max)),
+              let window = decimal(args[3], max: UInt64(UInt32.max)),
+              isLowerHex(args[4], count: 32) else { return nil }
+        return Directive(bundle: args[1], pid: Int32(pid), windowID: UInt32(window), epoch: args[4])
+    }
+
+    // Byte-level checks, not anchored regexes: an ICU `$` also matches before
+    // a trailing newline, so "name\n" would pass a pattern that ends in `$`.
+
+    static func isBundle(_ text: String) -> Bool {
+        let bytes = Array(text.utf8)
+        guard (1...255).contains(bytes.count), bytes[0] != 0x2D else { return false }
+        return bytes.split(separator: 0x2E, omittingEmptySubsequences: false).allSatisfy { part in
+            !part.isEmpty && part.allSatisfy { isASCIIAlnum($0) || $0 == 0x2D }
+        }
+    }
+
+    /// 1...12 ASCII digits ("0" allowed): a field's current number.
+    static func decimalOrZero(_ text: String) -> Bool {
+        let bytes = Array(text.utf8)
+        return (1...12).contains(bytes.count) && bytes.allSatisfy { (0x30...0x39).contains($0) }
+    }
+
+    static func isASCIIAlnum(_ byte: UInt8) -> Bool {
+        (0x30...0x39).contains(byte) || (0x41...0x5A).contains(byte) || (0x61...0x7A).contains(byte)
+    }
+
+    /// A static reason code: ASCII lower snake, 1...64, starting with a letter.
+    static func isReason(_ text: String) -> Bool {
+        let bytes = Array(text.utf8)
+        return (1...64).contains(bytes.count) && (0x61...0x7A).contains(bytes[0])
+            && bytes.allSatisfy { (0x61...0x7A).contains($0) || (0x30...0x39).contains($0) || $0 == 0x5F }
+    }
+
+    /// A whole label safe to show: 1...512 UTF-8 bytes, no control, format
+    /// (bidi, zero-width), surrogate, line or paragraph separator.
+    static func isDisplayLabel(_ text: String) -> Bool {
+        (1...512).contains(text.utf8.count) && !text.unicodeScalars.contains {
+            switch $0.properties.generalCategory {
+            case .control, .format, .surrogate, .lineSeparator, .paragraphSeparator: return true
+            default: return false
+            }
+        }
+    }
+
+    /// "haejo-live-<key>-submit", <key> = [a-z0-9]{1,32}; returns <key>.
+    static func submitKey(_ identifier: String) -> String? {
+        let prefix = "haejo-live-", suffix = "-submit"
+        guard identifier.hasPrefix(prefix), identifier.hasSuffix(suffix) else { return nil }
+        let key = identifier.dropFirst(prefix.count).dropLast(suffix.count)
+        guard (1...32).contains(key.utf8.count),
+              key.utf8.allSatisfy({ (0x61...0x7A).contains($0) || (0x30...0x39).contains($0) }) else { return nil }
+        return String(key)
+    }
+
+    static func decimal(_ text: String, max: UInt64) -> UInt64? {
+        let bytes = Array(text.utf8)
+        guard (1...10).contains(bytes.count), bytes[0] != 0x30,
+              bytes.allSatisfy({ (0x30...0x39).contains($0) }),
+              let value = UInt64(text), value > 0, value <= max else { return nil }
+        return value
+    }
+
+    static func isLowerHex(_ text: String, count: Int) -> Bool {
+        text.utf8.count == count && text.utf8.allSatisfy { (0x30...0x39).contains($0) || (0x61...0x66).contains($0) }
+    }
+
+    /// fd is an anonymous pipe end in the expected direction. A named FIFO has
+    /// a path anyone with access could open; a tty or file is not the menu.
+    static func privatePipeProblem(_ fd: Int32, writing: Bool) -> String? {
+        var info = stat()
+        guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFIFO else { return "live_stdio_not_pipe" }
+        let flags = fcntl(fd, F_GETFL)
+        guard flags >= 0, flags & O_ACCMODE == (writing ? O_WRONLY : O_RDONLY) else { return "live_stdio_direction" }
+        var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        guard fcntl(fd, F_GETPATH, &path) == -1 else { return "live_stdio_named" }
+        return nil
+    }
+
+    static func pipesProblem(input: Int32 = 0, output: Int32 = 1) -> String? {
+        privatePipeProblem(input, writing: false) ?? privatePipeProblem(output, writing: true)
+    }
+
+    /// The signed menu app under this launcher's own team, or nil when this
+    /// launcher has no Apple-issued team signature (then nothing qualifies).
+    static func menuRequirement() -> String? {
+        HaejoSigning.ownTeam().flatMap { HaejoSigning.requirement(identifier: menuIdentifier, team: $0) }
+    }
+
+    /// A process's kernel start time (µs since the epoch): with the pid, a
+    /// stable identity that a reused pid cannot repeat.
+    static func processStart(_ pid: pid_t) -> UInt64? {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard pid > 0, proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
+        return info.pbi_start_tvsec &* 1_000_000 &+ info.pbi_start_tvusec
+    }
+
+    /// Is the DIRECT parent's running code satisfying `requirement`? The
+    /// parent's pid and kernel start time are read before and after the
+    /// dynamic check: had the parent exited we would have been reparented,
+    /// and a reused pid has another start time, so an unchanged pair means
+    /// the code checked is the process that started us.
+    static func parentProblem(requirement: String?) -> String? {
+        guard let requirement else { return "live_launcher_unsigned" }
+        let parent = getppid()
+        guard parent > 1, let started = processStart(parent) else { return "live_parent_missing" }
+        var code: SecCode?
+        guard SecCodeCopyGuestWithAttributes(nil, [kSecGuestAttributePid: NSNumber(value: parent)] as CFDictionary,
+                                             [], &code) == errSecSuccess, let code else { return "live_parent_unreadable" }
+        var compiled: SecRequirement?
+        guard SecRequirementCreateWithString(requirement as CFString, [], &compiled) == errSecSuccess,
+              let compiled else { return "live_requirement_invalid" }
+        guard SecCodeCheckValidity(code, [], compiled) == errSecSuccess else { return "live_parent_not_menu" }
+        guard getppid() == parent, processStart(parent) == started else { return "live_parent_changed" }
+        return nil
+    }
+
+    static func admitOrExit(_ argv: [String]) -> Directive? {
+        switch classify(argv) {
+        case .ordinary: return nil
+        case .refused: refuse(64, "live_arguments_refused")
+        case .live(let directive):
+            guard directive.pid > 1, directive.pid != getpid(), directive.pid != getppid() else {
+                refuse(64, "live_arguments_refused")
+            }
+            if let why = pipesProblem() { refuse(77, why) }
+            if let why = parentProblem(requirement: menuRequirement()) { refuse(77, why) }
+            // From here on a stop request is caught, not fatal: the temporary
+            // rendezvous directory and any helper are cleaned up on the way out.
+            guard StopLatch.shared.arm() else { refuse(71, "live_signals_unavailable") }
+            return directive
+        }
+    }
+
+    /// SIGTERM/SIGINT/SIGHUP for a live run, from admission to exit. A plain C
+    /// handler writes one byte to a pipe (async-signal-safe, registered
+    /// synchronously so no signal is lost); a thread turns it into the run's
+    /// abort. Caught handlers reset to default across exec, so Python never
+    /// inherits them.
+    final class StopLatch: @unchecked Sendable {
+        static let shared = StopLatch()
+        nonisolated(unsafe) static var signalFD: Int32 = -1
+        private let lock = NSLock()
+        private var armed = false
+        private var fired = false
+        private var handler: (@Sendable () -> Void)?
+
+        func arm() -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            if armed { return true }
+            var ends: [Int32] = [0, 0]
+            guard pipe(&ends) == 0 else { return false }
+            for fd in ends { _ = fcntl(fd, F_SETFD, FD_CLOEXEC) }
+            _ = fcntl(ends[1], F_SETFL, O_NONBLOCK)
+            StopLatch.signalFD = ends[1]
+            let reader = ends[0]
+            Thread { [self] in
+                var byte: UInt8 = 0
+                while true {
+                    let count = read(reader, &byte, 1)
+                    if count == 1 { fire(); continue }
+                    if count < 0 && errno == EINTR { continue }
+                    return
+                }
+            }.start()
+            signal(SIGPIPE, SIG_IGN)
+            for number in [SIGTERM, SIGINT, SIGHUP] {
+                signal(number) { _ in
+                    let saved = errno
+                    var byte: UInt8 = 1
+                    _ = write(HaejoLive.StopLatch.signalFD, &byte, 1)
+                    errno = saved
+                }
+            }
+            armed = true
+            return true
+        }
+
+        var hasFired: Bool { lock.lock(); defer { lock.unlock() }; return fired }
+
+        func fire() {
+            lock.lock(); fired = true; let current = handler; lock.unlock()
+            current?()
+        }
+
+        /// The current run's stop. false: a stop already arrived.
+        func register(_ stop: @escaping @Sendable () -> Void) -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            handler = stop
+            return !fired
+        }
+    }
+
+    static func refuse(_ code: Int32, _ reason: String) -> Never {
+        FileHandle.standardError.write(Data("haejo: live refused (\(reason))\n".utf8))
+        exit(code)
+    }
+
+    /// The child's and helper's environment: locale and identity only. No
+    /// task binding, lease wait, vault session or terminal crosses.
+    static func environment(_ inherited: [String: String]) -> [String: String] {
+        var out: [String: String] = [:]
+        for key in ["HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TZ"] {
+            if let value = inherited[key] { out[key] = value }
+        }
+        out["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
+        out["HAEJO_LAUNCHER"] = "1"
+        return out
+    }
+
+    // MARK: Helper requests
+
+    enum Decision { case forward([String: Any]), refuse(String) }
+
+    /// A genuine JSON integer in `range`: never a boolean, a fraction, an
+    /// integral double or a decimal. The value must be exactly a signed 64-bit
+    /// integer: an unsigned one above Int64.max (JSON 2^63 ... 2^64-1) would
+    /// wrap in `int64Value` (2^64-1 to -1), so it is refused, never shrunk.
+    static func integer(_ raw: Any?, _ range: ClosedRange<Int64>) -> Int64? {
+        guard let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+              !CFNumberIsFloatType(number as CFNumber) else { return nil }
+        let value = number.int64Value
+        guard NSNumber(value: value).isEqual(to: number), range.contains(value) else { return nil }
+        return value
+    }
+
+    static func isBoolean(_ raw: Any?) -> Bool {
+        guard let raw else { return false }
+        return CFGetTypeID(raw as CFTypeRef) == CFBooleanGetTypeID()
+    }
+
+    /// 1...12 ASCII digits, no leading zero: an amount, never text.
+    static func isPositiveDigits(_ text: String) -> Bool {
+        let bytes = Array(text.utf8)
+        return (1...12).contains(bytes.count) && bytes[0] != 0x30 && bytes.allSatisfy { (0x30...0x39).contains($0) }
+    }
+
+    static func actionAllowed(_ action: [String: Any]) -> Bool {
+        guard let name = action["name"] as? String, integer(action["element_index"], 0...99_999) != nil else { return false }
+        switch name {
+        case "click":
+            return Set(action.keys) == ["name", "element_index"]
+        case "set_value":
+            guard Set(action.keys) == ["name", "element_index", "value"], let value = action["value"] as? String else { return false }
+            return isPositiveDigits(value)
+        default:
+            return false
+        }
+    }
+
+    static func numbers(_ raw: Any?) -> [Double]? {
+        guard let values = raw as? [Any] else { return nil }
+        let out = values.compactMap { value -> Double? in
+            guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+                  number.doubleValue.isFinite else { return nil }
+            return number.doubleValue
+        }
+        return out.count == values.count ? out : nil
+    }
+
+    static func sameFrame(_ raw: Any?, _ frame: [Double]) -> Bool {
+        guard let other = numbers(raw), other.count == 4, frame.count == 4 else { return false }
+        return zip(other, frame).allSatisfy { abs($0 - $1) <= 0.5 }
+    }
+
+    /// The single observation item with `key == value`, or nil when absent or ambiguous.
+    static func unique(_ items: [[String: Any]], _ key: String, _ value: String) -> [String: Any]? {
+        let found = items.filter { $0[key] as? String == value }
+        return found.count == 1 ? found[0] : nil
+    }
+
+    // MARK: Vertical scroll (live.scroll_v1 / live_scroll_v1)
+    //
+    // One more effect, kept apart from the amount path end to end: a private
+    // observe flagged `"live_scroll": true` (top level, stripped before the
+    // ordinary vetted() and restored only for a pinned observe once the helper
+    // advertised live.scroll_v1) answers with the dedicated shape — complete
+    // false, no items, one `scroll` block — and only `scroll_vertical` may act
+    // on it. Neither observation kind authorizes the other's action.
+
+    static let helperScrollCapability = "live.scroll_v1"
+    static let launcherScrollCapability = "live_scroll_v1"
+    static let scrollRefusals: Set<String> = ["none", "ambiguous", "nested", "covered", "unreadable",
+                                              "incomplete", "not_front"]
+    static let scrollDirections: Set<String> = ["top", "bottom", "up", "down"]
+    static let scrollReadyKeys: Set<String> = ["status", "index", "frame", "position", "binding"]
+    static let scrollLiveKeys: Set<String> = ["epoch", "pid", "window_id", "window_frame", "complete", "items", "scroll"]
+    static let scrollActKeys: Set<String> = ["type", "obs_id", "target", "window_scope_id", "action"]
+    static let scrollActionKeys: Set<String> = ["name", "element_index", "to"]
+
+    /// A ready scroll area: integers in thousandths, no screen text.
+    struct ScrollArea: Equatable {
+        let index: Int64
+        let frame: [Double]
+        let position: Int64
+        let binding: String
+    }
+
+    enum ScrollReading: Equatable { case ready(ScrollArea), refused(String) }
+
+    /// The `scroll` block, exactly: {status:ready,index,frame,position,binding}
+    /// or {status:<refusal>}. nil when malformed.
+    static func scrollReading(_ raw: Any?) -> ScrollReading? {
+        guard let block = raw as? [String: Any], let status = block["status"] as? String else { return nil }
+        if status != "ready" {
+            guard Set(block.keys) == ["status"], scrollRefusals.contains(status) else { return nil }
+            return .refused(status)
+        }
+        guard Set(block.keys) == scrollReadyKeys,
+              let index = integer(block["index"], 0...99_999),
+              isFrame(block["frame"]), let frame = numbers(block["frame"]),
+              let position = integer(block["position"], 0...1000),
+              let binding = block["binding"] as? String, isLowerHex(binding, count: 64) else { return nil }
+        return .ready(ScrollArea(index: index, frame: frame, position: position, binding: binding))
+    }
+
+    /// The one target a direction allows from `from`: top 0, bottom 1000,
+    /// up/down ∓/± 100 clamped. nil for an unknown direction, an out-of-range
+    /// start, or a no-op (already at that end).
+    static func scrollTarget(_ direction: String, from: Int64) -> Int64? {
+        guard (0...1000).contains(from) else { return nil }
+        let to: Int64
+        switch direction {
+        case "top": to = 0
+        case "bottom": to = 1000
+        case "up": to = max(from - 100, 0)
+        case "down": to = min(from + 100, 1000)
+        default: return nil
+        }
+        return to == from ? nil : to
+    }
+
+    /// Is `to` one legal target from `from` for some direction?
+    static func scrollLegal(from: Int64, to: Int64) -> Bool {
+        scrollDirections.contains { scrollTarget($0, from: from) == to }
+    }
+
+    /// {name:"scroll_vertical", element_index, to}, exactly; to in 0...1000.
+    static func scrollAction(_ raw: Any?) -> (index: Int64, to: Int64)? {
+        guard let action = raw as? [String: Any], Set(action.keys) == scrollActionKeys,
+              action["name"] as? String == "scroll_vertical",
+              let index = integer(action["element_index"], 0...99_999),
+              let to = integer(action["to"], 0...1000) else { return nil }
+        return (index, to)
+    }
+
+    /// The person's approval, as the launcher itself witnessed it. Owned by
+    /// one run (never global) and shared by the menu relay, the Python relay
+    /// and the Gate. An act needs, in this order: a menu `final`, then exactly
+    /// one confirm card from Python to the menu, then the menu's confirm frame
+    /// with that same token within the window, actually forwarded to Python,
+    /// then a complete observation STARTED after that, then one act matching
+    /// the card. Anything off-sequence withholds permission irrevocably; the
+    /// frame still reaches Python, which reports its own error. The lock is
+    /// never held across I/O. Every deadline counts from the card's issuance:
+    /// approving late never buys more time, and nothing extends a card.
+    final class Consent: @unchecked Sendable {
+        static let windowSeconds: Double = 30
+        struct Card {
+            let token: String
+            let kind: String
+            let amount: Int64
+            /// What the person read: required, whole, checked against the element.
+            let label: String
+            /// The field's number when shown; nil only for an empty field.
+            let previous: Int64?
+            let frame: [Double]
+            let issued: Double
+            /// The last complete observation before the card (pre-release).
+            let snapshot: [[String: Any]]
+            /// A scroll card only: what the person read, and the ready area it
+            /// was shown for. nil on every amount, flow or submit card.
+            var scroll: ScrollCard? = nil
+        }
+        struct ScrollCard {
+            let direction: String
+            let from: Int64
+            let to: Int64
+            let area: ScrollArea
+        }
+        static let scrollCardKeys: Set<String> = ["epoch", "state", "reason", "kind", "token", "direction",
+                                                  "scroll_from", "scroll_to", "window_frame", "target_frame"]
+        private let lock = NSLock()
+        private let clock: @Sendable () -> Double
+        private var finalSeen = false
+        private var withheld = false
+        private var consumed = false
+        private var card: Card?
+        private var approvedAt: Double?
+        /// A valid confirm being written to Python right now.
+        private var approving: String?
+        private var lastComplete: [[String: Any]] = []
+        /// The latest dedicated scroll observation's area, when it was ready.
+        private var lastScroll: ScrollArea?
+        /// The helper's own readback of the one scroll act said verified.
+        private var scrollVerified = false
+
+        init(clock: @escaping @Sendable () -> Double = { ProcessInfo.processInfo.systemUptime }) { self.clock = clock }
+
+        var isWithheld: Bool { lock.lock(); defer { lock.unlock() }; return withheld }
+        /// A menu `final` was already relayed for this directive.
+        var hasFinal: Bool { lock.lock(); defer { lock.unlock() }; return finalSeen }
+
+        /// Menu → Python speech (`partial` or `final`). The final ends the
+        /// directive's speech: any speech after it — a repeated final, a new
+        /// partial, anything after the card — is a new directive, which this
+        /// run can never approve. The frame still reaches Python.
+        func noteSpeech(_ type: String) {
+            lock.lock(); defer { lock.unlock() }
+            if finalSeen || card != nil { withheld = true }
+            if type == "final" { finalSeen = true }
+        }
+
+        func noteFinal() { noteSpeech("final") }
+
+        /// A validated Python → menu confirm frame, recorded before it is written.
+        func noteCard(_ frame: [String: Any]) {
+            lock.lock(); defer { lock.unlock() }
+            if frame["kind"] as? String == "scroll" { noteScrollCardLocked(frame); return }
+            let previous = frame["previous"].map { HaejoLive.integer($0, 0...999_999_999_999) }
+            guard finalSeen, card == nil, !withheld,
+                  let token = frame["token"] as? String, let kind = frame["kind"] as? String,
+                  ["set_amount", "flow", "submit"].contains(kind),
+                  let amount = HaejoLive.integer(frame["amount"], 1...999_999_999_999),
+                  let label = frame["label"] as? String, HaejoLive.isDisplayLabel(label),
+                  previous != .some(nil), !(kind == "submit" && previous != nil),
+                  let target = HaejoLive.numbers(frame["target_frame"]), target.count == 4,
+                  !lastComplete.isEmpty else { withheld = true; return }
+            card = Card(token: token, kind: kind, amount: amount, label: label, previous: previous ?? nil,
+                        frame: target, issued: clock(), snapshot: lastComplete)
+        }
+
+        /// A scroll card: exactly its own keys, the direction's one target from
+        /// scroll_from, and the latest ready area at that position and frame.
+        /// Caller holds `lock`.
+        private func noteScrollCardLocked(_ frame: [String: Any]) {
+            guard finalSeen, card == nil, !withheld, Set(frame.keys) == Consent.scrollCardKeys,
+                  frame["state"] as? String == "confirm",
+                  frame["reason"] as? String == "awaiting_scroll_confirmation",
+                  let token = frame["token"] as? String, HaejoLive.isLowerHex(token, count: 32),
+                  let direction = frame["direction"] as? String,
+                  let from = HaejoLive.integer(frame["scroll_from"], 0...1000),
+                  let to = HaejoLive.integer(frame["scroll_to"], 0...1000),
+                  HaejoLive.scrollTarget(direction, from: from) == to,
+                  HaejoLive.isFrame(frame["target_frame"]), let target = HaejoLive.numbers(frame["target_frame"]),
+                  HaejoLive.isFrame(frame["window_frame"]),
+                  let area = lastScroll, area.position == from,
+                  HaejoLive.sameFrame(frame["target_frame"], area.frame) else { withheld = true; return }
+            card = Card(token: token, kind: "scroll", amount: 0, label: "", previous: nil, frame: target,
+                        issued: clock(), snapshot: [],
+                        scroll: ScrollCard(direction: direction, from: from, to: to, area: area))
+        }
+
+        /// The latest dedicated scroll observation: its ready area, or nil.
+        func noteScroll(_ area: ScrollArea?) {
+            lock.lock(); lastScroll = area; lock.unlock()
+        }
+
+        /// The helper's reply to the one scroll act: verified or not.
+        func noteScrollOutcome(verified: Bool) {
+            lock.lock(); scrollVerified = verified; lock.unlock()
+        }
+
+        /// The one scroll act, against the scroll card and the area of a fresh
+        /// dedicated observation started after the approval. Consumes the
+        /// approval on success. Never grants set_value or click.
+        func permitsScroll(_ action: [String: Any], binding: String, fresh: ScrollArea) -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            guard !withheld, !consumed, let card, approvedAt != nil, cardCurrent(card),
+                  card.kind == "scroll", let shown = card.scroll,
+                  let act = HaejoLive.scrollAction(action) else { return false }
+            // Same area, same binding, same bar position, same frame: as the
+            // card showed it and as observed after the approval.
+            guard act.index == fresh.index, act.index == shown.area.index,
+                  binding == fresh.binding, binding == shown.area.binding,
+                  fresh.position == shown.from, shown.area.position == shown.from,
+                  HaejoLive.sameFrame(fresh.frame, card.frame), HaejoLive.sameFrame(shown.area.frame, card.frame),
+                  act.to == shown.to, HaejoLive.scrollTarget(shown.direction, from: fresh.position) == act.to
+            else { return false }
+            consumed = true
+            return true
+        }
+
+        /// Python → menu, beyond the frame's own shape: a scroll `verified`
+        /// only after the helper itself verified the one scroll act, and only
+        /// with the card's direction and positions; once a scroll act was
+        /// approved, no other kind may claim `verified`.
+        func replyAllowed(_ frame: [String: Any]) -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            guard frame["state"] as? String == "verified" else { return true }
+            let scrollCard = consumed ? card?.scroll : nil
+            guard frame["kind"] as? String == "scroll" else { return scrollCard == nil }
+            guard let shown = scrollCard, scrollVerified else { return false }
+            return frame["direction"] as? String == shown.direction
+                && HaejoLive.integer(frame["scroll_from"], 0...1000) == shown.from
+                && HaejoLive.integer(frame["scroll_to"], 0...1000) == shown.to
+        }
+
+        /// Still inside the card's own 30 s, counted from issuance.
+        private func cardCurrent(_ card: Card) -> Bool { clock() - card.issued <= Consent.windowSeconds }
+
+        /// Menu → Python confirm, before it is forwarded. false withholds for good.
+        func checkConfirm(_ token: String) -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            let valid = !withheld && approvedAt == nil && approving == nil && card.map {
+                $0.token == token && cardCurrent($0)
+            } == true
+            if valid { approving = token } else { withheld = true }
+            return valid
+        }
+
+        /// The confirm frame with this token reached Python.
+        func approve(_ token: String) {
+            lock.lock(); defer { lock.unlock() }
+            if !withheld, approvedAt == nil, approving == token { approvedAt = clock() }
+            approving = nil
+        }
+
+        func withhold() { lock.lock(); withheld = true; approving = nil; lock.unlock() }
+
+        /// Is an observe starting now one that happens after the approval?
+        /// While a valid confirm is being written to Python, wait (briefly,
+        /// lock released) for the write to finish rather than misjudge it.
+        var approvedNow: Bool {
+            let until = ProcessInfo.processInfo.systemUptime + 0.5
+            while true {
+                lock.lock()
+                if approving != nil && ProcessInfo.processInfo.systemUptime < until {
+                    lock.unlock(); usleep(2_000); continue
+                }
+                defer { lock.unlock() }
+                guard !withheld, !consumed, approving == nil, approvedAt != nil, let card else { return false }
+                return cardCurrent(card)
+            }
+        }
+
+        func noteComplete(_ items: [[String: Any]]) {
+            lock.lock(); lastComplete = items; lock.unlock()
+        }
+
+        /// The one act, against the card and a fresh post-approval observation.
+        /// Consumes the approval on success.
+        func permits(_ action: [String: Any], binding: String, fresh: [[String: Any]]) -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            guard !withheld, !consumed, let card, approvedAt != nil, cardCurrent(card),
+                  card.scroll == nil, card.kind != "scroll",
+                  let name = action["name"] as? String,
+                  let index = HaejoLive.integer(action["element_index"], 0...99_999),
+                  !binding.isEmpty else { return false }
+            let submit = card.kind == "submit"
+            if submit {
+                guard name == "click" else { return false }
+            } else {
+                guard name == "set_value", action["value"] as? String == String(card.amount) else { return false }
+            }
+            // The fresh target: at the named index, this binding, the card's
+            // frame, enabled, and the role the action needs.
+            let atIndex = fresh.filter { HaejoLive.integer($0["index"], 0...99_999) == index }
+            guard atIndex.count == 1, let item = atIndex.first, item["binding"] as? String == binding,
+                  HaejoLive.sameFrame(item["frame"], card.frame), (item["enabled"] as? Bool) == true,
+                  item["role"] as? String == (submit ? "AXButton" : "AXTextField") else { return false }
+            // The same element the card was shown for: unchanged since then.
+            guard let shown = HaejoLive.unique(card.snapshot, "binding", binding),
+                  HaejoLive.sameFrame(shown["frame"], card.frame) else { return false }
+            if submit {
+                // The paired amount field holds exactly the card's amount and
+                // label, now and when the card was shown.
+                guard let identifier = item["identifier"] as? String, let key = HaejoLive.submitKey(identifier),
+                      shown["identifier"] as? String == identifier else { return false }
+                let pairedID = "haejo-live-\(key)-amount"
+                guard let paired = HaejoLive.unique(fresh, "identifier", pairedID),
+                      let before = HaejoLive.unique(card.snapshot, "identifier", pairedID),
+                      paired["value"] as? String == String(card.amount),
+                      before["value"] as? String == String(card.amount),
+                      paired["label"] as? String == card.label,
+                      before["label"] as? String == card.label else { return false }
+            } else {
+                // The field the person read about: its label as the card
+                // showed it, and the old amount the card claimed — unchanged.
+                guard let label = shown["label"] as? String, item["label"] as? String == label,
+                      Consent.labelMatches(card, target: label),
+                      let value = shown["value"] as? String, item["value"] as? String == value,
+                      Consent.previousMatches(card.previous, value: value) else { return false }
+            }
+            consumed = true
+            return true
+        }
+
+        /// set_amount shows the field's own label; a saved flow shows
+        /// "<flow name> · <field label>".
+        static func labelMatches(_ card: Card, target: String) -> Bool {
+            guard card.kind == "flow" else { return card.label == target }
+            let suffix = " · " + target
+            return card.label.hasSuffix(suffix) && card.label.count > suffix.count
+        }
+
+        /// "" ↔ no previous; digits ↔ exactly that previous.
+        static func previousMatches(_ previous: Int64?, value: String) -> Bool {
+            if value.isEmpty { return previous == nil }
+            guard HaejoLive.decimalOrZero(value), let number = Int64(value) else { return false }
+            return previous == number
+        }
+    }
+
+    /// Per-connection request gate. Used from the relay thread only. Any
+    /// refusal closes it: the run is over for helper traffic.
+    ///
+    /// The act needs a current observation: `observed` is the obs_id of the
+    /// latest COMPLETE observation the helper returned with this epoch's live
+    /// block. Any observe or release_targets request clears it first, so a
+    /// release invalidates until a NEW observation, an incomplete or failed
+    /// observation never authorizes, and an older id is stale. The one-act
+    /// count survives everything, release included.
+    final class Gate {
+        let directive: Directive
+        /// Default: a consent nobody gave, so no act is ever forwarded.
+        let consent: Consent
+        private(set) var actsForwarded = 0
+        private(set) var closed = false
+        private(set) var observed: String?
+        /// The in-flight observe was STARTED after the approval was forwarded.
+        private var pendingAfterApproval = false
+        private var observedAfterApproval = false
+        private var observedItems: [[String: Any]] = []
+        /// Every pong so far advertised live.scroll_v1 (one that did not
+        /// retires it for the run).
+        private(set) var helperScroll = false
+        private var pongs = 0
+        /// The in-flight observe carries the private scroll flag.
+        private var pendingScroll = false
+        /// The latest dedicated observation's obs_id and READY area: the only
+        /// thing a scroll_vertical may act on, and nothing else may.
+        private var observedScroll: (obs: String, area: ScrollArea)?
+        /// The obs_id of the forwarded scroll act, until its reply.
+        private var scrollActObs: String?
+        init(_ directive: Directive, consent: Consent = Consent()) {
+            self.directive = directive
+            self.consent = consent
+        }
+
+        func close() { closed = true }
+
+        /// What the pong Python sees carries: the scroll one only while the
+        /// helper advertises its own.
+        var launcherCapabilities: [String] {
+            helperScroll ? [HaejoLive.launcherCapability, HaejoLive.launcherScrollCapability]
+                         : [HaejoLive.launcherCapability]
+        }
+
+        func admit(_ request: [String: Any]) -> Decision {
+            let decision = decide(request)
+            if case .refuse = decision { closed = true }
+            return decision
+        }
+
+        private func pinned(_ msg: [String: Any]) -> Bool {
+            msg["target"] as? String == directive.bundle
+                && HaejoLive.integer(msg["window_scope_id"], 1...Int64(UInt32.max)) == Int64(directive.windowID)
+        }
+
+        private func forgetObservation() {
+            observed = nil
+            observedItems = []
+            observedAfterApproval = false
+            pendingAfterApproval = false
+            observedScroll = nil
+            pendingScroll = false
+        }
+
+        private func injected(_ msg: [String: Any]) -> [String: Any] {
+            var out = msg
+            out["live_epoch"] = directive.epoch
+            out["live_pid"] = Int(directive.pid)
+            return out
+        }
+
+        private func decide(_ request: [String: Any]) -> Decision {
+            guard !closed else { return .refuse("live_invalidated") }
+            var msg = request
+            let binding = msg.removeValue(forKey: "live_binding")
+            let scrollFlag = msg.removeValue(forKey: "live_scroll")
+            // A scroll act is checked by its own exact rules first; the
+            // ordinary validator then sees a private copy whose action is the
+            // approved vertical intent in the ordinary `scroll` shape. What is
+            // forwarded is the original scroll_vertical, never that copy.
+            let scrollAct = msg["type"] as? String == "act"
+                && (msg["action"] as? [String: Any])?["name"] as? String == "scroll_vertical"
+            var vettable = msg
+            if scrollAct {
+                guard binding != nil else { return .refuse("live_binding_required") }
+                guard scrollFlag == nil, Set(msg.keys) == HaejoLive.scrollActKeys,
+                      let act = HaejoLive.scrollAction(msg["action"]) else { return .refuse("live_action_refused") }
+                guard helperScroll else { return .refuse("scroll_not_supported") }
+                guard actsForwarded == 0 else { return .refuse("live_act_limit") }
+                guard let current = observedScroll, current.obs == msg["obs_id"] as? String else {
+                    return .refuse("live_observation_required")
+                }
+                guard HaejoLive.scrollLegal(from: current.area.position, to: act.to) else {
+                    return .refuse("live_action_refused")
+                }
+                vettable["action"] = ["name": "scroll", "element_index": Int(act.index),
+                                      "direction": act.to > current.area.position ? "down" : "up"]
+            }
+            // The ordinary validator, unchanged, sees the request without the
+            // live fields Python may send; live_epoch/live_pid are unknown
+            // top-level fields there and refused.
+            guard vetted(vettable) == nil, let type = msg["type"] as? String else { return .refuse("rejected_by_launcher") }
+            let keys = Set(msg.keys)
+            // The scroll flag: exactly `true`, on an observe, and only once the
+            // helper advertised live.scroll_v1.
+            if scrollFlag != nil {
+                guard type == "observe", HaejoLive.isBoolean(scrollFlag), (scrollFlag as? Bool) == true else {
+                    return .refuse("live_request_refused")
+                }
+                guard helperScroll else { return .refuse("scroll_not_supported") }
+            }
+            switch type {
+            case "ping", "release_targets":
+                guard binding == nil, keys == ["type"] else { return .refuse("live_request_refused") }
+                if type == "release_targets" { forgetObservation() }
+                return .forward(msg)
+            case "act" where scrollAct:
+                guard let bound = binding as? String, HaejoLive.isLowerHex(bound, count: 64) else {
+                    return .refuse("live_binding_required")
+                }
+                guard pinned(msg) else { return .refuse("live_action_refused") }
+                guard actsForwarded == 0 else { return .refuse("live_act_limit") }
+                guard let current = observedScroll, observedAfterApproval,
+                      let action = msg["action"] as? [String: Any],
+                      consent.permitsScroll(action, binding: bound, fresh: current.area) else {
+                    consent.withhold()
+                    return .refuse("live_confirmation_required")
+                }
+                actsForwarded += 1
+                scrollActObs = current.obs
+                forgetObservation()
+                var out = injected(msg)
+                out["live_binding"] = bound
+                return .forward(out)
+            case "observe":
+                guard binding == nil, keys.isSubset(of: ["type", "target", "window_scope_id", "require_window", "window_identity"]),
+                      pinned(msg),
+                      msg["require_window"] == nil || HaejoLive.isBoolean(msg["require_window"]),
+                      msg["window_identity"] == nil || HaejoLive.isBoolean(msg["window_identity"]) else {
+                    return .refuse("live_request_refused")
+                }
+                forgetObservation()
+                pendingAfterApproval = consent.approvedNow
+                var out = injected(msg)
+                if scrollFlag != nil {
+                    pendingScroll = true
+                    out["live_scroll"] = true
+                }
+                return .forward(out)
+            case "act":
+                guard let bound = binding as? String, HaejoLive.isLowerHex(bound, count: 64) else {
+                    return .refuse("live_binding_required")
+                }
+                guard keys.isSubset(of: ["type", "obs_id", "target", "window_scope_id", "action", "click_deadline_uptime", "expect"]),
+                      keys.isSuperset(of: ["type", "obs_id", "target", "window_scope_id", "action"]),
+                      let obs = msg["obs_id"] as? String, (1...128).contains(obs.utf8.count),
+                      pinned(msg), let action = msg["action"] as? [String: Any],
+                      HaejoLive.actionAllowed(action) else { return .refuse("live_action_refused") }
+                guard actsForwarded == 0 else { return .refuse("live_act_limit") }
+                guard let current = observed, current == obs else { return .refuse("live_observation_required") }
+                guard observedAfterApproval,
+                      consent.permits(action, binding: bound, fresh: observedItems) else {
+                    consent.withhold()
+                    return .refuse("live_confirmation_required")
+                }
+                actsForwarded += 1
+                forgetObservation()
+                var out = injected(msg)
+                out["live_binding"] = bound
+                return .forward(out)
+            default:
+                return .refuse("live_type_refused")
+            }
+        }
+
+        /// Does the helper's reply keep the live contract? false closes the
+        /// run. A complete, matching observation becomes the current one.
+        func accept(to type: String, _ reply: [String: Any]) -> Bool {
+            switch (type, reply["type"] as? String) {
+            case ("ping", "pong"?):
+                guard let caps = reply["capabilities"] as? [String] else { return false }
+                helperScroll = (pongs == 0 || helperScroll) && caps.contains(HaejoLive.helperScrollCapability)
+                pongs += 1
+                return HaejoLive.requiredHelperCapabilities.isSubset(of: Set(caps))
+            case ("observe", "observation"?):
+                let scroll = pendingScroll
+                pendingScroll = false
+                guard let live = reply["live"] as? [String: Any],
+                      live["epoch"] as? String == directive.epoch,
+                      HaejoLive.integer(live["pid"], 1...Int64(Int32.max)) == Int64(directive.pid),
+                      HaejoLive.integer(live["window_id"], 1...Int64(UInt32.max)) == Int64(directive.windowID),
+                      HaejoLive.isBoolean(live["complete"]), live["items"] is [Any] else { return false }
+                if scroll {
+                    // The dedicated shape, exactly: never a claim of a full
+                    // item observation, so never usable for set_value/click.
+                    guard Set(live.keys) == HaejoLive.scrollLiveKeys, HaejoLive.isFrame(live["window_frame"]),
+                          (live["complete"] as? Bool) == false, (live["items"] as? [Any])?.isEmpty == true,
+                          let reading = HaejoLive.scrollReading(live["scroll"]) else { return false }
+                    if case .ready(let area) = reading {
+                        guard let obs = reply["obs_id"] as? String, (1...128).contains(obs.utf8.count) else { return false }
+                        observedScroll = (obs, area)
+                        observedAfterApproval = pendingAfterApproval
+                        consent.noteScroll(area)
+                    } else {
+                        consent.noteScroll(nil)
+                    }
+                    pendingAfterApproval = false
+                    return true
+                }
+                // An ordinary live observation never carries a scroll block.
+                guard live["scroll"] == nil else { return false }
+                if (live["complete"] as? Bool) == true, let obs = reply["obs_id"] as? String,
+                   (1...128).contains(obs.utf8.count), let items = live["items"] as? [[String: Any]] {
+                    observed = obs
+                    observedItems = items
+                    observedAfterApproval = pendingAfterApproval
+                    consent.noteComplete(items)
+                }
+                pendingAfterApproval = false
+                return true
+            case ("release_targets", "targets_released"?):
+                // The bound snapshot is gone; the helper must say so.
+                return HaejoLive.isBoolean(reply["observation_invalidated"])
+                    && (reply["observation_invalidated"] as? Bool) == true
+            case ("observe", _):
+                pendingScroll = false
+                return true
+            case ("act", let replyType):
+                guard let obs = scrollActObs else { return true }
+                scrollActObs = nil
+                return acceptScrollAct(obs, replyType, reply)
+            default:
+                return true
+            }
+        }
+
+        /// The helper's answer to the one scroll act: acted with the readback
+        /// it did itself, or an error. Records whether it verified.
+        private func acceptScrollAct(_ obs: String, _ replyType: String?, _ reply: [String: Any]) -> Bool {
+            consent.noteScrollOutcome(verified: false)
+            let live = reply["live"] as? [String: Any]
+            func ours(_ outcomes: Set<String>) -> Bool {
+                guard let live, Set(live.keys) == ["epoch", "outcome", "kind"],
+                      live["epoch"] as? String == directive.epoch, live["kind"] as? String == "scroll",
+                      let outcome = live["outcome"] as? String else { return false }
+                return outcomes.contains(outcome)
+            }
+            switch replyType {
+            case "acted"?:
+                guard Set(reply.keys) == ["type", "action", "obs_id", "unverified", "live"],
+                      reply["action"] as? String == "scroll_vertical", reply["obs_id"] as? String == obs,
+                      HaejoLive.isBoolean(reply["unverified"]), let unverified = reply["unverified"] as? Bool,
+                      ours(unverified ? ["dispatched"] : ["verified"]) else { return false }
+                consent.noteScrollOutcome(verified: !unverified)
+                return true
+            case "error"?:
+                // Not verified, whatever else it says; a live block, when
+                // present, must be this epoch's scroll and never claim success.
+                return reply["live"] == nil || ours(["not_started", "unknown", "dispatched"])
+            default:
+                return false
+            }
+        }
+    }
+
+    // MARK: Menu frames
+
+    static let replyKeys: Set<String> = ["epoch", "state", "reason", "label", "amount", "previous", "row", "kind",
+                                         "token", "window_frame", "target_frame", "number", "reference",
+                                         "direction", "scroll_from", "scroll_to",
+                                         "counts", "ordered", "mark_kind", "marks"]
+    static let replyStates: Set<String> = ["preview", "located", "confirm", "held", "stopped", "verified",
+                                           "dispatched", "unknown", "error", "surveyed"]
+    static let replyKinds: Set<String> = ["set_amount", "submit", "flow", "locate", "scroll", "survey"]
+    static let scrollFields: Set<String> = ["direction", "scroll_from", "scroll_to"]
+
+    // MARK: Read-only survey (kind:survey)
+    //
+    // A count of visible role members and, on request, numbered marks for one
+    // role. No token, no card, no consent and no helper traffic of its own: a
+    // closed display frame, never a step toward an effect.
+
+    /// The fixed role order; `ordered` follows it.
+    static let surveyRoles = ["button", "link", "search", "text", "checkbox", "radio", "popup"]
+    static let surveyFields: Set<String> = ["counts", "ordered", "mark_kind", "marks"]
+    static let surveyReasons: Set<String> = ["survey_counted", "survey_marked"]
+    static let surveyCountedKeys: Set<String> = ["epoch", "state", "kind", "reason", "counts", "ordered", "window_frame"]
+    static let surveyMarkedKeys: Set<String> = surveyCountedKeys.union(["mark_kind", "marks"])
+    static let surveyMaxMarks = 12
+
+    /// [x, y, w, h] as genuine integers: |x|, |y| ≤ 1e6, minSide ≤ w, h ≤ 1e5.
+    static func intRect(_ raw: Any?, minSide: Int64) -> [Int64]? {
+        guard let values = raw as? [Any], values.count == 4 else { return nil }
+        let out = values.enumerated().compactMap { index, value in
+            integer(value, index < 2 ? -1_000_000...1_000_000 : minSide...100_000)
+        }
+        return out.count == 4 ? out : nil
+    }
+
+    /// The whole kind:survey frame: `surveyed` with its exact keys, or a bare
+    /// {epoch,state,kind,reason} held/stopped/error. Nothing else.
+    static func surveyReplyAllowed(_ frame: [String: Any], state: String, reason: String) -> Bool {
+        let keys = Set(frame.keys)
+        switch state {
+        case "held", "stopped", "error":
+            return keys == ["epoch", "state", "kind", "reason"] && !surveyReasons.contains(reason)
+        case "surveyed":
+            break
+        default:
+            return false
+        }
+        let marked = reason == "survey_marked"
+        guard surveyReasons.contains(reason), keys == (marked ? surveyMarkedKeys : surveyCountedKeys),
+              let window = intRect(frame["window_frame"], minSide: 1),
+              let rawCounts = frame["counts"] as? [String: Any], Set(rawCounts.keys) == Set(surveyRoles),
+              let rawOrdered = frame["ordered"] as? [Any], rawOrdered.count <= surveyRoles.count else { return false }
+        var counts: [String: Int64] = [:]
+        for role in surveyRoles {
+            guard let count = integer(rawCounts[role], 0...200) else { return false }
+            counts[role] = count
+        }
+        // A subset of the positive roles, without repeats, in the fixed order.
+        var last = -1
+        var ordered: Set<String> = []
+        for raw in rawOrdered {
+            guard let role = raw as? String, let rank = surveyRoles.firstIndex(of: role), rank > last,
+                  (counts[role] ?? 0) > 0 else { return false }
+            last = rank
+            ordered.insert(role)
+        }
+        guard marked else { return true }
+        guard let kind = frame["mark_kind"] as? String, ordered.contains(kind),
+              let rows = frame["marks"] as? [Any], (1...surveyMaxMarks).contains(rows.count) else { return false }
+        let highest = min(Int64(surveyMaxMarks), counts[kind] ?? 0)
+        guard highest >= 1 else { return false }
+        var previous: Int64 = 0
+        var rects: [[Int64]] = []
+        for raw in rows {
+            guard let row = raw as? [Any], row.count == 5,
+                  let number = integer(row[0], 1...highest), number > previous,
+                  let rect = intRect(Array(row[1...]), minSide: 4),
+                  rect[0] >= window[0], rect[1] >= window[1],
+                  rect[0] + rect[2] <= window[0] + window[2], rect[1] + rect[3] <= window[1] + window[3] else {
+                return false
+            }
+            // No two marks may overlap (touching edges are fine).
+            if rects.contains(where: { other in
+                rect[0] < other[0] + other[2] && other[0] < rect[0] + rect[2]
+                    && rect[1] < other[1] + other[3] && other[1] < rect[1] + rect[3]
+            }) { return false }
+            previous = number
+            rects.append(rect)
+        }
+        return true
+    }
+
+    /// A kind:scroll frame, exactly: the card, the verified readback, or a
+    /// bare {epoch,state,kind,reason}. Never a label, amount, row, number,
+    /// reference; never located or dispatched.
+    static func scrollReplyAllowed(_ frame: [String: Any], state: String, reason: String) -> Bool {
+        let keys = Set(frame.keys)
+        func positions() -> Bool {
+            guard let direction = frame["direction"] as? String,
+                  let from = integer(frame["scroll_from"], 0...1000),
+                  let to = integer(frame["scroll_to"], 0...1000) else { return false }
+            return scrollTarget(direction, from: from) == to
+        }
+        switch state {
+        case "confirm":
+            return keys == Consent.scrollCardKeys && reason == "awaiting_scroll_confirmation" && positions()
+        case "verified":
+            return keys == ["epoch", "state", "kind", "reason", "direction", "scroll_from", "scroll_to"]
+                && reason == "scroll_matched" && positions()
+        case "unknown":
+            return keys == ["epoch", "state", "kind", "reason"] && reason == "dispatch_unknown"
+        case "located", "dispatched":
+            return false
+        default:
+            return keys == ["epoch", "state", "kind", "reason"]
+                && reason != "awaiting_scroll_confirmation" && reason != "scroll_matched"
+        }
+    }
+
+    static func jsonObject(_ line: Data, limit: Int) -> [String: Any]? {
+        // JSONSerialization drops a U+FEFF at the start of a string, raw or
+        // escaped, so the label check would never see it: no frame may carry
+        // one in either spelling.
+        let folded = Data(line.map { (0x41...0x5A).contains($0) ? $0 | 0x20 : $0 })
+        guard line.count <= limit, String(data: line, encoding: .utf8) != nil,
+              line.range(of: Data([0xEF, 0xBB, 0xBF])) == nil,
+              folded.range(of: Data("\\ufeff".utf8)) == nil else { return nil }
+        return (try? JSONSerialization.jsonObject(with: line)) as? [String: Any]
+    }
+
+    /// An optional `reference`: a passive, display-only digest of the previous
+    /// directive's located item. Present means exactly 64 lowercase hex.
+    static func referenceAllowed(_ frame: [String: Any]) -> Bool {
+        guard let raw = frame["reference"] else { return true }
+        guard let text = raw as? String else { return false }
+        return isLowerHex(text, count: 64)
+    }
+
+    /// Menu → Python: {epoch,type:partial|final,text[,reference]} or
+    /// {epoch,type:confirm,token}. A confirm never carries a reference.
+    static func menuRequest(_ line: Data, epoch: String) -> [String: Any]? {
+        guard let frame = jsonObject(line, limit: maxMenuFrameBytes), frame["epoch"] as? String == epoch,
+              let type = frame["type"] as? String else { return nil }
+        switch type {
+        case "partial", "final":
+            let keys = Set(frame.keys)
+            guard keys == ["epoch", "type", "text"] || keys == ["epoch", "type", "text", "reference"],
+                  referenceAllowed(frame), let text = frame["text"] as? String,
+                  text.utf8.count <= maxTextBytes else { return nil }
+        case "confirm":
+            guard Set(frame.keys) == ["epoch", "type", "token"], let token = frame["token"] as? String,
+                  isLowerHex(token, count: 32) else { return nil }
+        default:
+            return nil
+        }
+        return frame
+    }
+
+    /// Whole spoken stops the launcher may act on without Python: the same
+    /// 22 words as haejo.live_intent._STOP and the panel's LiveText, written
+    /// without spaces and compared as exact UTF-8 bytes (a decomposed or
+    /// look-alike spelling is not one and simply reaches Python).
+    static let stopWords: Set<[UInt8]> = Set(["멈춰", "멈춰줘", "멈춰요", "멈춰주세요", "그만", "그만해", "그만해줘",
+                                              "그만해요", "그만해주세요", "중지", "중지해", "중지해줘", "정지", "정지해",
+                                              "정지해줘", "중단", "중단해", "중단해줘", "중단해주세요", "스톱", "stop",
+                                              "잠깐멈춰"].map { Array($0.utf8) })
+
+    /// The final's whole text is one stop word: surrounding ASCII spaces and
+    /// one trailing "." or "!" aside, nothing else — no substring, no
+    /// negation, no sentence. ASCII letters fold to lower case. A Korean word
+    /// may be split by single ASCII spaces between precomposed syllables
+    /// ("멈춰 주세요"); nothing else may sit between them, and "stop" is never split.
+    static func isStopText(_ text: String) -> Bool {
+        var bytes = Array(text.utf8)
+        guard bytes.count <= 64 else { return false }
+        while bytes.first == 0x20 { bytes.removeFirst() }
+        while bytes.last == 0x20 { bytes.removeLast() }
+        if let last = bytes.last, last == 0x2E || last == 0x21 { bytes.removeLast() }
+        while bytes.last == 0x20 { bytes.removeLast() }
+        if bytes.contains(0x20) {
+            guard let inner = String(bytes: bytes, encoding: .utf8),
+                  !inner.contains("  "),
+                  inner.unicodeScalars.allSatisfy({ $0 == " " || (0xAC00...0xD7A3).contains($0.value) }) else { return false }
+            bytes.removeAll { $0 == 0x20 }
+        }
+        return stopWords.contains(bytes.map { (0x41...0x5A).contains($0) ? $0 | 0x20 : $0 })
+    }
+
+    static func isFrame(_ raw: Any?) -> Bool {
+        guard let values = raw as? [Any], values.count == 4 else { return false }
+        // [x, y, w, h]: |x|, |y| ≤ 1e6 and 0 < w, h ≤ 100_000, all finite.
+        for (index, value) in values.enumerated() {
+            guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return false }
+            let v = number.doubleValue
+            guard v.isFinite, index < 2 ? abs(v) <= 1_000_000 : (v > 0 && v <= 100_000) else { return false }
+        }
+        return true
+    }
+
+    /// Python → menu: static states and codes, bounded numbers and frames, a
+    /// label for local display, and a token only on a confirm card.
+    static func pythonReply(_ line: Data, epoch: String) -> [String: Any]? {
+        guard let frame = jsonObject(line, limit: maxReplyFrameBytes), Set(frame.keys).isSubset(of: replyKeys),
+              frame["epoch"] as? String == epoch,
+              let state = frame["state"] as? String, replyStates.contains(state),
+              let reason = frame["reason"] as? String, isReason(reason),
+              (frame["token"] != nil) == (state == "confirm") else { return nil }
+        if let raw = frame["token"] {
+            guard let token = raw as? String, isLowerHex(token, count: 32) else { return nil }
+        }
+        // A located item's one-use digest, and nothing else: never on a
+        // card, a write, a submit or a flow.
+        if frame["reference"] != nil {
+            guard state == "located", frame["kind"] as? String == "locate", referenceAllowed(frame) else { return nil }
+        }
+        if let raw = frame["label"] {
+            guard let label = raw as? String, isDisplayLabel(label) else { return nil }
+        }
+        for key in ["amount", "previous"] where frame[key] != nil {
+            guard integer(frame[key], 0...999_999_999_999) != nil else { return nil }
+        }
+        if frame["number"] != nil, integer(frame["number"], 0...9_999) == nil { return nil }
+        if frame["row"] != nil, integer(frame["row"], 1...100_000) == nil { return nil }
+        if let raw = frame["kind"] {
+            guard let kind = raw as? String, replyKinds.contains(kind) else { return nil }
+        }
+        // Scroll fields live on kind:scroll frames only, and those carry
+        // nothing of the amount path.
+        if frame["kind"] as? String == "scroll" {
+            guard scrollReplyAllowed(frame, state: state, reason: reason) else { return nil }
+        } else if !scrollFields.isDisjoint(with: frame.keys)
+                    || reason == "awaiting_scroll_confirmation" || reason == "scroll_matched" {
+            return nil
+        }
+        // Survey fields and the surveyed state live on kind:survey frames
+        // only, and those carry nothing else.
+        if frame["kind"] as? String == "survey" {
+            guard surveyReplyAllowed(frame, state: state, reason: reason) else { return nil }
+        } else if state == "surveyed" || !surveyFields.isDisjoint(with: frame.keys) || surveyReasons.contains(reason) {
+            return nil
+        }
+        for key in ["window_frame", "target_frame"] where frame[key] != nil {
+            guard isFrame(frame[key]) else { return nil }
+        }
+        return frame
+    }
+
+    enum Line { case line(Data), end, oversize }
+
+    static func readLine(_ fd: Int32, _ buffer: inout Data, limit: Int) -> Line {
+        while true {
+            if let newline = buffer.firstIndex(of: 0x0A) {
+                let line = Data(buffer[buffer.startIndex..<newline])
+                buffer = Data(buffer[buffer.index(after: newline)...])
+                return line.count > limit ? .oversize : .line(line)
+            }
+            if buffer.count > limit { return .oversize }
+            var chunk = [UInt8](repeating: 0, count: 16384)
+            let count = read(fd, &chunk, chunk.count)
+            if count < 0 && errno == EINTR { continue }
+            if count <= 0 { return .end }
+            buffer.append(contentsOf: chunk[0..<count])
+        }
+    }
+
+    // MARK: Run
+
+    /// The state the relay threads, the signal handler and the deadline share.
+    final class Run: @unchecked Sendable {
+        let epoch: String
+        private let lock = NSLock()
+        private let menuLock = NSLock()
+        private var aborted = false
+        /// No more helper traffic, ever (menu EOF, abort). Terminal.
+        private var revoked = false
+        private var reaped = false
+        private var exitStatus: Int32 = 0
+        private var helperFD: Int32 = -1
+        private var childIn: Int32 = -1
+        private var childPID: pid_t = 0
+        private var actName: String?
+        /// Python is waiting on a helper request (connect, ping, observe, ...).
+        private var helperCalling = false
+        /// Guarded by menuLock.
+        private var menuWritable = true
+        /// Python's own outcome (anything but preview or confirm) began going
+        /// to the menu, delivered or still being written. Guarded by `lock`.
+        private var outcomeClaimed = false
+        /// A spoken stop's terminal frame not yet written: whoever holds
+        /// menuLock next writes it, after the frame it is writing. Guarded by `lock`.
+        private var pendingTerminal: Data?
+        private let menuOut: Int32
+
+        init(epoch: String, menuOut: Int32) { self.epoch = epoch; self.menuOut = menuOut }
+
+        var isAborted: Bool { lock.lock(); defer { lock.unlock() }; return aborted }
+        var helperAllowed: Bool { lock.lock(); defer { lock.unlock() }; return !aborted && !revoked }
+        var clickSent: Bool { lock.lock(); defer { lock.unlock() }; return actName == "click" }
+        var helperBusy: Bool { lock.lock(); defer { lock.unlock() }; return helperCalling }
+
+        /// The helper relay marks the span from connect to reply.
+        func helperCall(_ busy: Bool) { lock.lock(); helperCalling = busy; lock.unlock() }
+
+        func started(child: pid_t, input: Int32) {
+            lock.lock(); childPID = child; childIn = input; let late = aborted; lock.unlock()
+            if late { stopChild() }
+        }
+
+        /// The authenticated helper connection, unless helper traffic was
+        /// already revoked (a connect that raced the menu's EOF or a stop).
+        func adopt(helper fd: Int32) -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            guard !aborted, !revoked else { return false }
+            helperFD = fd
+            return true
+        }
+
+        /// Called before an act is written: from now on a stop is `unknown`.
+        func noteAct(_ name: String) { lock.lock(); actName = name; lock.unlock() }
+
+        /// The relay thread's own end of the helper connection.
+        func dropHelper() {
+            lock.lock(); defer { lock.unlock() }
+            if helperFD >= 0 { shutdown(helperFD, SHUT_RDWR); close(helperFD) }
+            helperFD = -1
+        }
+
+        /// Signal the child only while it is ours and unreaped: waitpid and
+        /// every kill happen under this lock, so the pid cannot have been
+        /// reaped (and reused) in between. Caller holds `lock`.
+        private func signalChildLocked(_ number: Int32) {
+            if childPID > 0 && !reaped { kill(childPID, number) }
+        }
+
+        /// One nonblocking wait. Returns the wait status once Python exited.
+        func reapIfExited() -> Int32? {
+            lock.lock(); defer { lock.unlock() }
+            if reaped { return exitStatus }
+            guard childPID > 0 else { return nil }
+            while true {
+                var status: Int32 = 0
+                let done = waitpid(childPID, &status, WNOHANG)
+                if done == childPID { reaped = true; exitStatus = status; return status }
+                if done == 0 { return nil }
+                if errno == EINTR { continue }
+                // ECHILD or worse: nothing left to wait for or to signal.
+                reaped = true; exitStatus = 1 << 8
+                return exitStatus
+            }
+        }
+
+        /// Python is gone: the helper hears so now, not at process exit.
+        func endHelper() {
+            lock.lock(); defer { lock.unlock() }
+            if helperFD >= 0 { shutdown(helperFD, SHUT_RDWR) }
+        }
+
+        /// One frame to the child's stdin, written in nonblocking pieces so
+        /// that a stalled child can never hold this lock against abort().
+        func writeChild(_ object: [String: Any]) -> Bool {
+            guard var data = try? JSONSerialization.data(withJSONObject: object) else { return false }
+            data.append(0x0A)
+            var sent = 0
+            while sent < data.count {
+                lock.lock()
+                guard !aborted, childIn >= 0 else { lock.unlock(); return false }
+                let count = data.withUnsafeBytes { write(childIn, $0.baseAddress!.advanced(by: sent), data.count - sent) }
+                let failure = errno
+                lock.unlock()
+                if count > 0 { sent += count; continue }
+                if count < 0 && (failure == EAGAIN || failure == EINTR) { usleep(5_000); continue }
+                return false
+            }
+            return true
+        }
+
+        /// The menu closed its input: helper traffic is revoked at once (an
+        /// act being served included), Python reads EOF, and the run ends
+        /// shortly whether or not Python does.
+        func menuInputEnded() {
+            lock.lock()
+            revoked = true
+            if helperFD >= 0 { shutdown(helperFD, SHUT_RDWR) }
+            if childIn >= 0 { close(childIn); childIn = -1 }
+            lock.unlock()
+            DispatchQueue.global().asyncAfter(deadline: .now() + HaejoLive.menuEOFGraceSeconds) { [self] in
+                lock.lock(); let done = reaped; lock.unlock()
+                if !done { abort("menu_closed") }
+            }
+        }
+
+        /// One whole frame to the menu, or none: a partial frame marks the
+        /// output unusable, so nothing can be appended to it.
+        func sendMenu(_ object: [String: Any], final: Bool = false) -> Bool {
+            guard var data = try? JSONSerialization.data(withJSONObject: object) else { return false }
+            data.append(0x0A)
+            let patience: Double = final ? 1 : 5
+            guard menuLock.lock(before: Date().addingTimeInterval(patience)) else { return false }
+            let sent = sendMenuLocked(object, data, final: final, patience: patience)
+            menuLock.unlock()
+            flushPendingTerminal()
+            return sent
+        }
+
+        /// Caller holds menuLock. A non-final frame is refused once the run is
+        /// aborted, and a Python outcome claims its place in the same `lock`
+        /// step, so exactly one of it and a spoken stop ends the run.
+        private func sendMenuLocked(_ object: [String: Any], _ data: Data, final: Bool, patience: Double) -> Bool {
+            guard menuWritable else { return false }
+            if !final {
+                lock.lock()
+                guard !aborted else { lock.unlock(); return false }
+                if let state = object["state"] as? String, state != "preview", state != "confirm" { outcomeClaimed = true }
+                lock.unlock()
+            }
+            guard writeMenuLocked(data, patience: patience) else { return false }
+            if final { menuWritable = false }
+            return true
+        }
+
+        /// Write a spoken stop's terminal frame if one waits and menuLock is
+        /// free now; never waits for the lock. Every menuLock holder calls this
+        /// after unlocking, so a frame left by a stop that found the lock
+        /// taken is written right after the frame that was in progress. A
+        /// frame cut short earlier closed the output: nothing is appended.
+        private func flushPendingTerminal() {
+            lock.lock(); let waiting = pendingTerminal != nil; lock.unlock()
+            guard waiting, menuLock.try() else { return }
+            lock.lock(); let data = pendingTerminal; pendingTerminal = nil; lock.unlock()
+            if let data {
+                if menuWritable { _ = writeMenuLocked(data, patience: 1) }
+                menuWritable = false
+            }
+            menuLock.unlock()
+        }
+
+        /// Caller holds menuLock and has checked menuWritable.
+        private func writeMenuLocked(_ data: Data, patience: Double) -> Bool {
+            let deadline = ProcessInfo.processInfo.systemUptime + patience
+            var sent = 0
+            while sent < data.count {
+                let count = data.withUnsafeBytes { write(menuOut, $0.baseAddress!.advanced(by: sent), data.count - sent) }
+                if count > 0 { sent += count; continue }
+                if count < 0 && (errno == EAGAIN || errno == EINTR)
+                    && ProcessInfo.processInfo.systemUptime < deadline { usleep(2_000); continue }
+                menuWritable = false
+                return false
+            }
+            return true
+        }
+
+        /// The person's spoken stop, taken here rather than queued behind
+        /// Python. Revocation comes first and never waits on the menu: in one
+        /// `lock` step the run is aborted, helper traffic revoked and the
+        /// connection shut down, then EOF and SIGTERM go to Python. Only then
+        /// the terminal frame — `stopped`/user_stop, or `unknown` once an act
+        /// may have been written — is written if menuLock is free, else left
+        /// for the current holder to write right after its frame (bounded by
+        /// its own patience; a frame cut short closes the output and nothing
+        /// is appended). false — nothing done — when Python's outcome already
+        /// claimed the menu (delivered or being written): that stands and
+        /// the frame goes to Python as before. true without a frame when the
+        /// run was already aborted: that abort's frame is the terminal.
+        func userStop() -> Bool {
+            lock.lock()
+            if aborted { lock.unlock(); return true }
+            if outcomeClaimed { lock.unlock(); return false }
+            aborted = true
+            revoked = true
+            if helperFD >= 0 { shutdown(helperFD, SHUT_RDWR) }
+            let object: [String: Any] = ["epoch": epoch, "state": actName != nil ? "unknown" : "stopped",
+                                         "reason": "user_stop"]
+            if var data = try? JSONSerialization.data(withJSONObject: object) {
+                data.append(0x0A)
+                pendingTerminal = data
+            }
+            lock.unlock()
+            stopChild()
+            flushPendingTerminal()
+            return true
+        }
+
+        /// Before the launcher exits: a stop's terminal frame still waiting
+        /// gets its chance, for at most one more second of menu backpressure.
+        func settleMenu() {
+            lock.lock(); let waiting = pendingTerminal != nil; lock.unlock()
+            guard waiting, menuLock.lock(before: Date().addingTimeInterval(1)) else { return }
+            menuLock.unlock()
+            flushPendingTerminal()
+        }
+
+        private func stopChild() {
+            lock.lock()
+            if childIn >= 0 { close(childIn); childIn = -1 }      // EOF first
+            signalChildLocked(SIGTERM)
+            lock.unlock()
+            DispatchQueue.global().asyncAfter(deadline: .now() + HaejoLive.killGraceSeconds) { [self] in
+                lock.lock(); signalChildLocked(SIGKILL); lock.unlock()
+            }
+        }
+
+        /// Invalidate the epoch: helper traffic revoked and the connection
+        /// shut down at once, EOF and SIGTERM to Python, then one static frame
+        /// to the menu — `unknown` if an act may already have been sent.
+        func abort(_ reason: String) {
+            lock.lock()
+            guard !aborted else { lock.unlock(); return }
+            aborted = true
+            revoked = true
+            // shutdown, not close: the relay thread owns and closes the fd, and
+            // a blocked read there returns at once instead of racing a reuse.
+            if helperFD >= 0 { shutdown(helperFD, SHUT_RDWR) }
+            let afterInput = actName != nil
+            lock.unlock()
+            stopChild()
+            _ = sendMenu(["epoch": epoch, "state": afterInput ? "unknown" : "error", "reason": reason], final: true)
+        }
+    }
+
+    /// Run one authenticated directive. Returns the exit status: Python's own,
+    /// or 75 when the run was invalidated.
+    static func run(_ directive: Directive, python: String, environment: [String: String],
+                    connect: @escaping @Sendable () -> Int32?,
+                    helperPeer: @escaping @Sendable (Int32) -> [String: Any]?,
+                    menuIn: Int32 = 0, menuOut: Int32 = 1) -> Int32 {
+        let state = Run(epoch: directive.epoch, menuOut: menuOut)
+        // The menu (or the person) ending this run reaches the child through
+        // us; the child gets these back at their defaults (SETSIGDEF below).
+        // A stop that arrived during startup ends the run before Python exists.
+        guard StopLatch.shared.arm(),
+              StopLatch.shared.register({ state.abort("terminated") }) else { return 75 }
+
+        // Our input blocks; our output never blocks a lock holder.
+        let inputFlags = fcntl(menuIn, F_GETFL), outputFlags = fcntl(menuOut, F_GETFL)
+        guard inputFlags >= 0, outputFlags >= 0,
+              fcntl(menuIn, F_SETFL, inputFlags & ~O_NONBLOCK) >= 0,
+              fcntl(menuOut, F_SETFL, outputFlags | O_NONBLOCK) >= 0,
+              fcntl(menuOut, F_SETNOSIGPIPE, 1) >= 0 else { return 1 }
+
+        // Child-side ends are moved to 10+ so no dup2 below is ever a no-op.
+        func high(_ fd: Int32) -> Int32 {
+            let moved = fcntl(fd, F_DUPFD_CLOEXEC, 10)
+            close(fd)
+            return moved
+        }
+        var pair: [Int32] = [0, 0], input: [Int32] = [0, 0], output: [Int32] = [0, 0]
+        guard socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 else { return 1 }
+        guard pipe(&input) == 0 else { close(pair[0]); close(pair[1]); return 1 }
+        guard pipe(&output) == 0 else { [pair[0], pair[1], input[0], input[1]].forEach { close($0) }; return 1 }
+        let relayEnd = pair[0], childEnd = high(pair[1])
+        let childStdin = high(input[0]), feed = input[1]
+        let drain = output[0], childStdout = high(output[1])
+        var noSigPipe: Int32 = 1
+        for fd in [relayEnd, feed, drain] { _ = fcntl(fd, F_SETFD, FD_CLOEXEC) }
+        let feedFlags = fcntl(feed, F_GETFL)
+        guard childEnd >= 10, childStdin >= 10, childStdout >= 10, feedFlags >= 0,
+              setsockopt(relayEnd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size)) == 0,
+              fcntl(feed, F_SETFL, feedFlags | O_NONBLOCK) >= 0, fcntl(feed, F_SETNOSIGPIPE, 1) >= 0 else {
+            [relayEnd, childEnd, childStdin, feed, drain, childStdout].forEach { if $0 >= 0 { close($0) } }
+            return 1
+        }
+
+        // Exactly fd 0/1/2/3 survive into Python (CLOEXEC_DEFAULT); nothing
+        // of the menu's pipes does, so our end is Python's end too.
+        var actions: posix_spawn_file_actions_t?
+        posix_spawn_file_actions_init(&actions)
+        posix_spawn_file_actions_adddup2(&actions, childStdin, 0)
+        posix_spawn_file_actions_adddup2(&actions, childStdout, 1)
+        if fcntl(2, F_GETFD) >= 0 {
+            posix_spawn_file_actions_addinherit_np(&actions, 2)
+        } else {
+            posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0)
+        }
+        posix_spawn_file_actions_adddup2(&actions, childEnd, 3)
+        var attributes: posix_spawnattr_t?
+        posix_spawnattr_init(&attributes)
+        var defaults = sigset_t(), empty = sigset_t()
+        sigemptyset(&defaults); sigemptyset(&empty)
+        for number in [SIGTERM, SIGINT, SIGHUP, SIGPIPE] { sigaddset(&defaults, number) }
+        posix_spawnattr_setsigdefault(&attributes, &defaults)
+        posix_spawnattr_setsigmask(&attributes, &empty)
+        posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK))
+
+        var childEnvironment = environment
+        childEnvironment["HAEJO_HELPER_FD"] = "3"
+        childEnvironment["HAEJO_LIVE_EPOCH"] = directive.epoch
+        let arguments = [python, "-I", "-B", "-m", "haejo.cli", "live", directive.bundle,
+                         String(directive.pid), String(directive.windowID)]
+        var cArguments = arguments.map { strdup($0) } + [nil]
+        var cEnvironment = childEnvironment.map { strdup("\($0.key)=\($0.value)") } + [nil]
+        var child: pid_t = 0
+        let spawned = posix_spawn(&child, python, &actions, &attributes, &cArguments, &cEnvironment)
+        posix_spawn_file_actions_destroy(&actions)
+        posix_spawnattr_destroy(&attributes)
+        cArguments.forEach { free($0) }; cEnvironment.forEach { free($0) }
+        [childEnd, childStdin, childStdout].forEach { close($0) }
+        guard spawned == 0 else {
+            [relayEnd, feed, drain].forEach { close($0) }
+            return 1
+        }
+        state.started(child: child, input: feed)
+        // This directive's approval, witnessed here, never by Python alone.
+        let consent = Consent()
+
+        // Menu → Python.
+        Thread {
+            var buffer = Data()
+            while true {
+                switch HaejoLive.readLine(menuIn, &buffer, limit: HaejoLive.maxMenuFrameBytes) {
+                case .line(let line):
+                    guard let frame = HaejoLive.menuRequest(line, epoch: directive.epoch) else {
+                        state.abort("menu_frame_refused"); return
+                    }
+                    // A whole spoken stop while Python is still busy with this
+                    // directive — after an earlier final, or before any final
+                    // while a preview waits on the helper (nothing can act
+                    // then) — ends the run here, not after Python's reply. A
+                    // first final with Python idle goes to Python unchanged.
+                    if frame["type"] as? String == "final", HaejoLive.isStopText(frame["text"] as? String ?? ""),
+                       consent.hasFinal || state.helperBusy {
+                        consent.withhold()
+                        if state.userStop() { return }
+                    }
+                    switch frame["type"] as? String {
+                    case "partial"?, "final"?:
+                        consent.noteSpeech(frame["type"] as? String ?? "")
+                        if !state.writeChild(frame) { return }
+                    case "confirm"?:
+                        // A wrong, late or replayed token still reaches Python
+                        // (which says token_invalid), but withholds for good.
+                        let token = frame["token"] as? String ?? ""
+                        let valid = consent.checkConfirm(token)
+                        if !state.writeChild(frame) { consent.withhold(); return }
+                        if valid { consent.approve(token) }
+                    default:
+                        if !state.writeChild(frame) { return }
+                    }
+                case .oversize:
+                    state.abort("menu_frame_refused"); return
+                case .end:
+                    state.menuInputEnded(); return
+                }
+            }
+        }.start()
+
+        // Python → menu.
+        let forwarded = DispatchSemaphore(value: 0)
+        Thread {
+            defer { close(drain); forwarded.signal() }
+            var buffer = Data()
+            while true {
+                switch HaejoLive.readLine(drain, &buffer, limit: HaejoLive.maxReplyFrameBytes) {
+                case .line(let line):
+                    // A click's receipt is never observed here: after one,
+                    // Python may say dispatched or unknown, never verified.
+                    guard let frame = HaejoLive.pythonReply(line, epoch: directive.epoch),
+                          !(frame["state"] as? String == "verified" && state.clickSent),
+                          consent.replyAllowed(frame) else {
+                        state.abort("python_frame_refused"); return
+                    }
+                    // Recorded before the write: the menu may answer at once.
+                    // A failed write aborts the run below anyway.
+                    if frame["state"] as? String == "confirm" { consent.noteCard(frame) }
+                    if !state.sendMenu(frame) {
+                        if !state.isAborted { state.abort("menu_unwritable") }
+                        return
+                    }
+                case .oversize:
+                    state.abort("python_frame_refused"); return
+                case .end:
+                    return
+                }
+            }
+        }.start()
+
+        // Python ↔ helper, through the live gate.
+        Thread {
+            let gate = Gate(directive, consent: consent)
+            var fromChild = Data(), fromHelper = Data()
+            var helperFD: Int32 = -1, helperGone = false
+            func fail(_ code: String, _ effect: String) {
+                state.helperCall(false)
+                gate.close()
+                if helperFD >= 0 { state.dropHelper(); helperFD = -1 }
+                helperGone = true
+                writeJSONLine(relayEnd, ["type": "error", "error": code, "effect": effect])
+            }
+            while let msg = readJSONLine(relayEnd, &fromChild) {
+                let type = msg["type"] as? String ?? ""
+                let decision = gate.admit(msg)
+                guard case .forward(let request) = decision else {
+                    // A static code only: nothing of the request is echoed.
+                    // The gate is closed now; so is the helper connection.
+                    var code = "rejected_by_launcher"
+                    if case .refuse(let why) = decision { code = why }
+                    if helperFD >= 0 { state.dropHelper(); helperFD = -1 }
+                    helperGone = true
+                    writeJSONLine(relayEnd, ["type": "error", "error": code, "effect": "not_started"])
+                    continue
+                }
+                guard !helperGone, state.helperAllowed else {
+                    fail("helper_unavailable", "not_started"); continue
+                }
+                state.helperCall(true)
+                if helperFD < 0 {
+                    guard let fd = connect() else { fail("helper_unavailable", "not_started"); continue }
+                    guard state.adopt(helper: fd) else { close(fd); fail("helper_unavailable", "not_started"); continue }
+                    helperFD = fd
+                    // The helper proves it enforces live before anything of
+                    // this directive reaches it.
+                    writeJSONLine(fd, ["type": "ping"])
+                    guard let pong = readJSONLine(fd, &fromHelper), pong["type"] as? String == "pong",
+                          gate.accept(to: "ping", pong) else {
+                        fail("helper_live_unavailable", "not_started"); continue
+                    }
+                }
+                if type == "act" { state.noteAct((request["action"] as? [String: Any])?["name"] as? String ?? "act") }
+                // A revocation after this point shuts the socket down, so the
+                // write or the read below fails rather than reaching the helper.
+                writeJSONLine(helperFD, request)
+                guard let reply = readJSONLine(helperFD, &fromHelper) else {
+                    // Sent, unanswered: may have happened. Never reconnected.
+                    fail("helper_unavailable", "unknown"); continue
+                }
+                state.helperCall(false)
+                guard gate.accept(to: type, reply) else {
+                    fail("helper_live_unavailable", type == "act" ? "unknown" : "not_started"); continue
+                }
+                var answer = reply
+                if type == "ping", reply["type"] as? String == "pong" {
+                    if let peer = helperPeer(helperFD) { answer["helper_peer"] = peer }
+                    answer["launcher_capabilities"] = gate.launcherCapabilities
+                }
+                writeJSONLine(relayEnd, answer)
+            }
+            if helperFD >= 0 { state.dropHelper() }
+            close(relayEnd)
+        }.start()
+
+        DispatchQueue.global().asyncAfter(deadline: .now() + lifetimeSeconds) { state.abort("deadline") }
+
+        var status: Int32 = 0
+        while true {
+            if let exited = state.reapIfExited() { status = exited; break }
+            _ = CFRunLoopRunInMode(CFRunLoopMode.defaultMode, 0.05, false)
+        }
+        state.endHelper()
+        // Whatever Python wrote before it left still reaches the menu.
+        _ = forwarded.wait(timeout: .now() + 1)
+        state.settleMenu()
+        if state.isAborted { return 75 }
+        return (status & 0x7F) == 0 ? (status >> 8) & 0xFF : 1
+    }
+}
+// MARK: - End of live directive

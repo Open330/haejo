@@ -80,7 +80,11 @@ class MemoryPageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             (folder/'run.py').write_text('import sys\nsys.path.insert(0, %r)\nfrom haejo.memory import main, MemoryStore\nsys.exit(main(sys.argv[1:], store=MemoryStore(%r)))\n' % (str(ROOT), str(folder/'Memory')))
-            (folder/'ActivityCenter.swift').write_text((ROOT/'setup/ActivityCenter.swift').read_text().replace('private ', ''))
+            source = (ROOT/'setup/ActivityCenter.swift').read_text()
+            raise_window = 'showWindow(nil); window?.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps:true)'
+            self.assertEqual(1, source.count(raise_window))
+            # Keep the check headless: the copy navigates exactly like the app but never shows or activates a window.
+            (folder/'ActivityCenter.swift').write_text(source.replace(raise_window, '_ = window').replace('private ', ''))
             (folder/'main.swift').write_text(r'''
 import AppKit
 let app = NSApplication.shared; app.setActivationPolicy(.prohibited)
@@ -107,13 +111,13 @@ try! "CLI에서 수정한 메모리".write(toFile:source, atomically:true, encod
 let changed = try! runner(["memory","set","--file",source,"--revision",current["revision"] as! String,"--json"])
 assert(changed.0 == 0)
 let external = try! JSONSerialization.jsonObject(with:changed.1) as! [String:Any]
-center.present(settings:true); center.presentMemory(); pump()
+center.presentSettings(.general); assert(center.page == .general); center.presentMemory(); pump()
 assert(page.editor.string == "CLI에서 수정한 메모리")
 assert(try! runner(["memory","clear","--revision",external["revision"] as! String,"--json"]).0 == 0)
 page.editor.string = "보존할 초안"; page.saveMemory(); pump()
 assert(page.status.stringValue.contains("다른 곳에서 변경"))
 assert(page.editor.string == "보존할 초안" && page.dirty)
-center.present(settings:true); center.presentMemory(); pump()
+center.presentSettings(.general); assert(center.page == .general); center.presentMemory(); pump()
 assert(page.editor.string == "보존할 초안")
 page.editor.string = "CLI에서 수정한 메모리"; page.reload(); pump()
 assert(page.editor.string.isEmpty)

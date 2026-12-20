@@ -377,21 +377,44 @@ private final class ActivityBackground: NSView {
     override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); needsDisplay = true }
 }
 private final class ActivityCard: NSStackView {
+    var isJumpDestination = false { didSet { needsDisplay = true } }
+
     override var wantsUpdateLayer: Bool { true }
-    override func updateLayer() { effectiveAppearance.performAsCurrentDrawingAppearance { layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor } }
+    override func updateLayer() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
+            layer?.borderWidth = isJumpDestination ? 2 : 0
+            layer?.borderColor = NSColor.controlAccentColor.cgColor
+        }
+    }
     override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); needsDisplay = true }
 }
 private final class ActivityNavigationButton: NSButton {
+    func iconRect(for size: NSSize) -> NSRect {
+        let slot = NSRect(x: 10, y: bounds.midY - 9, width: 18, height: 18)
+        guard size.width > 0, size.height > 0 else { return .zero }
+        let scale = min(slot.width / size.width, slot.height / size.height)
+        let width = size.width * scale
+        let height = size.height * scale
+        return NSRect(x: slot.midX - width / 2, y: slot.midY - height / 2, width: width, height: height)
+    }
+
     override func draw(_ dirtyRect: NSRect) {
-        let color: NSColor = state == .on ? .controlAccentColor : .labelColor
-        if state == .on || isHighlighted {
-            NSColor.controlAccentColor.withAlphaComponent(state == .on ? 0.12 : 0.06).setFill()
+        let selected = state == .on
+        let color = NSColor.labelColor
+        if selected || isHighlighted {
+            NSColor.controlAccentColor.withAlphaComponent(selected ? 0.12 : 0.06).setFill()
             NSBezierPath(roundedRect:bounds,xRadius:8,yRadius:8).fill()
         }
-        let symbol = image?.withSymbolConfiguration(NSImage.SymbolConfiguration(paletteColors:[color])) ?? image
-        symbol?.draw(in:NSRect(x:12,y:(bounds.height-16)/2,width:16,height:16),from:.zero,operation:.sourceOver,fraction:1,respectFlipped:true,hints:nil)
+        let style = NSImage.SymbolConfiguration(pointSize: 15, weight: .medium, scale: .medium)
+            .applying(.init(paletteColors: [color]))
+        if let symbol = image?.withSymbolConfiguration(style) ?? image {
+            symbol.draw(in: iconRect(for: symbol.size), from: .zero, operation: .sourceOver,
+                        fraction: 1, respectFlipped: true, hints: nil)
+        }
         let paragraph = NSMutableParagraphStyle(); paragraph.lineBreakMode = .byTruncatingTail
-        (title as NSString).draw(in:NSRect(x:36,y:(bounds.height-17)/2,width:bounds.width-48,height:18),withAttributes:[.font:NSFont.systemFont(ofSize:13,weight:.medium),.foregroundColor:color,.paragraphStyle:paragraph])
+        let font = NSFont.systemFont(ofSize: 13, weight: selected ? .semibold : .medium)
+        (title as NSString).draw(in:NSRect(x:36,y:(bounds.height-17)/2,width:bounds.width-48,height:18),withAttributes:[.font:font,.foregroundColor:color,.paragraphStyle:paragraph])
     }
 }
 
@@ -446,7 +469,7 @@ private func activityLabel(_ text: String, _ size: CGFloat = 13, _ weight: NSFon
     return field
 }
 
-final class ActivityCenter: NSWindowController, NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate, NSSplitViewDelegate, NSTabViewDelegate {
+final class ActivityCenter: NSWindowController, NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate, NSSplitViewDelegate {
     let store: ActivityStore
     var onPermissionsSelected: (() -> Void)?
     var onClose: (() -> Void)?
@@ -460,15 +483,13 @@ final class ActivityCenter: NSWindowController, NSWindowDelegate, NSTableViewDat
     private let summary = activityLabel("불러오는 중…", 12, secondary:true)
     private let detail = ActivityDocumentStack()
     private let history = NSStackView()
-    enum SettingsTab: String { case general, permissions, vault }
+    enum SettingsSection { case general, permissions, vault }
     private let settings = ActivityDocumentStack()
-    private let settingsPage = NSView()
-    private let settingsTabs = NSTabView()
-    private let settingsNavigation = NSSegmentedControl(
-        labels: ["일반", "권한·에이전트 연결", "Vault·로그인 위임"], trackingMode: .selectOne, target: nil, action: nil
-    )
-    private let permissionsTab = NSTabViewItem(identifier: SettingsTab.permissions.rawValue)
-    private let vaultTab = NSTabViewItem(identifier: SettingsTab.vault.rawValue)
+    private let generalPane = NSView()
+    private weak var generalScroll: NSScrollView?
+    private let moreSettings = NSButton(title: "아래 설정 보기", target: nil, action: nil)
+    private let permissionsPane = NSView()
+    private let vaultPane = NSView()
     private let content = NSView()
     private let split = NSSplitView()
     private let status = activityLabel("상태 확인 중", 11, secondary:true)
@@ -483,12 +504,14 @@ final class ActivityCenter: NSWindowController, NSWindowDelegate, NSTableViewDat
     private let helperIdle = NSPopUpButton(frame:.zero,pullsDown:false)
     private let retention = NSPopUpButton(frame:.zero,pullsDown:false)
     private let historyButton = ActivityNavigationButton()
-    private let settingsButton = ActivityNavigationButton()
+    private let generalButton = ActivityNavigationButton()
+    private let permissionsButton = ActivityNavigationButton()
+    private let vaultButton = ActivityNavigationButton()
     private let flowsButton = ActivityNavigationButton()
     let flowPage: FlowLibraryPage
     let memoryPage: MemoryPage
     private let memoryButton = ActivityNavigationButton()
-    private enum Page { case history, flows, memory, settings }
+    private enum Page { case history, flows, memory, general, permissions, vault }
     private var page = Page.history
     private var credentialCenter: CredentialCenter?
     private var allRecords: [ActivityGroup] = []
@@ -497,7 +520,6 @@ final class ActivityCenter: NSWindowController, NSWindowDelegate, NSTableViewDat
     private var timer: Timer?
     private var loading = false
     private let refreshAutomatically: Bool
-    private var isSettings = false
     private var currentSettings = HaejoPreferences()
     private var rendered: ActivityGroup?
     private let dateFormatter: DateFormatter = { let f = DateFormatter(); f.dateStyle = .medium; f.timeStyle = .short; return f }()
@@ -534,18 +556,39 @@ final class ActivityCenter: NSWindowController, NSWindowDelegate, NSTableViewDat
         let logo = NSImageView(); logo.image = NSImage(contentsOf:Bundle.main.url(forResource:"haejo-app", withExtension:"icns") ?? URL(fileURLWithPath:"/nonexistent"))
         logo.imageScaling = .scaleProportionallyUpOrDown; logo.widthAnchor.constraint(equalToConstant:32).isActive = true; logo.heightAnchor.constraint(equalToConstant:32).isActive = true
         let brandRow = NSStackView(views:[logo,brand]); brandRow.spacing = 8
-        historyButton.title = "실행 기록"; historyButton.image = NSImage(systemSymbolName:"clock.arrow.circlepath", accessibilityDescription:nil)
-        settingsButton.title = "설정"; settingsButton.image = NSImage(systemSymbolName:"slider.horizontal.3", accessibilityDescription:nil)
-        memoryButton.title = "메모리"; memoryButton.image = NSImage(systemSymbolName:"book", accessibilityDescription:nil)
-        memoryButton.setAccessibilityIdentifier("haejo.activity.memory")
-        flowsButton.title = "저장된 Flow"; flowsButton.image = NSImage(systemSymbolName:"square.stack.3d.up", accessibilityDescription:nil)
-        flowsButton.setAccessibilityIdentifier("haejo.activity.flows")
-        for b in [historyButton,flowsButton,memoryButton,settingsButton] { b.font = .systemFont(ofSize:13,weight:.medium); b.target = self; b.action = #selector(navigate(_:)); b.bezelStyle = .rounded; b.isBordered = false; b.setButtonType(.pushOnPushOff); b.wantsLayer = true; b.layer?.cornerRadius = 8; b.imagePosition = .imageLeading; b.alignment = .left; b.widthAnchor.constraint(equalToConstant:176).isActive = true; b.heightAnchor.constraint(equalToConstant:38).isActive = true }
-        historyButton.setAccessibilityIdentifier("haejo.activity.history"); settingsButton.setAccessibilityIdentifier("haejo.activity.settings")
-        let tagline = activityLabel("에이전트의 작업 공간",11,secondary:true)
-        let spacer = NSView(); spacer.setContentHuggingPriority(.init(1),for:.vertical)
-        let side = column([brandRow,tagline,historyButton,flowsButton,memoryButton,settingsButton,spacer,status])
-        side.spacing = 8; side.setCustomSpacing(24,after:tagline)
+        let links: [(ActivityNavigationButton, String, String, String)] = [
+            (historyButton, "실행 기록", "clock.arrow.circlepath", "haejo.activity.history"),
+            (flowsButton, "저장된 Flow", "square.stack.3d.up", "haejo.activity.flows"),
+            (memoryButton, "메모리", "book", "haejo.activity.memory"),
+            (generalButton, "일반", "slider.horizontal.3", "haejo.activity.settings"),
+            (permissionsButton, "권한·에이전트 연결", "checkmark.shield", "haejo.settings.permissions"),
+            (vaultButton, "Vault·로그인 위임", "key", "haejo.settings.vault")
+        ]
+        for (button, title, icon, identifier) in links {
+            button.title = title
+            button.image = NSImage(systemSymbolName: icon, accessibilityDescription: nil)
+            button.setAccessibilityIdentifier(identifier)
+            button.font = .systemFont(ofSize: 13, weight: .medium)
+            button.target = self
+            button.action = #selector(navigate(_:))
+            button.bezelStyle = .rounded
+            button.isBordered = false
+            button.setButtonType(.pushOnPushOff)
+            button.wantsLayer = true
+            button.layer?.cornerRadius = 8
+            button.imagePosition = .imageLeading
+            button.alignment = .left
+            button.widthAnchor.constraint(equalToConstant: 176).isActive = true
+            button.heightAnchor.constraint(equalToConstant: 38).isActive = true
+        }
+        let tagline = activityLabel("에이전트의 작업 공간", 11, secondary: true)
+        let settingsLabel = activityLabel("설정", 11, .semibold, secondary: true)
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.init(1), for: .vertical)
+        let side = column([brandRow, tagline, historyButton, flowsButton, memoryButton,
+                           settingsLabel, generalButton, permissionsButton, vaultButton, spacer, status], spacing: 4)
+        side.setCustomSpacing(20, after: tagline)
+        side.setCustomSpacing(18, after: memoryButton)
         status.preferredMaxLayoutWidth = 176
         status.widthAnchor.constraint(lessThanOrEqualToConstant:176).isActive = true
         sidebar.addSubview(side); side.translatesAutoresizingMaskIntoConstraints = false
@@ -553,7 +596,9 @@ final class ActivityCenter: NSWindowController, NSWindowDelegate, NSTableViewDat
         root.addSubview(sidebar); root.addSubview(content)
         for v in [sidebar,content] { v.translatesAutoresizingMaskIntoConstraints = false }
         NSLayoutConstraint.activate([sidebar.leadingAnchor.constraint(equalTo:root.leadingAnchor),sidebar.topAnchor.constraint(equalTo:root.topAnchor),sidebar.bottomAnchor.constraint(equalTo:root.bottomAnchor),sidebar.widthAnchor.constraint(equalToConstant:208),content.leadingAnchor.constraint(equalTo:sidebar.trailingAnchor),content.trailingAnchor.constraint(equalTo:root.trailingAnchor),content.topAnchor.constraint(equalTo:root.topAnchor),content.bottomAnchor.constraint(equalTo:root.bottomAnchor)])
-        buildHistory(); buildSettings()
+        buildHistory()
+        buildSettings()
+        for pane in [generalPane, permissionsPane, vaultPane] { pin(pane, into: content) }
         flowPage.window = window; pin(flowPage.view,into:content); flowPage.view.isHidden = true
         memoryPage.window = window; pin(memoryPage.view,into:content); memoryPage.view.isHidden = true
         navigate(historyButton)
@@ -562,6 +607,34 @@ final class ActivityCenter: NSWindowController, NSWindowDelegate, NSTableViewDat
         container.addSubview(view); view.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([view.leadingAnchor.constraint(equalTo:container.leadingAnchor,constant:inset),view.trailingAnchor.constraint(equalTo:container.trailingAnchor,constant:-inset),view.topAnchor.constraint(equalTo:container.topAnchor,constant:inset),view.bottomAnchor.constraint(equalTo:container.bottomAnchor,constant:-inset)])
     }
+    private func settingsBody(in pane: NSView, title: String, width: CGFloat? = nil) -> NSView {
+        let heading = activityLabel(title, 24, .semibold)
+        let body = NSView()
+        for view in [heading, body] {
+            pane.addSubview(view)
+            view.translatesAutoresizingMaskIntoConstraints = false
+        }
+        NSLayoutConstraint.activate([
+            heading.topAnchor.constraint(equalTo: pane.topAnchor),
+            heading.leadingAnchor.constraint(equalTo: body.leadingAnchor),
+            heading.trailingAnchor.constraint(lessThanOrEqualTo: pane.trailingAnchor, constant: -16),
+            body.topAnchor.constraint(equalTo: heading.bottomAnchor, constant: 14),
+            body.bottomAnchor.constraint(equalTo: pane.bottomAnchor)
+        ])
+        if let width {
+            NSLayoutConstraint.activate([
+                body.widthAnchor.constraint(equalToConstant: width),
+                body.centerXAnchor.constraint(equalTo: pane.centerXAnchor)
+            ])
+        } else {
+            NSLayoutConstraint.activate([
+                body.leadingAnchor.constraint(equalTo: pane.leadingAnchor, constant: 16),
+                body.trailingAnchor.constraint(equalTo: pane.trailingAnchor, constant: -16)
+            ])
+        }
+        return body
+    }
+
     private func buildHistory() {
         history.orientation = .vertical; history.alignment = .leading; history.spacing = 16
         let refresh = button("새로고침", "arrow.clockwise", #selector(refresh))
@@ -659,131 +732,132 @@ final class ActivityCenter: NSWindowController, NSWindowDelegate, NSTableViewDat
         let uninstall = settingsCard("Haejo 제거",
             "이 설치가 만든 haejo 명령·스킬 연결을 지우고 Haejo.app을 휴지통으로 옮깁니다. 실행 기록과 Flow는 고를 때만 함께 지웁니다.",
             uninstallButton)
-        settings.edgeInsets = NSEdgeInsets(top:16,left:16,bottom:16,right:16)
+        settings.edgeInsets = NSEdgeInsets(top:0,left:0,bottom:16,right:0)
         for card in cards {
             settings.addArrangedSubview(card)
-            card.widthAnchor.constraint(equalTo: settings.widthAnchor, constant: -32).isActive = true
+            card.widthAnchor.constraint(equalTo: settings.widthAnchor).isActive = true
         }
         if let lastCard = cards.last { settings.setCustomSpacing(24, after: lastCard) }
         settings.addArrangedSubview(uninstall)
-        uninstall.widthAnchor.constraint(equalTo: settings.widthAnchor, constant: -32).isActive = true
+        uninstall.widthAnchor.constraint(equalTo: settings.widthAnchor).isActive = true
         settings.addArrangedSubview(activityLabel("Haejo · " + (Bundle.main.object(forInfoDictionaryKey:"HaejoReleaseTag") as? String ?? "개발 버전"),11,secondary:true))
-        let scroll = NSScrollView(); scroll.hasVerticalScroller = true; scroll.autohidesScrollers = true; scroll.drawsBackground = false; scroll.contentView.drawsBackground = false
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = true
+        scroll.scrollerStyle = .legacy
+        scroll.autohidesScrollers = false
+        scroll.drawsBackground = false
+        scroll.contentView.drawsBackground = false
         settings.translatesAutoresizingMaskIntoConstraints = false; scroll.documentView = settings
+        generalScroll = scroll
         settings.widthAnchor.constraint(equalTo:scroll.contentView.widthAnchor).isActive = true
-        let general = NSTabViewItem(identifier: SettingsTab.general.rawValue)
-        general.label = "일반"
-        let generalPane = NSView()
+        moreSettings.target = self
+        moreSettings.action = #selector(scrollToMoreSettings)
+        moreSettings.bezelStyle = .rounded
+        moreSettings.setAccessibilityIdentifier("haejo.settings.scroll-more")
+        scroll.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(updateMoreSettings),
+            name: NSView.boundsDidChangeNotification, object: scroll.contentView)
+        let body = settingsBody(in: generalPane, title: "일반")
         let divider = NSBox()
         divider.boxType = .separator
-        for subview in [scroll, divider, saveStatus] {
-            generalPane.addSubview(subview)
+        for subview in [scroll, divider, saveStatus, moreSettings] {
+            body.addSubview(subview)
             subview.translatesAutoresizingMaskIntoConstraints = false
         }
         NSLayoutConstraint.activate([
-            scroll.topAnchor.constraint(equalTo: generalPane.topAnchor),
-            scroll.leadingAnchor.constraint(equalTo: generalPane.leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: generalPane.trailingAnchor),
+            scroll.topAnchor.constraint(equalTo: body.topAnchor),
+            scroll.leadingAnchor.constraint(equalTo: body.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: body.trailingAnchor),
             divider.topAnchor.constraint(equalTo: scroll.bottomAnchor),
-            divider.leadingAnchor.constraint(equalTo: generalPane.leadingAnchor, constant: 16),
-            divider.trailingAnchor.constraint(equalTo: generalPane.trailingAnchor, constant: -16),
+            divider.leadingAnchor.constraint(equalTo: body.leadingAnchor),
+            divider.trailingAnchor.constraint(equalTo: body.trailingAnchor),
             saveStatus.topAnchor.constraint(equalTo: divider.bottomAnchor, constant: 8),
             saveStatus.leadingAnchor.constraint(equalTo: divider.leadingAnchor),
-            saveStatus.trailingAnchor.constraint(equalTo: divider.trailingAnchor),
-            saveStatus.bottomAnchor.constraint(equalTo: generalPane.bottomAnchor, constant: -4)
+            saveStatus.trailingAnchor.constraint(lessThanOrEqualTo: moreSettings.leadingAnchor, constant: -12),
+            saveStatus.bottomAnchor.constraint(equalTo: body.bottomAnchor, constant: -4),
+            moreSettings.centerYAnchor.constraint(equalTo: saveStatus.centerYAnchor),
+            moreSettings.trailingAnchor.constraint(equalTo: body.trailingAnchor)
         ])
-        general.view = generalPane
-        permissionsTab.label = "권한·에이전트 연결"
-        vaultTab.label = "Vault·로그인 위임"
-        for tab in [general, permissionsTab, vaultTab] { settingsTabs.addTabViewItem(tab) }
-        settingsTabs.tabViewType = .noTabsNoBorder
-        settingsTabs.delegate = self
-        settingsNavigation.segmentStyle = .rounded
-        settingsNavigation.selectedSegment = 0
-        settingsNavigation.target = self
-        settingsNavigation.action = #selector(changeSettingsTab(_:))
-        settingsNavigation.setAccessibilityLabel("설정 탭")
-        settingsPage.addSubview(settingsNavigation)
-        settingsPage.addSubview(settingsTabs)
-        settingsNavigation.translatesAutoresizingMaskIntoConstraints = false
-        settingsTabs.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            settingsNavigation.topAnchor.constraint(equalTo: settingsPage.topAnchor),
-            settingsNavigation.leadingAnchor.constraint(equalTo: settingsPage.leadingAnchor),
-            settingsTabs.topAnchor.constraint(equalTo: settingsNavigation.bottomAnchor, constant: 12),
-            settingsTabs.leadingAnchor.constraint(equalTo: settingsPage.leadingAnchor),
-            settingsTabs.trailingAnchor.constraint(equalTo: settingsPage.trailingAnchor),
-            settingsTabs.bottomAnchor.constraint(equalTo: settingsPage.bottomAnchor)
-        ])
-        pin(settingsPage, into: content)
-        settingsPage.isHidden = true
     }
-    @objc private func changeSettingsTab(_ sender: NSSegmentedControl) {
-        settingsTabs.selectTabViewItem(at: sender.selectedSegment)
+
+    @objc private func updateMoreSettings() {
+        guard let clip = generalScroll?.contentView else { return }
+        moreSettings.isHidden = clip.bounds.maxY >= settings.bounds.maxY - 1
     }
-    var isShowingPermissions: Bool {
-        page == .settings && settingsTabs.selectedTabViewItem === permissionsTab
+
+    @objc private func scrollToMoreSettings() {
+        guard let scroll = generalScroll else { return }
+        let clip = scroll.contentView
+        let visible = clip.bounds
+        let next = settings.arrangedSubviews.first { $0.frame.minY > visible.minY + 1 && $0.frame.maxY > visible.maxY }
+        let lastOffset = max(0, settings.bounds.height - visible.height)
+        let y = min(next?.frame.minY ?? visible.maxY, lastOffset)
+        clip.scroll(to: NSPoint(x: visible.minX, y: y))
+        scroll.reflectScrolledClipView(clip)
     }
-    func installPermissionsView(_ view: NSView) {
-        permissionsTab.view = view
+
+    var isShowingPermissions: Bool { page == .permissions }
+
+    func installPermissionsView(_ view: NSView, width: CGFloat? = nil) {
+        pin(view, into: settingsBody(in: permissionsPane, title: "권한·에이전트 연결", width: width), inset: 0)
     }
-    func selectSettingsTab(_ tab: SettingsTab) {
-        // Select before showing the settings page so only the destination loads.
-        let changed = (settingsTabs.selectedTabViewItem?.identifier as? String) != tab.rawValue
-        settingsTabs.selectTabViewItem(withIdentifier: tab.rawValue)
-        if page != .settings || !changed { navigate(settingsButton) }
-    }
-    func tabView(_ tabView: NSTabView, willSelect tabViewItem: NSTabViewItem?) {
-        if tabView.selectedTabViewItem === vaultTab { credentialCenter?.clearSecret() }
-        if tabViewItem === vaultTab && credentialCenter == nil {
-            let center = CredentialCenter()
-            vaultTab.view = center.view
-            credentialCenter = center
+
+    func selectSettingsSection(_ section: SettingsSection) {
+        switch section {
+        case .general: navigate(generalButton)
+        case .permissions: navigate(permissionsButton)
+        case .vault: navigate(vaultButton)
         }
     }
-    func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) {
-        if let tabViewItem { settingsNavigation.selectedSegment = tabView.indexOfTabViewItem(tabViewItem) }
-        if page == .settings { refreshSettingsTab() }
-    }
-    private func refreshSettingsTab() {
-        switch settingsTabs.selectedTabViewItem?.identifier as? String {
-        case SettingsTab.permissions.rawValue: onPermissionsSelected?()
-        case SettingsTab.vault.rawValue: if refreshAutomatically { credentialCenter?.reload() }
-        default: loadSettings()
-        }
-    }
+
     @objc private func navigate(_ sender: NSButton) {
-        if page == .settings && sender !== settingsButton { credentialCenter?.clearSecret() }
-        page = sender === settingsButton ? .settings : sender === flowsButton ? .flows : sender === memoryButton ? .memory : .history
-        isSettings = page == .settings
-        history.isHidden = page != .history
-        flowPage.view.isHidden = page != .flows
-        memoryPage.view.isHidden = page != .memory
-        memoryButton.state = page == .memory ? .on : .off
-        settingsPage.isHidden = !isSettings
-        historyButton.state = page == .history ? .on : .off; settingsButton.state = isSettings ? .on : .off
-        flowsButton.state = page == .flows ? .on : .off
-        for b in [historyButton,flowsButton,memoryButton,settingsButton] { b.contentTintColor = b.state == .on ? .controlAccentColor : .labelColor; b.needsDisplay = true }
+        let pages: [(ActivityNavigationButton, Page, NSView)] = [
+            (historyButton, .history, history), (flowsButton, .flows, flowPage.view),
+            (memoryButton, .memory, memoryPage.view), (generalButton, .general, generalPane),
+            (permissionsButton, .permissions, permissionsPane), (vaultButton, .vault, vaultPane)
+        ]
+        guard let next = pages.first(where: { $0.0 === sender })?.1 else { return }
+        if page == .vault && next != .vault { credentialCenter?.leavePage() }
+        page = next
+        for (button, destination, pane) in pages {
+            let selected = destination == page
+            pane.isHidden = !selected
+            button.state = selected ? .on : .off
+            button.contentTintColor = selected ? .controlAccentColor : .labelColor
+            button.needsDisplay = true
+        }
         switch page {
-        case .memory: if refreshAutomatically { memoryPage.refreshIfClean() }
-        case .settings: refreshSettingsTab()
+        case .memory:
+            if refreshAutomatically { memoryPage.refreshIfClean() }
+        case .general:
+            loadSettings()
+        case .permissions:
+            onPermissionsSelected?()
+        case .vault:
+            if credentialCenter == nil {
+                let center = CredentialCenter()
+                credentialCenter = center
+                pin(center.view, into: settingsBody(in: vaultPane, title: "Vault·로그인 위임"), inset: 0)
+            }
+            if refreshAutomatically { credentialCenter?.loadLists() }
         case .flows:
             window?.contentView?.layoutSubtreeIfNeeded()
-            if flowPage.split.subviews[0].frame.width < 240 { flowPage.split.setPosition(300,ofDividerAt:0) }
+            if flowPage.split.subviews[0].frame.width < 240 { flowPage.split.setPosition(300, ofDividerAt: 0) }
             if refreshAutomatically { flowPage.reload() }
-        case .history: if refreshAutomatically { refresh() }
+        case .history:
+            if refreshAutomatically { refresh() }
         }
     }
     func presentFlows() {
         navigate(flowsButton)
-        showWindow(nil); window?.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps:true)
-    }
-    func present(settings: Bool = false) {
-        navigate(settings ? settingsButton : historyButton)
         bringForward()
     }
-    func presentSettings(_ tab: SettingsTab) {
-        selectSettingsTab(tab)
+    func present() {
+        navigate(historyButton)
+        bringForward()
+    }
+    func presentSettings(_ section: SettingsSection) {
+        selectSettingsSection(section)
         bringForward()
     }
     private func bringForward() {
@@ -792,9 +866,18 @@ final class ActivityCenter: NSWindowController, NSWindowDelegate, NSTableViewDat
     }
     func presentMemory() {
         navigate(memoryButton)
-        showWindow(nil); window?.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps:true)
+        bringForward()
     }
-    func presentCurrent() { if page == .memory { presentMemory() } else if page == .flows { presentFlows() } else { present(settings:isSettings) } }
+    func presentCurrent() {
+        switch page {
+        case .history: present()
+        case .flows: presentFlows()
+        case .memory: presentMemory()
+        case .general: presentSettings(.general)
+        case .permissions: presentSettings(.permissions)
+        case .vault: presentSettings(.vault)
+        }
+    }
     func updateStatus(_ text: String) { status.stringValue = text }
     @objc func refresh() {
         guard !loading else { return }; loading = true
@@ -1039,7 +1122,7 @@ final class ActivityCenter: NSWindowController, NSWindowDelegate, NSTableViewDat
     func snapshot(to directory: URL, settingsPage: Bool = false, flowsPage: Bool = false, memoryPage: Bool = false, size: NSSize = NSSize(width:1060,height:700)) throws {
         try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)
         allRecords = try store.groups(); currentSettings = (try? store.preferences()) ?? HaejoPreferences(); applyFilter()
-        navigate(settingsPage ? settingsButton : flowsPage ? flowsButton : memoryPage ? memoryButton : historyButton)
+        navigate(settingsPage ? generalButton : flowsPage ? flowsButton : memoryPage ? memoryButton : historyButton)
         window?.setContentSize(size)
         guard let view = window?.contentView else { return }
         view.layoutSubtreeIfNeeded()
@@ -1063,7 +1146,7 @@ final class ActivityCenter: NSWindowController, NSWindowDelegate, NSTableViewDat
     func splitView(_ splitView: NSSplitView, constrainMaxCoordinate proposedMaximumPosition: CGFloat, ofSubviewAt dividerIndex: Int) -> CGFloat { min(380,splitView.bounds.width-300) }
     func windowDidResize(_ notification: Notification) { let record = rendered; rendered = nil; showDetail(record); if page == .flows { flowPage.layoutDetail() } }
     func windowWillClose(_ notification: Notification) {
-        credentialCenter?.clearSecret()
+        credentialCenter?.leavePage()
         timer?.invalidate()
         timer = nil
         onClose?()
@@ -1083,13 +1166,26 @@ final class CredentialPlanDrop: NSView {
     }
 }
 
-final class CredentialCenter: NSObject, NSTabViewDelegate {
+private final class CredentialProviderPicker: NSPopUpButton {
+    var moveFocus: ((Bool) -> Bool)?
+
+    override func keyDown(with event: NSEvent) {
+        let key = event.charactersIgnoringModifiers
+        let flags = event.modifierFlags
+        if (key == "\t" || key == "\u{19}"),
+           flags.intersection([.command, .control, .option]).isEmpty,
+           moveFocus?(flags.contains(.shift)) == true { return }
+        super.keyDown(with: event)
+    }
+}
+
+final class CredentialCenter: NSObject, NSTextFieldDelegate {
     let view = NSView()
     typealias Runner = ([String],Data?) throws -> [String:Any]
     private let runner:Runner
     private let queue=DispatchQueue(label:"open330.haejo.credential-settings",qos:.userInitiated)
     private let providerName=NSTextField(string:"")
-    private let provider=NSPopUpButton(frame:.zero,pullsDown:false)
+    private let provider = CredentialProviderPicker(frame: .zero, pullsDown: false)
     private let providers=NSPopUpButton(frame:.zero,pullsDown:false)
     private var vaults:[String:[String:Any]]=[:]
     private let server=NSTextField(string:"")
@@ -1098,23 +1194,27 @@ final class CredentialCenter: NSObject, NSTabViewDelegate {
     private let grants=NSPopUpButton(frame:.zero,pullsDown:false)
     private let grantName=NSTextField(string:"")
     private let level=NSPopUpButton(frame:.zero,pullsDown:false)
-    private lazy var preview = activityLabel(planPrompt, 13, secondary: true)
-    private let grantDetails=activityLabel("등록된 위임을 선택하면 앱·사이트·수준을 확인할 수 있습니다.",12,secondary:true)
+    private let preview = activityLabel("", 13, secondary: true)
+    private let grantDetails = activityLabel("등록된 위임을 확인하는 중…", 12, secondary: true)
     private let itemName=NSTextField(string:"")
     private let secret=NSSecureTextField(string:"")
-    private let status=activityLabel("비밀값은 표시하지 않으며 이 Mac의 Keychain 또는 연결한 Vault에 보관합니다.",12,secondary:true)
+    private let secretHint = activityLabel("", 12, secondary: true)
+    private let status = activityLabel("", 12, secondary: true)
     private var buttons:[NSButton]=[]
     private var scopes:[String:[String:Any]]=[:]
     private var planURL:URL?
     private var reviewDigest:String?
     private var busy=false
     private var savePlan:NSButton!
+    private let reviewedPlanFields = NSStackView()
     private var revokeButton: NSButton!
-    private let planPrompt = "에이전트가 만든 위임 파일을 선택하거나 아래로 끌어놓으세요."
-    private let tabs=NSTabView()
-    private let navigation = NSSegmentedControl(
-        labels: ["Vault 연결", "로그인 위임", "로컬 인증 정보"], trackingMode: .selectOne, target: nil, action: nil
-    )
+    private var grantControls: NSStackView!
+    private var saveSecretButton: NSButton!
+    private var sectionViews: [ActivityCard] = []
+    private let toolbar = NSStackView()
+    private let scroll = NSScrollView()
+    private let document = ActivityDocumentStack()
+    private var bitwardenRows: [NSView] = []
 
     init(runner:Runner?=nil) {
         let launcher=Bundle.main.resourceURL?.appendingPathComponent("runtime/launcher/haejo")
@@ -1141,34 +1241,31 @@ final class CredentialCenter: NSObject, NSTabViewDelegate {
             pathControls.arrangedSubviews.last?.setAccessibilityLabel("\(title) 선택")
         }
         let stack=NSStackView(views:[label,field]);stack.spacing=12
-        field.widthAnchor.constraint(greaterThanOrEqualToConstant:300).isActive=true
+        field.widthAnchor.constraint(equalToConstant: 350).isActive = true
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         return stack
     }
     private func action(_ title:String,_ selector:Selector)->NSButton {
         let button=NSButton(title:title,target:self,action:selector);button.bezelStyle = .rounded;buttons.append(button);return button
     }
-    private func tab(_ title:String,_ views:[NSView],_ tabs:NSTabView) {
-        let stack = ActivityDocumentStack(views: views)
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 10
-        stack.edgeInsets = NSEdgeInsets(top:12,left:4,bottom:16,right:4)
-        let scroll = NSScrollView()
-        scroll.drawsBackground = false
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        scroll.documentView = stack
-        stack.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor).isActive = true
-        for field in views.compactMap({ $0 as? NSTextField }) {
-            field.widthAnchor.constraint(lessThanOrEqualTo: stack.widthAnchor, constant: -8).isActive = true
+    private func section(_ title: String, _ controls: [NSView]) -> ActivityCard {
+        let heading = activityLabel(title, 16, .semibold)
+        let card = ActivityCard(views: [heading] + controls)
+        card.orientation = .vertical
+        card.alignment = .leading
+        card.spacing = 10
+        card.edgeInsets = NSEdgeInsets(top: 18, left: 20, bottom: 18, right: 20)
+        card.wantsLayer = true
+        card.layer?.cornerRadius = 12
+        for field in card.arrangedSubviews.compactMap({ $0 as? NSTextField }) {
+            field.widthAnchor.constraint(lessThanOrEqualTo: card.widthAnchor, constant: -40).isActive = true
         }
-        let item = NSTabViewItem(identifier: title)
-        item.label = title
-        item.view = scroll
-        tabs.addTabViewItem(item)
+        return card
     }
+
     private func build() {
+        providerName.delegate = self
+        server.delegate = self
         provider.addItems(withTitles:["macOS Keychain","Bitwarden / Vaultwarden"])
         provider.target=self;provider.action=#selector(providerChanged)
         providers.target=self;providers.action=#selector(selectProvider)
@@ -1178,22 +1275,27 @@ final class CredentialCenter: NSObject, NSTabViewDelegate {
         sessionFile.placeholderString="선택 사항 · 기존 인증 세션 파일의 절대 경로"
         grantName.placeholderString="예: work-login";itemName.placeholderString="예: work-password"
         level.addItems(withTitles:["파일에 지정된 수준", "입력만 허용 (제출 안 함)"])
-        tabs.tabViewType = .noTabsNoBorder;tabs.translatesAutoresizingMaskIntoConstraints=false
-        navigation.segmentStyle = .rounded
-        navigation.selectedSegment = 0
-        navigation.target = self
-        navigation.action = #selector(selectTab(_:))
-        navigation.setAccessibilityLabel("Vault 관리 탭")
-        tab("Vault 연결",[
-            activityLabel("인증 정보를 보관할 곳을 연결하세요",20,.semibold),
-            activityLabel("Vault의 잠금·로그인 상태는 유지합니다. 연결 이름은 에이전트가 위임을 만들 때 사용합니다.",12,secondary:true),
-            row("등록된 연결",providers),row("연결 이름",providerName),row("보관 방식",provider),row("Vault 서버",server),
-            row("실행 파일",NSStackView(views:[executable,action("선택…",#selector(chooseExecutable))])),
-            row("세션 파일",NSStackView(views:[sessionFile,action("선택…",#selector(chooseSession))])),
-            NSStackView(views:[action("연결 등록·수정",#selector(registerProvider)),
-                               action("연결 목록 새로고침",#selector(reload))])],tabs)
+        bitwardenRows = [
+            row("Vault 서버", server),
+            row("실행 파일", NSStackView(views: [executable, action("선택…", #selector(chooseExecutable))])),
+            row("세션 파일", NSStackView(views: [sessionFile, action("선택…", #selector(chooseSession))]))
+        ]
+        let registerConnection = action("연결 등록·수정", #selector(registerProvider))
+        provider.moveFocus = { [weak self, weak registerConnection] backwards in
+            guard let self else { return false }
+            let next: NSControl?
+            if backwards { next = self.providerName }
+            else if self.server.isEnabled { next = self.server }
+            else { next = registerConnection }
+            guard let next, next.isEnabled else { return false }
+            return self.provider.window?.makeFirstResponder(next) == true
+        }
+        let connection = section("Vault 연결", [
+            activityLabel("연결 이름은 에이전트가 위임을 만들 때 사용합니다.", 12, secondary: true),
+            row("등록된 연결", providers), row("연결 이름", providerName), row("보관 방식", provider)
+        ] + bitwardenRows + [registerConnection])
         let drop=CredentialPlanDrop(frame:.zero);drop.heightAnchor.constraint(equalToConstant:48).isActive=true
-        drop.widthAnchor.constraint(equalToConstant:440).isActive=true;drop.wantsLayer=true;drop.layer?.cornerRadius=10
+        drop.wantsLayer=true;drop.layer?.cornerRadius=10
         drop.layer?.borderWidth=1;drop.layer?.borderColor=NSColor.separatorColor.cgColor
         let dropLabel=activityLabel("위임 JSON 파일을 여기에 끌어놓기",13,secondary:true)
         drop.addSubview(dropLabel);dropLabel.translatesAutoresizingMaskIntoConstraints=false
@@ -1203,64 +1305,188 @@ final class CredentialCenter: NSObject, NSTabViewDelegate {
         grants.setAccessibilityLabel("등록된 로그인 위임")
         revokeButton = action("선택한 위임 취소", #selector(revoke))
         revokeButton.isEnabled = false
-        let manage=NSStackView(views:[grants,action("새로고침",#selector(reload)),revokeButton]);manage.spacing=10
+        let manage = NSStackView(views: [grants, revokeButton])
+        manage.spacing = 10
+        manage.isHidden = true
+        grantControls = manage
         savePlan=action("검토한 위임 저장",#selector(registerGrant));savePlan.isEnabled=false
-        preview.preferredMaxLayoutWidth=640;preview.maximumNumberOfLines=4
-        grantDetails.preferredMaxLayoutWidth=640;grantDetails.maximumNumberOfLines=3
-        tab("로그인 위임",[activityLabel("앱·사이트별 로그인 위임",20,.semibold),manage,grantDetails,
-            action("에이전트가 만든 위임 파일 선택…",#selector(choosePlan)),drop,preview,
-            row("위임 이름",grantName),row("허용 수준",level),savePlan],tabs)
-        tab("로컬 인증 정보",[activityLabel("이 Mac의 Keychain에 저장",20,.semibold),
-            activityLabel("에이전트에게 비밀번호를 보내지 않고 직접 저장합니다. 위임에서 이 항목 이름을 참조합니다.",12,secondary:true),
-            row("항목 이름",itemName),row("비밀값",secret),action("Keychain에 저장",#selector(storeSecret))],tabs)
-        status.maximumNumberOfLines=3;status.preferredMaxLayoutWidth=720
-        tabs.delegate = self
-        let content = view;content.addSubview(tabs);content.addSubview(status);content.addSubview(navigation);status.translatesAutoresizingMaskIntoConstraints=false;navigation.translatesAutoresizingMaskIntoConstraints=false
-        NSLayoutConstraint.activate([navigation.topAnchor.constraint(equalTo:content.topAnchor,constant:20),navigation.leadingAnchor.constraint(equalTo:content.leadingAnchor,constant:28),
-            tabs.topAnchor.constraint(equalTo:navigation.bottomAnchor,constant:12),tabs.leadingAnchor.constraint(equalTo:content.leadingAnchor,constant:20),tabs.trailingAnchor.constraint(equalTo:content.trailingAnchor,constant:-20),
-            tabs.bottomAnchor.constraint(equalTo:status.topAnchor,constant:-16),status.leadingAnchor.constraint(equalTo:content.leadingAnchor,constant:28),status.trailingAnchor.constraint(equalTo:content.trailingAnchor,constant:-28),status.bottomAnchor.constraint(equalTo:content.bottomAnchor,constant:-20),status.heightAnchor.constraint(equalToConstant:48)])
+        preview.preferredMaxLayoutWidth = 640
+        preview.maximumNumberOfLines = 4
+        preview.isHidden = true
+        reviewedPlanFields.orientation = .vertical
+        reviewedPlanFields.alignment = .leading
+        reviewedPlanFields.spacing = 10
+        grantName.delegate = self
+        for control in [row("위임 이름 (필수)", grantName), row("허용 수준", level), savePlan!] {
+            reviewedPlanFields.addArrangedSubview(control)
+        }
+        reviewedPlanFields.isHidden = true
+        grantDetails.preferredMaxLayoutWidth = 640
+        grantDetails.maximumNumberOfLines = 3
+        let delegation = section("앱·사이트별 로그인 위임", [manage, grantDetails,
+            action("위임 파일 가져오기…", #selector(choosePlan)), row("위임 파일", drop), preview, reviewedPlanFields])
+        reviewedPlanFields.widthAnchor.constraint(equalTo: delegation.widthAnchor, constant: -40).isActive = true
+        itemName.delegate = self
+        secret.delegate = self
+        saveSecretButton = action("Keychain에 저장", #selector(storeSecret))
+        let local = section("로컬 인증 정보", [
+            activityLabel("이 Mac의 Keychain에 저장합니다. 위임에서 항목 이름을 참조하세요.", 12, secondary: true),
+            row("항목 이름 (필수)", itemName), row("비밀값 (필수)", secret), secretHint, saveSecretButton
+        ])
+        sectionViews = [connection, delegation, local]
+        for (index, title) in ["연결", "로그인 위임", "로컬 인증 정보"].enumerated() {
+            let jump = NSButton(title: title, target: self, action: #selector(jumpToSection(_:)))
+            jump.bezelStyle = .rounded
+            jump.tag = index
+            jump.setAccessibilityLabel("\(title) 섹션으로 이동")
+            toolbar.addArrangedSubview(jump)
+        }
+        toolbar.addArrangedSubview(NSView())
+        toolbar.addArrangedSubview(action("목록 새로고침", #selector(reload)))
+        toolbar.alignment = .centerY
+        toolbar.spacing = 8
+        document.orientation = .vertical
+        document.alignment = .leading
+        document.spacing = 14
+        document.edgeInsets = NSEdgeInsets(top: 0, left: 0, bottom: 16, right: 0)
+        for card in sectionViews {
+            document.addArrangedSubview(card)
+            card.widthAnchor.constraint(equalTo: document.widthAnchor).isActive = true
+        }
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.scrollerStyle = .legacy
+        scroll.autohidesScrollers = false
+        document.translatesAutoresizingMaskIntoConstraints = false
+        scroll.documentView = document
+        document.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor).isActive = true
+        status.maximumNumberOfLines = 3
+        let divider = NSBox()
+        divider.boxType = .separator
+        for subview in [toolbar, scroll, divider, status] {
+            view.addSubview(subview)
+            subview.translatesAutoresizingMaskIntoConstraints = false
+        }
+        NSLayoutConstraint.activate([
+            toolbar.topAnchor.constraint(equalTo: view.topAnchor),
+            toolbar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            toolbar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            scroll.topAnchor.constraint(equalTo: toolbar.bottomAnchor, constant: 12),
+            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            divider.topAnchor.constraint(equalTo: scroll.bottomAnchor),
+            divider.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            divider.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            status.topAnchor.constraint(equalTo: divider.bottomAnchor, constant: 8),
+            status.leadingAnchor.constraint(equalTo: divider.leadingAnchor),
+            status.trailingAnchor.constraint(equalTo: divider.trailingAnchor),
+            status.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -4)
+        ])
         providerChanged()
+        updateSecretButton()
     }
-    @objc private func selectTab(_ sender: NSSegmentedControl) {
-        tabs.selectTabViewItem(at: sender.selectedSegment)
+
+    @objc private func jumpToSection(_ sender: NSButton) {
+        view.layoutSubtreeIfNeeded()
+        let section = sectionViews[sender.tag]
+        for card in sectionViews { card.isJumpDestination = card === section }
+        let frame = section.convert(section.bounds, to: document)
+        let clip = scroll.contentView
+        let remaining = document.bounds.height - frame.minY - document.edgeInsets.bottom
+        let bottom = max(16, clip.bounds.height - remaining)
+        document.edgeInsets = NSEdgeInsets(top: 0, left: 0, bottom: bottom, right: 0)
+        document.layoutSubtreeIfNeeded()
+        document.setFrameSize(NSSize(width: document.frame.width, height: document.fittingSize.height))
+        clip.scroll(to: NSPoint(x: clip.bounds.minX, y: frame.minY))
+        scroll.reflectScrolledClipView(clip)
+        if let title = (section.arrangedSubviews.first as? NSTextField)?.stringValue {
+            NSAccessibility.post(element: view, notification: .announcementRequested,
+                userInfo: [.announcement: "\(title) 섹션", .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+        }
     }
-    func tabView(_ tabView: NSTabView, willSelect tabViewItem: NSTabViewItem?) {
+
+    func leavePage() {
+        for card in sectionViews { card.isJumpDestination = false }
+        document.edgeInsets = NSEdgeInsets(top: 0, left: 0, bottom: 16, right: 0)
         clearSecret()
     }
-    func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) {
-        guard let tabViewItem else { return }
-        navigation.selectedSegment = tabView.indexOfTabViewItem(tabViewItem)
+
+    private func editingValue(_ field: NSTextField) -> String {
+        field.currentEditor()?.string ?? field.stringValue
     }
+
+    private func updateSecretButton() {
+        let name = editingValue(itemName).trimmingCharacters(in: .whitespacesAndNewlines)
+        let length = editingValue(secret).utf8.count
+        saveSecretButton.isEnabled = !busy && !name.isEmpty && (1...16384).contains(length)
+        if length > 16384 {
+            secretHint.stringValue = "비밀값은 16KB 이하로 입력하세요."
+        } else if name.isEmpty || length == 0 {
+            secretHint.stringValue = "항목 이름과 비밀값을 입력하면 저장할 수 있습니다."
+        } else {
+            secretHint.stringValue = "저장하면 이 Mac의 Keychain에 추가하거나 같은 이름의 항목을 업데이트합니다."
+        }
+    }
+
+    private func updatePlanButton() {
+        let name = editingValue(grantName).trimmingCharacters(in: .whitespacesAndNewlines)
+        savePlan.isEnabled = !busy && reviewDigest != nil && !name.isEmpty
+    }
+
+    func controlTextDidChange(_ notification: Notification) {
+        updateSecretButton()
+        updatePlanButton()
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        if commandSelector == #selector(NSStandardKeyBindingResponding.insertTab(_:)) {
+            if control === itemName { return control.window?.makeFirstResponder(secret) == true }
+            if control === providerName { return control.window?.makeFirstResponder(provider) == true }
+        }
+        if commandSelector == #selector(NSStandardKeyBindingResponding.insertBacktab(_:)) {
+            if control === secret { return control.window?.makeFirstResponder(itemName) == true }
+            if control === server { return control.window?.makeFirstResponder(provider) == true }
+        }
+        return false
+    }
+
     func clearSecret() {
         secret.currentEditor()?.string = ""
         secret.abortEditing()
         secret.stringValue = ""
+        updateSecretButton()
     }
-    private func call(_ args: [String], input: Data? = nil, feedback: String? = nil,
-                      done: @escaping ([String: Any]) -> Void) {
+    private func call(_ args: [String], input: Data? = nil, feedback: String? = nil, announce: Bool = true,
+                      onFailure: ((String) -> Void)? = nil, done: @escaping ([String: Any]) -> Void) {
         guard !busy else { return }
         busy = true
         buttons.forEach { $0.isEnabled = false }
-        status.stringValue = feedback.map { "\($0) 목록을 갱신하는 중…" } ?? "처리 중…"
+        if announce { status.stringValue = feedback.map { "\($0) 목록을 갱신하는 중…" } ?? "처리 중…" }
         queue.async { [weak self] in
             guard let self else {return}
             let result=(try? self.runner(args,input)) ?? ["ok":false,"error":"credential_configuration_invalid"]
             DispatchQueue.main.async {
                 self.busy = false
                 self.buttons.forEach { $0.isEnabled = true }
-                self.savePlan.isEnabled = self.reviewDigest != nil
+                self.updatePlanButton()
                 self.revokeButton.isEnabled = self.grants.selectedItem != nil
+                self.updateSecretButton()
                 if let code = result["error"] as? String {
                     let message = activityErrorMessage(code)
                     self.status.stringValue = feedback.map { "\($0) 목록을 갱신하지 못했습니다. \(message)" } ?? message
+                    onFailure?(message)
                     return
                 }
-                self.status.stringValue = feedback ?? "완료했습니다."
+                if announce { self.status.stringValue = feedback ?? "완료했습니다." }
                 done(result)
             }
         }
     }
-    @objc private func providerChanged() {for field in [server,executable,sessionFile] {field.isEnabled=provider.indexOfSelectedItem==1}}
+    @objc private func providerChanged() {
+        let isBitwarden = provider.indexOfSelectedItem == 1
+        for row in bitwardenRows { row.isHidden = !isBitwarden }
+        for field in [server, executable, sessionFile] { field.isEnabled = isBitwarden }
+    }
     @objc private func selectProvider() {
         let name = providers.titleOfSelectedItem ?? ""
         let config = vaults[name]
@@ -1297,43 +1523,68 @@ final class CredentialCenter: NSObject, NSTabViewDelegate {
         guard let window = view.window else { return }
         picker.beginSheetModal(for:window) { [weak self] response in if response == .OK,let url=picker.url {self?.review(url)} }
     }
-    private func review(_ url:URL) {
-        guard !busy else {return}
-        planURL=nil;reviewDigest=nil;savePlan.isEnabled=false
-        preview.stringValue="위임 파일을 검토하는 중입니다…"
-        call(["inspect",url.path]) { [weak self] info in
-            guard let self else {return};self.planURL=url;self.reviewDigest=info["review_digest"] as? String
-            self.preview.stringValue="앱: \(info["target"] as? String ?? "")\n사이트: \(info["origin"] as? String ?? "이 앱의 기본 화면") · 수준: \(info["level"] as? String ?? "") · \(info["stages"] as? Int ?? 1)단계\n계정 확인: \((info["account_check"] as? Bool)==true ? "설정됨" : "미설정")"
-            if self.grantName.stringValue.isEmpty {self.grantName.stringValue=url.deletingPathExtension().lastPathComponent}
-            self.savePlan.isEnabled=self.reviewDigest != nil
+    private func resetPlanReview() {
+        planURL = nil
+        reviewDigest = nil
+        savePlan.isEnabled = false
+        grantName.stringValue = ""
+        level.selectItem(at: 0)
+        reviewedPlanFields.isHidden = true
+        preview.isHidden = true
+    }
+
+    private func review(_ url: URL) {
+        guard !busy else { return }
+        resetPlanReview()
+        preview.stringValue = "위임 파일을 검토하는 중입니다…"
+        preview.isHidden = false
+        call(["inspect", url.path], onFailure: { [weak self] message in
+            self?.preview.stringValue = message
+        }) { [weak self] info in
+            guard let self else { return }
+            guard let digest = info["review_digest"] as? String, !digest.isEmpty else {
+                self.status.stringValue = "위임 파일을 검토하지 못했습니다."
+                self.preview.stringValue = "위임 파일을 다시 가져오세요."
+                return
+            }
+            self.planURL = url
+            self.reviewDigest = digest
+            self.preview.stringValue = """
+                앱: \(info["target"] as? String ?? "")
+                사이트: \(info["origin"] as? String ?? "이 앱의 기본 화면") · 수준: \(info["level"] as? String ?? "") · \(info["stages"] as? Int ?? 1)단계
+                계정 확인: \((info["account_check"] as? Bool) == true ? "설정됨" : "미설정")
+                """
+            self.grantName.stringValue = url.deletingPathExtension().lastPathComponent
+            self.reviewedPlanFields.isHidden = false
+            self.updatePlanButton()
         }
     }
     @objc private func registerGrant() {
-        guard let url=planURL,let digest=reviewDigest else {return}
-        let name = grantName.stringValue
+        updatePlanButton()
+        guard savePlan.isEnabled, let url = planURL, let digest = reviewDigest else { return }
+        let name = editingValue(grantName)
         var args = ["grant", name, url.path, "--yes", "--review-digest", digest]
         if level.indexOfSelectedItem == 1 { args.append("--fill-only") }
         call(args) { [weak self] _ in
             guard let self else { return }
-            self.planURL = nil
-            self.reviewDigest = nil
-            self.savePlan.isEnabled = false
-            self.grantName.stringValue = ""
-            self.level.selectItem(at: 0)
-            self.preview.stringValue = self.planPrompt
+            self.resetPlanReview()
             self.reloadLists(selectGrant: name, feedback: "‘\(name)’ 위임을 저장했습니다.")
         }
     }
     @objc func reload() { reloadLists() }
+    func loadLists() { reloadLists(announce: false) }
 
     private func reloadLists(selectProvider preferredProvider: String? = nil,
-                             selectGrant preferredGrant: String? = nil, feedback: String? = nil) {
-        call(["list", "--vaults"], feedback: feedback) { [weak self] info in
+                             selectGrant preferredGrant: String? = nil, feedback: String? = nil, announce: Bool = true) {
+        call(["list", "--vaults"], feedback: feedback, announce: announce, onFailure: { [weak self] _ in
+            self?.showListErrorIfUnavailable()
+        }) { [weak self] info in
             guard let self else { return }
             guard let vaults = info["vaults"] as? [String: [String: Any]],
                   let scopes = info["scopes"] as? [String: [String: Any]],
                   let grants = info["grants"] as? [String] else {
                 self.status.stringValue = [feedback, "목록을 읽지 못했습니다. 새로고침해 주세요."].compactMap { $0 }.joined(separator: " ")
+                self.showListErrorIfUnavailable()
                 return
             }
             let providerSelection = preferredProvider ?? self.providers.titleOfSelectedItem
@@ -1357,12 +1608,23 @@ final class CredentialCenter: NSObject, NSTabViewDelegate {
                 self.grants.selectItem(at: 0)
             }
             self.grantChanged()
-            if feedback == nil { self.status.stringValue = "목록을 새로고침했습니다." }
+            if announce && feedback == nil { self.status.stringValue = "목록을 새로고침했습니다." }
         }
     }
+    private func showListErrorIfUnavailable() {
+        if grantControls.isHidden {
+            grantDetails.stringValue = "위임 목록을 읽지 못했습니다. 상단의 목록 새로고침을 눌러 다시 시도하세요."
+        }
+    }
+
     @objc private func grantChanged() {
+        let hasGrants = grants.numberOfItems > 0
+        grantControls.isHidden = !hasGrants
         revokeButton.isEnabled = !busy && grants.selectedItem != nil
-        guard let name=grants.titleOfSelectedItem,let info=scopes[name] else {grantDetails.stringValue="등록된 위임이 없습니다.";return}
+        guard let name = grants.titleOfSelectedItem, let info = scopes[name] else {
+            grantDetails.stringValue = "등록된 위임이 없습니다. 위임 파일을 가져와 시작하세요."
+            return
+        }
         if let code=info["error"] as? String {grantDetails.stringValue=activityErrorMessage(code);return}
         grantDetails.stringValue="\(info["target"] as? String ?? "") · \(info["origin"] as? String ?? "기본 앱 화면")\n\(info["level"] as? String ?? "사용 불가") · 계정 확인 \((info["account_check"] as? Bool)==true ? "설정됨" : "미설정")"
     }
@@ -1374,20 +1636,43 @@ final class CredentialCenter: NSObject, NSTabViewDelegate {
     }
     @objc private func storeSecret() {
         guard !busy else {return}
-        let value = secret.currentEditor()?.string ?? secret.stringValue
-        guard !value.isEmpty else {status.stringValue="저장할 비밀값을 입력하세요.";return}
-        let data = (value + "\n").data(using:.utf8)
+        updateSecretButton()
+        guard saveSecretButton.isEnabled else { return }
+        let name = editingValue(itemName)
+        let data = (editingValue(secret) + "\n").data(using: .utf8)
         clearSecret()
-        call(["put",itemName.stringValue],input:data) { [weak self] _ in self?.status.stringValue="Keychain에 저장했습니다. 비밀값은 에이전트에게 전달되지 않았습니다." }
+        call(["put", name],input:data) { [weak self] _ in self?.status.stringValue="Keychain에 저장했습니다. 비밀값은 에이전트에게 전달되지 않았습니다." }
     }
 }
 
 // MARK: - Saved flows
 
+struct FlowVerificationCheck: Equatable {
+    let kind: String
+    let predicates: [String]
+
+    init?(_ data: [String: Any]) {
+        guard let kind = data["kind"] as? String else { return nil }
+        self.kind = kind
+        predicates = data["predicates"] as? [String] ?? []
+    }
+
+    var description: String? {
+        guard let title = ["postcondition": "동작 후 결과", "expect": "읽은 값", "until": "대기 조건",
+                           "skip_if": "건너뛰기 조건", "ready_when": "실행 준비 조건"][kind] else { return nil }
+        let names = ["equals": "일치", "contains": "포함", "exists": "존재 여부",
+                     "absent": "사라짐", "absent_role": "요소 유형 없음", "all_of": "여러 조건 모두"]
+        let conditions = predicates.compactMap { names[$0] }
+        return conditions.isEmpty ? title : title + " (" + conditions.joined(separator: "·") + ")"
+    }
+}
+
 /// One saved flow as `haejo flows --json` / `haejo flows show --json` report it.
 struct FlowStepSummary: Equatable {
     var index = 0, action = "", label = "", policy = "", reason = ""
     var consequential = false
+    var verification: [FlowVerificationCheck] = []
+    var allowsUnverified = false
     var actionTitle: String {
         ["click":"클릭","double_click":"두 번 클릭","set_value":"입력","type_text":"입력","press_key":"키 입력",
          "menu":"메뉴","secondary_action":"보조 동작","scroll":"스크롤","select_option":"항목 선택","read":"읽기",
@@ -1396,24 +1681,64 @@ struct FlowStepSummary: Equatable {
     }
 }
 
+struct FlowReadiness: Equatable {
+    let status: String
+    let reason: String
+    let targetState: String
+
+    init?(_ value: Any?) {
+        guard let data = value as? [String: Any], let status = data["status"] as? String else { return nil }
+        self.status = status
+        reason = data["reason"] as? String ?? ""
+        targetState = data["target_state"] as? String ?? "unknown"
+    }
+
+    var explanation: String {
+        switch reason {
+        case "screen_locked": return "화면이 잠겨 있어요. 이 Mac의 잠금을 해제한 뒤 실행하세요."
+        case "console_unavailable", "workspace_unavailable": return "화면 세션을 확인할 수 없어요. 이 Mac의 화면에 로그인했는지 확인하세요."
+        case "app_not_found": return "대상 앱을 찾지 못했어요. 설치 상태를 확인하세요."
+        case "app_name_unresolved": return "이 이름으로 실행 중인 앱을 찾지 못했어요. 대상 앱을 열어 주세요."
+        case "app_resolution_ambiguous": return "대상 앱이 여러 개여서 실행할 앱을 미리 확인할 수 없어요."
+        case "parameterized_target": return "입력값에 따라 대상 앱이 정해집니다."
+        default: break
+        }
+        if status == "available" {
+            return targetState == "running" ? "대상 앱이 실행 중이고 화면 세션을 사용할 수 있어요."
+                : "대상 앱이 설치되어 있고 화면 세션을 사용할 수 있어요."
+        }
+        if status == "blocked" { return "지금은 실행할 수 없어요. 대상 앱과 화면 상태를 확인하세요." }
+        return "실행 전에 대상 앱과 화면 상태를 모두 확인할 수 없어요."
+    }
+}
+
 struct FlowSummary: Equatable {
     var name = "", target = "", source = "user", path = ""
+    var contentDigest = ""
     var editable = false, ok = false, shadowed = false
     var error = "", detail = ""
     var params: [(String, String?)] = []
     var intents: [String] = []
     var stepCount = 0, consequential = 0, decisions = 0
     var steps: [FlowStepSummary] = []
+    var readiness: FlowReadiness?
     static func == (a: FlowSummary, b: FlowSummary) -> Bool {
-        a.name == b.name && a.path == b.path && a.ok == b.ok && a.target == b.target && a.intents == b.intents
+        a.matches(b) && a.readiness == b.readiness
+    }
+    func matches(_ b: FlowSummary) -> Bool {
+        let a = self
+        return a.name == b.name && a.path == b.path && a.contentDigest == b.contentDigest && a.ok == b.ok && a.target == b.target && a.intents == b.intents
             && a.params.map { $0.0 } == b.params.map { $0.0 } && a.params.map { $0.1 } == b.params.map { $0.1 }
             && a.steps == b.steps && a.editable == b.editable && a.error == b.error
+            && a.source == b.source && a.shadowed == b.shadowed && a.detail == b.detail
+            && a.stepCount == b.stepCount && a.consequential == b.consequential && a.decisions == b.decisions
     }
     init(name: String) { self.name = name }
     init?(_ o: [String: Any]) {
         guard let name = o["name"] as? String, !name.isEmpty else { return nil }
         self.name = name
         target = o["target"] as? String ?? ""; source = o["source"] as? String ?? "user"; path = o["path"] as? String ?? ""
+        contentDigest = o["content_sha256"] as? String ?? ""
         editable = (o["editable"] as? Bool) == true; ok = (o["ok"] as? Bool) == true
         shadowed = (o["shadowed_by_builtin"] as? Bool) == true
         error = o["error"] as? String ?? ""; detail = o["detail"] as? String ?? ""
@@ -1429,10 +1754,14 @@ struct FlowSummary: Equatable {
         stepCount = activityInteger(o["step_count"]) ?? 0
         consequential = activityInteger(o["consequential_steps"]) ?? 0
         decisions = activityInteger(o["decisions"]) ?? 0
+        readiness = FlowReadiness(o["readiness"])
         steps = (o["steps"] as? [[String: Any]] ?? []).map { s in
-            FlowStepSummary(index: activityInteger(s["index"]) ?? 0, action: s["action"] as? String ?? "",
+            let verification = s["verification"] as? [String: Any]
+            let checks = (verification?["checks"] as? [[String: Any]])?.compactMap(FlowVerificationCheck.init) ?? []
+            return FlowStepSummary(index: activityInteger(s["index"]) ?? 0, action: s["action"] as? String ?? "",
                             label: s["label"] as? String ?? "", policy: s["policy"] as? String ?? "",
-                            reason: s["policy_reason"] as? String ?? "", consequential: (s["consequential"] as? Bool) == true)
+                            reason: s["policy_reason"] as? String ?? "", consequential: (s["consequential"] as? Bool) == true,
+                            verification: checks, allowsUnverified: (verification?["unverified_ok"] as? Bool) == true)
         }
     }
     var appName: String {
@@ -1478,7 +1807,10 @@ final class FlowLibraryPage: NSObject, NSTableViewDataSource, NSTableViewDelegat
     private(set) var storePath = ""
     var paramFields: [String: NSTextField] = [:]
     let intentsView = NSTextView()
+    private var readinessLabel: NSTextField?
     private var actionButtons: [NSButton] = []
+    private var detailRequest: (name: String, id: UUID)?
+    private var updatingSelection = false
     private var pending = 0
     var busy: Bool { pending > 0 }
     private(set) var running = false
@@ -1554,15 +1886,20 @@ final class FlowLibraryPage: NSObject, NSTableViewDataSource, NSTableViewDelegat
 
     /// Requests run one at a time, in order, on a serial queue; none is
     /// dropped because another is still running.
-    private func perform(_ args: [String], _ done: @escaping ([String: Any]) -> Void) {
+    private func perform(_ args: [String], accepting: @escaping () -> Bool = { true },
+                         onFailure: ((String) -> Void)? = nil,
+                         _ done: @escaping ([String: Any]) -> Void) {
         pending += 1; updateButtons()
         queue.async { [weak self] in
             guard let self else { return }
             let (_, result) = self.call(args)
             DispatchQueue.main.async {
                 self.pending -= 1; self.updateButtons()
+                guard accepting() else { return }
                 if (result["ok"] as? Bool) != true {
-                    self.status.stringValue = flowErrorMessage(result["error"] as? String ?? "library_unavailable", result["detail"] as? String ?? "")
+                    let message = flowErrorMessage(result["error"] as? String ?? "library_unavailable", result["detail"] as? String ?? "")
+                    self.status.stringValue = message
+                    onFailure?(message)
                     return
                 }
                 done(result)
@@ -1577,7 +1914,7 @@ final class FlowLibraryPage: NSObject, NSTableViewDataSource, NSTableViewDelegat
     func apply(list result: [String: Any]) {
         storePath = result["store"] as? String ?? ""
         flows = FlowLibraryPage.ordered(result)
-        applyFilter()
+        applyFilter(refreshSelection: true)
     }
 
     /// Readable flows first, by name; damaged files after them.
@@ -1586,31 +1923,76 @@ final class FlowLibraryPage: NSObject, NSTableViewDataSource, NSTableViewDelegat
             .sorted { ($0.ok ? 0 : 1, $0.name) < ($1.ok ? 0 : 1, $1.name) }
     }
 
-    func applyFilter() {
+    func applyFilter(refreshSelection: Bool = false) {
+        let selected = current?.name ?? (filtered.indices.contains(table.selectedRow) ? filtered[table.selectedRow].name : nil)
         let query = search.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
         filtered = flows.filter { f in
             query.isEmpty || ([f.name, f.appName, f.target] + f.intents).joined(separator:" ").localizedCaseInsensitiveContains(query)
         }
         summary.stringValue = flows.isEmpty ? "저장된 Flow가 없어요" : "Flow \(flows.count)개 · \(filtered.count)개 표시" + (storePath.isEmpty ? "" : " · " + (storePath as NSString).abbreviatingWithTildeInPath)
+        updatingSelection = true
         table.reloadData()
-        let keep = current?.name
-        if let keep, let i = filtered.firstIndex(where: { $0.name == keep }) {
-            table.selectRowIndexes(IndexSet(integer:i), byExtendingSelection:false); load(filtered[i].name)
-        } else if let first = filtered.first {
-            table.selectRowIndexes(IndexSet(integer:0), byExtendingSelection:false); load(first.name)
-        } else { current = nil; showDetail(nil) }
+        let row = filtered.firstIndex { $0.name == selected } ?? 0
+        if filtered.indices.contains(row) {
+            table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        } else {
+            table.deselectAll(nil)
+        }
+        updatingSelection = false
+        if filtered.indices.contains(row) {
+            let name = filtered[row].name
+            if refreshSelection || (current?.name != name && detailRequest?.name != name) {
+                load(name)
+            }
+        } else {
+            clearDetailSelection()
+        }
+    }
+
+    private func clearDetailSelection() {
+        detailRequest = nil
+        current = nil
+        showDetail(nil)
     }
 
     func load(_ name: String) {
-        perform(["show", name]) { [weak self] result in
-            guard let self, let object = result["flow"] as? [String: Any], let flow = FlowSummary(object) else { return }
+        let request = UUID()
+        detailRequest = (name, request)
+        if current?.name != name {
+            current = nil
+            showDetail(nil, loadingName: name)
+        }
+        perform(["show", name], accepting: { [weak self] in
+            guard let self, self.detailRequest?.id == request else { return false }
+            self.detailRequest = nil
+            return true
+        },
+                onFailure: { [weak self] message in self?.showDetailError(message) }) { [weak self] result in
+            guard let self else { return }
+            guard let object = result["flow"] as? [String: Any], let flow = FlowSummary(object) else {
+                self.showDetailError(flowErrorMessage("library_unavailable")); return
+            }
             self.apply(detail:flow)
         }
     }
 
+    private func showDetailError(_ message: String) {
+        guard current == nil else { return }
+        showDetail(nil, message: message)
+    }
+
     func apply(detail flow: FlowSummary) {
         if current == flow { return }
+        if current?.matches(flow) == true {
+            updateReadiness(flow.readiness)
+            return
+        }
         current = flow; showDetail(flow)
+    }
+
+    private func updateReadiness(_ readiness: FlowReadiness?) {
+        current?.readiness = readiness
+        readinessLabel?.stringValue = readiness?.explanation ?? "실행할 때 대상 앱과 화면 상태를 확인합니다."
     }
 
     func controlTextDidChange(_ obj: Notification) { if (obj.object as? NSSearchField) === search { applyFilter() } }
@@ -1635,9 +2017,16 @@ final class FlowLibraryPage: NSObject, NSTableViewDataSource, NSTableViewDelegat
         return cell
     }
     func tableViewSelectionDidChange(_ notification: Notification) {
-        guard filtered.indices.contains(table.selectedRow) else { return }
+        guard !updatingSelection else { return }
+        guard filtered.indices.contains(table.selectedRow) else {
+            clearDetailSelection()
+            status.stringValue = ""
+            return
+        }
         let name = filtered[table.selectedRow].name
-        if current?.name != name { status.stringValue = ""; load(name) }
+        if current?.name != name && detailRequest?.name != name {
+            status.stringValue = ""; load(name)
+        }
     }
 
     // MARK: detail
@@ -1650,13 +2039,26 @@ final class FlowLibraryPage: NSObject, NSTableViewDataSource, NSTableViewDelegat
 
     private func section(_ title: String) -> NSTextField { activityLabel(title, 13, .semibold) }
 
-    func showDetail(_ flow: FlowSummary?) {
+    func showDetail(_ flow: FlowSummary?, loadingName: String? = nil, message: String? = nil) {
         for v in detail.arrangedSubviews { detail.removeArrangedSubview(v); v.removeFromSuperview() }
-        paramFields = [:]; actionButtons = []
+        paramFields = [:]; actionButtons = []; readinessLabel = nil
+        defer {
+            for view in detail.arrangedSubviews {
+                view.widthAnchor.constraint(equalTo: detail.widthAnchor, constant: -48).isActive = true
+            }
+            layoutDetail()
+        }
         guard let f = flow else {
-            detail.addArrangedSubview(activityLabel(flows.isEmpty ? "아직 저장된 Flow가 없어요" : "Flow를 선택하세요", 20, .semibold))
-            detail.addArrangedSubview(activityLabel("에이전트가 만든 Flow를 보관함에 저장하면 여기에서 확인하고 다시 실행할 수 있어요. 터미널에서는 haejo flows save <flow.json> 으로 저장합니다.", 13, secondary:true))
-            layoutDetail(); return
+            let emptyTitle: String
+            if flows.isEmpty { emptyTitle = "아직 저장된 Flow가 없어요" }
+            else if filtered.isEmpty { emptyTitle = "검색 결과가 없어요" }
+            else { emptyTitle = "Flow를 선택하세요" }
+            let title = message ?? loadingName.map { "\($0) 불러오는 중…" } ?? emptyTitle
+            detail.addArrangedSubview(activityLabel(title, 20, .semibold))
+            if message == nil && loadingName == nil && flows.isEmpty {
+                detail.addArrangedSubview(activityLabel("Flow를 보관함에 저장하면 여기에서 확인하고 다시 실행할 수 있어요.", 13, secondary: true))
+            }
+            return
         }
         detail.addArrangedSubview(activityLabel(f.name, 20, .semibold))
         guard f.ok else {
@@ -1665,24 +2067,27 @@ final class FlowLibraryPage: NSObject, NSTableViewDataSource, NSTableViewDelegat
             let row = NSStackView(views:[button("Finder에서 보기","folder",#selector(reveal),"haejo.flows.reveal")])
             if f.editable { row.addArrangedSubview(button("삭제…","trash",#selector(confirmRemove),"haejo.flows.remove")) }
             actionButtons = row.arrangedSubviews.compactMap { $0 as? NSButton }
-            detail.addArrangedSubview(row); layoutDetail(); return
+            detail.addArrangedSubview(row); return
         }
         var facts = "\(f.appName) · \(f.stepCount)단계"
         if f.decisions > 0 { facts += " · 판단 지점 \(f.decisions)곳(모델 호출)" }
         facts += f.source == "user" ? "" : " · 앱에 포함된 Flow(읽기 전용)"
         detail.addArrangedSubview(activityLabel(facts, 13, .medium))
-        if f.shadowed {
-            detail.addArrangedSubview(activityLabel("같은 이름의 기본 Flow가 있어 실행하면 기본 버전이 쓰여요. 이 파일을 쓰려면 이름을 바꾸세요.", 12, secondary:true))
-        }
+        let readiness = activityLabel(f.readiness?.explanation ?? "실행할 때 대상 앱과 화면 상태를 확인합니다.", 12, secondary: true)
+        readiness.setAccessibilityIdentifier("haejo.flows.readiness")
+        readinessLabel = readiness
+        detail.addArrangedSubview(readiness)
         let run = button("실행", "play.fill", #selector(runFlow), "haejo.flows.run")
-        run.keyEquivalent = "\r"
         let row = NSStackView(views:[run, button("Finder에서 보기","folder",#selector(reveal),"haejo.flows.reveal")]); row.spacing = 8
-        if f.editable {
-            row.addArrangedSubview(button("이름 변경…","pencil",#selector(promptRename),"haejo.flows.rename"))
-            row.addArrangedSubview(button("삭제…","trash",#selector(confirmRemove),"haejo.flows.remove"))
-        }
         actionButtons = row.arrangedSubviews.compactMap { $0 as? NSButton }
         detail.addArrangedSubview(row)
+        if f.editable {
+            let rename = button("이름 변경…","pencil",#selector(promptRename),"haejo.flows.rename")
+            let remove = button("삭제…","trash",#selector(confirmRemove),"haejo.flows.remove")
+            let editing = NSStackView(views: [rename, remove]); editing.spacing = 8
+            actionButtons += [rename, remove]
+            detail.addArrangedSubview(editing)
+        }
 
         detail.addArrangedSubview(divider())
         detail.addArrangedSubview(section("입력값"))
@@ -1691,13 +2096,14 @@ final class FlowLibraryPage: NSObject, NSTableViewDataSource, NSTableViewDelegat
         } else {
             detail.addArrangedSubview(activityLabel("실행할 때 이 값을 씁니다. 비워 두면 실행마다 직접 넣어야 해요." + (f.editable ? " 기본값으로 남기려면 저장을 누르세요." : ""), 12, secondary:true))
             for (name, value) in f.params {
-                let label = activityLabel(name, 12, .medium); label.widthAnchor.constraint(equalToConstant:120).isActive = true
+                let label = activityLabel(name, 12, .medium)
                 let field = NSTextField(string:value ?? ""); field.placeholderString = "실행할 때 입력"
                 field.setAccessibilityIdentifier("haejo.flows.param." + name)
-                field.widthAnchor.constraint(greaterThanOrEqualToConstant:180).isActive = true
+                field.setAccessibilityLabel(name)
                 paramFields[name] = field
-                let line = NSStackView(views:[label, field]); line.spacing = 12
-                detail.addArrangedSubview(line)
+                detail.addArrangedSubview(label)
+                detail.setCustomSpacing(4, after: label)
+                detail.addArrangedSubview(field)
             }
         }
         detail.addArrangedSubview(section("요청 문장"))
@@ -1722,11 +2128,22 @@ final class FlowLibraryPage: NSObject, NSTableViewDataSource, NSTableViewDelegat
             let title = activityLabel("\(step.index). \(step.actionTitle)" + (step.label.isEmpty ? "" : " · " + step.label), 12, .medium)
             let texts = column([title])
             if step.consequential { texts.addArrangedSubview(activityLabel("실행 전에 확인 · " + step.reason, 11, secondary:true)) }
+            let checks = step.verification.compactMap(\.description)
+            if !checks.isEmpty {
+                texts.addArrangedSubview(activityLabel("실행 중 확인 · " + checks.joined(separator: ", "), 11, secondary: true))
+            }
+            if step.allowsUnverified {
+                texts.addArrangedSubview(activityLabel("이 단계는 결과 확인 없이 진행할 수 있어요.", 11, secondary: true))
+            }
             let line = NSStackView(views:[icon, texts]); line.alignment = .top; line.spacing = 10
+            texts.widthAnchor.constraint(equalTo: line.widthAnchor, constant: -26).isActive = true
+            for text in texts.arrangedSubviews {
+                text.widthAnchor.constraint(equalTo: texts.widthAnchor).isActive = true
+            }
             detail.addArrangedSubview(line)
         }
         detail.addArrangedSubview(activityLabel(f.path, 11, secondary:true))
-        updateButtons(); layoutDetail()
+        updateButtons()
     }
 
     private func column(_ views: [NSView]) -> NSStackView {
@@ -1736,8 +2153,7 @@ final class FlowLibraryPage: NSObject, NSTableViewDataSource, NSTableViewDelegat
 
     func layoutDetail() {
         for v in detail.arrangedSubviews {
-            v.widthAnchor.constraint(equalTo:detail.widthAnchor,constant:-48).isActive = true
-            if let f = v as? NSTextField { f.preferredMaxLayoutWidth = max(200,detail.frame.width-48) }
+            if let f = v as? NSTextField, !f.isEditable { f.preferredMaxLayoutWidth = max(200,detail.frame.width-48) }
         }
         detail.layoutSubtreeIfNeeded(); detail.setFrameSize(NSSize(width:detail.frame.width,height:detail.fittingSize.height))
     }
@@ -1756,30 +2172,76 @@ final class FlowLibraryPage: NSObject, NSTableViewDataSource, NSTableViewDelegat
     }
 
     func runArguments(confirmed: Bool) -> [String] {
-        guard let f = current else { return [] }
-        return ["replay", f.name] + parameterArguments() + ["--helper"] + (confirmed ? ["--yes"] : [])
+        guard let f = current, !f.contentDigest.isEmpty else { return [] }
+        return ["run", f.path, "--flow-sha256", f.contentDigest] + parameterArguments() + ["--helper"] + (confirmed ? ["--yes"] : [])
     }
 
     @objc func runFlow() {
-        guard let f = current, f.ok, !running else { return }
+        guard let f = current, f.ok, !busy, !running,
+              filtered.indices.contains(table.selectedRow), filtered[table.selectedRow].name == f.name else { return }
+        guard !f.contentDigest.isEmpty else {
+            status.stringValue = "검토한 Flow를 확인할 수 없어요. 새로고침한 뒤 실행하세요."
+            return
+        }
         let missing = f.params.filter { (paramFields[$0.0]?.stringValue ?? "").isEmpty }.map { $0.0 }
         if !missing.isEmpty { status.stringValue = "입력값을 넣어 주세요: " + missing.joined(separator:", "); return }
         let lasting = f.steps.filter { $0.consequential }
-        guard !lasting.isEmpty, let window else { start(runArguments(confirmed:false)); return }
-        let alert = NSAlert(); alert.messageText = "\(f.name)을(를) 실행할까요?"
-        alert.informativeText = "이 Flow에는 결과가 남는 단계가 있어요:\n" + lasting.prefix(5).map { "· \($0.index). \($0.actionTitle) \($0.label) — \($0.reason)" }.joined(separator:"\n")
-        alert.addButton(withTitle:"실행"); alert.addButton(withTitle:"취소")
+        guard !lasting.isEmpty, let window else { start(f, args: runArguments(confirmed:false)); return }
+        let args = runArguments(confirmed:true)
+        let alert = confirmation(for: f.name, steps: lasting)
         alert.beginSheetModal(for:window) { [weak self] response in
-            guard response == .alertFirstButtonReturn, let self else { return }
-            self.start(self.runArguments(confirmed:true))
+            guard response == .alertFirstButtonReturn, let self, self.current?.matches(f) == true else { return }
+            self.start(f, args: args)
         }
     }
 
-    private func start(_ args: [String]) {
-        guard let name = current?.name else { return }
-        running = true; updateButtons(); status.stringValue = "\(name) 실행 중… 메뉴바의 Haejo에서 중단할 수 있어요."
+    private func confirmation(for name: String, steps: [FlowStepSummary]) -> NSAlert {
+        let alert = NSAlert()
+        alert.messageText = "\(name)을(를) 실행할까요?"
+        alert.informativeText = "결과가 남는 단계 \(steps.count)개를 확인하세요."
+        let scroll = NSTextView.scrollableTextView()
+        scroll.frame = NSRect(x: 0, y: 0, width: 440, height: min(180, CGFloat(steps.count) * 36 + 22))
+        scroll.borderType = .bezelBorder
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = false
+        let text = scroll.documentView as! NSTextView
+        text.isEditable = false
+        text.font = .systemFont(ofSize: 13)
+        text.textContainerInset = NSSize(width: 8, height: 6)
+        text.setAccessibilityLabel("실행 전 확인이 필요한 단계")
+        text.string = steps.map { "\($0.index). \($0.actionTitle) \($0.label) — \($0.reason)" }.joined(separator: "\n")
+        alert.accessoryView = scroll
+        alert.addButton(withTitle: "실행")
+        alert.addButton(withTitle: "취소")
+        return alert
+    }
+
+    private func start(_ flow: FlowSummary, args: [String]) {
+        let name = flow.name
+        running = true; updateButtons(); status.stringValue = "\(name) 실행 조건 확인 중…"
         queue.async { [weak self] in
             guard let self else { return }
+            let (_, preflight) = self.call(["show", name])
+            let refreshed = (preflight["flow"] as? [String: Any]).flatMap(FlowSummary.init)
+            let blocker: String?
+            if preflight["ok"] as? Bool != true || refreshed?.matches(flow) != true {
+                blocker = "Flow를 다시 확인할 수 없어요. 새로고침한 뒤 실행하세요."
+            } else if refreshed?.readiness?.status == "blocked" {
+                blocker = refreshed?.readiness?.explanation
+            } else {
+                blocker = nil
+            }
+            DispatchQueue.main.async {
+                if self.current?.matches(flow) == true, let refreshed { self.updateReadiness(refreshed.readiness) }
+                if let blocker {
+                    self.running = false
+                    self.updateButtons()
+                    self.status.stringValue = blocker
+                } else {
+                    self.status.stringValue = "\(name) 실행 중… 메뉴바의 Haejo에서 중단할 수 있어요."
+                }
+            }
+            guard blocker == nil else { return }
             let outcome = Result { try self.runner(args) }
             DispatchQueue.main.async {
                 self.running = false; self.updateButtons()
@@ -1808,7 +2270,8 @@ final class FlowLibraryPage: NSObject, NSTableViewDataSource, NSTableViewDelegat
         perform(saveArguments()) { [weak self] result in
             guard let self, let object = result["flow"] as? [String: Any], let flow = FlowSummary(object) else { return }
             self.status.stringValue = "\(flow.name)의 입력값과 문장을 저장했어요."
-            self.current = nil; self.apply(detail:flow); self.reloadListOnly()
+            if self.current?.name == f.name { self.apply(detail:flow) }
+            self.reloadListOnly()
         }
     }
 
@@ -1817,7 +2280,7 @@ final class FlowLibraryPage: NSObject, NSTableViewDataSource, NSTableViewDelegat
             guard let self else { return }
             self.storePath = result["store"] as? String ?? ""
             self.flows = FlowLibraryPage.ordered(result)
-            self.applyFilter()
+            self.applyFilter(refreshSelection: true)
         }
     }
 
@@ -1839,7 +2302,8 @@ final class FlowLibraryPage: NSObject, NSTableViewDataSource, NSTableViewDelegat
         perform(["rename", old, new]) { [weak self] result in
             guard let self, let object = result["flow"] as? [String: Any], let flow = FlowSummary(object) else { return }
             self.status.stringValue = "이름을 \(flow.name)(으)로 바꿨어요."
-            self.current = flow; self.showDetail(flow); self.reloadListOnly()
+            if self.current?.name == old { self.apply(detail:flow) }
+            self.reloadListOnly()
         }
     }
 
@@ -1858,7 +2322,11 @@ final class FlowLibraryPage: NSObject, NSTableViewDataSource, NSTableViewDelegat
         perform(["rm", name]) { [weak self] _ in
             guard let self else { return }
             self.status.stringValue = "\(name)을(를) 삭제했어요."
-            self.current = nil; self.reloadListOnly()
+            if self.current?.name == name {
+                self.current = nil
+                self.showDetail(nil)
+            }
+            self.reloadListOnly()
         }
     }
 

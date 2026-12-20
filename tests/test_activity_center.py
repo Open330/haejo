@@ -131,15 +131,59 @@ assert(abs(center.split.subviews[0].frame.width-initialListWidth)<2)
 assert(center.split.subviews[1].frame.width>=300)
 assert(center.historyButton.bounds.width==176)
 assert(center.historyButton.title=="실행 기록" && center.historyButton.image != nil)
-assert(center.settingsButton.title=="설정" && center.settingsButton.image != nil)
+assert(center.generalButton.title=="일반" && center.generalButton.image != nil)
+let glyph = center.generalButton.iconRect(for: NSSize(width: 20, height: 10))
+let tallGlyph = center.vaultButton.iconRect(for: NSSize(width: 10, height: 20))
+assert(abs(glyph.width - 18) < 0.1 && abs(glyph.height - 9) < 0.1)
+assert(abs(tallGlyph.width - 9) < 0.1 && abs(tallGlyph.height - 18) < 0.1)
+assert(abs(glyph.midX - tallGlyph.midX) < 0.1)
+assert(abs(glyph.midY - center.generalButton.bounds.midY) < 0.1)
+assert(abs(tallGlyph.midY - center.vaultButton.bounds.midY) < 0.1)
+
+func luminance(_ color: NSColor) -> CGFloat {
+    let rgb = color.usingColorSpace(.sRGB)!
+    func linear(_ x: CGFloat) -> CGFloat { x <= 0.04045 ? x / 12.92 : pow((x + 0.055) / 1.055, 2.4) }
+    return 0.2126 * linear(rgb.redComponent) + 0.7152 * linear(rgb.greenComponent) + 0.0722 * linear(rgb.blueComponent)
+}
+let previousAppearance = NSApp.appearance
+for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+    NSApp.appearance = NSAppearance(named: appearance)
+    for size in [NSSize(width: 900, height: 600), NSSize(width: 1060, height: 700)] {
+        let output = root.appendingPathComponent("sidebar-\(Int(size.width))-\(name)")
+        try! center.snapshot(to: output, settingsPage: true, size: size)
+        let view = center.window!.contentView!
+        assert(center.generalButton.state == .on)
+        let button = center.generalButton.convert(center.generalButton.bounds, to: view)
+        let image = NSBitmapImageRep(data: try! Data(contentsOf: output.appendingPathComponent("app.png")))!
+        let scale = CGFloat(image.pixelsWide) / size.width
+        let title = CGRect(x: (button.minX + 36) * scale, y: (view.bounds.maxY - button.midY - 10) * scale,
+                           width: 48 * scale, height: 20 * scale).integral
+        let sample = NSBitmapImageRep(cgImage: image.cgImage!.cropping(to: title)!)
+        let background = luminance(sample.colorAt(x: sample.pixelsWide - 2, y: sample.pixelsHigh / 2)!)
+        var readablePixels = 0
+        for y in 0..<sample.pixelsHigh {
+            for x in 0..<sample.pixelsWide {
+                let foreground = luminance(sample.colorAt(x: x, y: y)!)
+                if (max(foreground, background) + 0.05) / (min(foreground, background) + 0.05) >= 4.5 {
+                    readablePixels += 1
+                }
+            }
+        }
+        assert(readablePixels >= 6, "Selected sidebar label has insufficient contrast in \(name) at \(size)")
+    }
+}
+NSApp.appearance = previousAppearance
+center.historyButton.performClick(nil)
+
 center.filter.selectedSegment=1;center.applyFilter();assert(center.filtered.count==1)
 center.search.stringValue="no-match";center.applyFilter();assert(center.filtered.isEmpty)
 center.window!.contentView!.layoutSubtreeIfNeeded()
 assert(center.detail.arrangedSubviews.allSatisfy{abs($0.alignmentRect(forFrame:$0.frame).width-(center.detail.frame.width-48))<2})
 center.search.stringValue="";center.filter.selectedSegment=2;center.applyFilter();assert(center.filtered.count==1)
-center.navigate(center.settingsButton)
+center.generalButton.performClick(nil)
 assert(center.retention.accessibilityLabel() == "기록 보관 기간")
 assert(center.helperIdle.accessibilityLabel() == "빠른 실행 종료 대기 시간")
+assert(center.generalButton.state == .on && center.permissionsButton.state == .off && center.vaultButton.state == .off)
 let generalCards = center.settings.arrangedSubviews.compactMap { $0 as? ActivityCard }
 let recordsCard = generalCards.first!
 assert((recordsCard.arrangedSubviews.first as? NSTextField)?.stringValue == "기록 및 보관")
@@ -156,13 +200,21 @@ assert(try! store.preferences().helperIdleMinutes==10)
 assert(HaejoPreferences(["helper_idle_minutes":1.5]).helperIdleMinutes==2)
 assert(HaejoPreferences(["keep_helper_warm":1]).keepHelperWarm==false)
 try! center.snapshot(to:root.appendingPathComponent("settings"),settingsPage:true,size:NSSize(width:900,height:600))
-let generalPane = center.settingsTabs.selectedTabViewItem!.view!
-let generalScroll = generalPane.subviews.compactMap { $0 as? NSScrollView }.first!
-assert(center.saveStatus.superview === generalPane)
+let generalPane = center.generalPane
+assert(generalPane.subviews.contains { ($0 as? NSTextField)?.stringValue == "일반" })
+let generalBody = center.saveStatus.superview!
+let generalScroll = generalBody.subviews.compactMap { $0 as? NSScrollView }.first!
+assert(generalScroll.scrollerStyle == .legacy && !generalScroll.autohidesScrollers)
+assert(center.saveStatus.superview === generalBody)
 let feedbackFrame = center.saveStatus.convert(center.saveStatus.bounds, to: generalPane)
 assert(feedbackFrame.minY >= 0 && feedbackFrame.maxY <= generalPane.bounds.maxY)
+let initialOffset = generalScroll.contentView.bounds.minY
+assert(!center.moreSettings.isHidden)
+center.moreSettings.performClick(nil)
+assert(generalScroll.contentView.bounds.minY > initialOffset)
 generalScroll.documentView!.scroll(NSPoint(x: 0, y: generalScroll.documentView!.bounds.height))
 assert(center.saveStatus.convert(center.saveStatus.bounds, to: generalPane) == feedbackFrame)
+assert(center.moreSettings.isHidden)
 center.logToggle.performClick(nil)
 center.bannerToggle.performClick(nil)
 center.retention.selectItem(at:0);center.saveSettings()
