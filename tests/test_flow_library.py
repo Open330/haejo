@@ -8,8 +8,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
-from unittest.mock import patch
+from threading import Barrier, Event
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 from haejo import flow_library as L
 from haejo.store import FlowStore
@@ -61,6 +64,251 @@ class FlowLibraryTests(unittest.TestCase):
         self.assertEqual(0, calc['consequential_steps'])
         self.assertEqual('계산기를 지웁니다', calc['steps'][0]['label'])
 
+    def test_detail_describes_saved_checks_without_operands_or_runtime_outcomes(self):
+        path = Path(self.store.path, 'calc_arith.json')
+        raw = json.loads(path.read_text())
+        steps = raw['steps']
+        steps[0].update(
+            postcondition={'equals': 'private-exact-result',
+                           'all_of': [{'absent_role': 'private-role'}]},
+            skip_if={'field': {'identifier': 'private-check-selector'}, 'exists': True},
+            ready_when={'field': {'identifier': 'private-hint-selector'},
+                        'attribute': 'Value', 'equals': 'private-ready-value'},
+        )
+        steps[1].pop('postcondition', None)
+        steps[1].pop('ready_when', None)
+        steps[1].update(expect='private-legacy-text', unverified_ok=True)
+        steps.extend([
+            {'action': 'wait_until', 'until': {'contains': 'private-wait-text'}, 'timeout_s': 15},
+            {'action': 'click', 'selector': {'identifier': 'another-button'}},
+        ])
+        path.write_text(json.dumps(raw))
+
+        flow = L.detail('calc_arith', self.store)['flow']
+        self.assertTrue(flow['ok'], flow.get('detail'))
+        checks = [step['verification'] for step in flow['steps']]
+        self.assertEqual({
+            'outcome': 'not_run',
+            'checks': [
+                {'kind': 'postcondition', 'predicates': ['equals', 'all_of']},
+                {'kind': 'skip_if', 'predicates': ['exists']},
+                {'kind': 'ready_when', 'predicates': ['equals']},
+            ],
+            'unverified_ok': False,
+        }, checks[0])
+        self.assertEqual({'outcome': 'not_run', 'checks': [
+            {'kind': 'expect', 'predicates': ['contains']},
+        ], 'unverified_ok': True}, checks[1])
+        self.assertEqual([{'kind': 'until', 'predicates': ['contains']}], checks[-2]['checks'])
+        self.assertEqual({'outcome': 'not_run', 'checks': [], 'unverified_ok': False}, checks[-1])
+        self.assertNotIn('private-', json.dumps(flow))
+        summaries = L.list_flows(self.store)['flows']
+        self.assertTrue(all('readiness' not in item and 'steps' not in item for item in summaries))
+
+    def test_detail_preflights_an_unlocked_console_without_launch_or_ax(self):
+        def app(bundle, name, *, policy=0, pid=42):
+            return SimpleNamespace(bundleIdentifier=lambda: bundle, localizedName=lambda: name,
+                                   activationPolicy=lambda: policy, processIdentifier=lambda: pid,
+                                   isTerminated=lambda: False)
+
+        path = Path(self.store.path, 'preflight_app.json')
+        raw = json.loads(Path(self.store.path, 'calc_arith.json').read_text())
+        other = app('test.other', 'Other')
+        regular = app('test.editor', 'Editor')
+        agent = app('test.editor.agent', 'Editor', policy=2)
+        unusable = app('test.editor', 'Editor', pid=-1)
+        backend = Mock()
+        cases = [
+            ('TEST.EDITOR', [regular], None, 'available', 'target_running', 'running'),
+            ('Editor', [agent, regular], None, 'available', 'target_running', 'running'),
+            ('Editor', [agent], None, 'unknown', 'app_name_unresolved', 'unknown'),
+            ('Editor', [regular, app('test.another', 'Editor')], None,
+             'unknown', 'app_resolution_ambiguous', 'unknown'),
+            ('test.editor', [unusable], None, 'unknown', 'app_process_unavailable', 'unknown'),
+            ('test.editor', [other], '/Applications/Editor.app',
+             'available', 'target_installed', 'installed'),
+            ('test.editor', [other], None, 'unknown', 'app_not_found', 'not_found'),
+            ('test.editor', [], None, 'unknown', 'workspace_unavailable', 'unknown'),
+        ]
+        with patch.object(L.sys, 'platform', 'darwin'), \
+                patch('haejo.session.lock_state', return_value={
+                    'on_console': True, 'locked': False, 'login_done': True,
+                }), patch('haejo.app_launch.NativeLaunchBackend', return_value=backend):
+            for target, apps, installed, status, reason, target_state in cases:
+                with self.subTest(target=target, reason=reason):
+                    backend.reset_mock()
+                    backend.workspace.runningApplications.return_value = apps
+                    backend.resolve.return_value = installed
+                    raw['target'] = target
+                    path.write_text(json.dumps(raw))
+                    self.assertEqual({'status': status, 'reason': reason, 'target_state': target_state},
+                                     L.detail('preflight_app', self.store)['flow']['readiness'])
+                    backend.start.assert_not_called()
+                    backend.pump.assert_not_called()
+                    if reason not in ('target_installed', 'app_not_found'):
+                        backend.resolve.assert_not_called()
+
+    def test_reviewed_copy_runs_its_own_target_and_refuses_changed_contents(self):
+        from contextlib import redirect_stderr
+        from haejo import cli
+
+        path = Path(self.store.path, 'calc_arith.json')
+        raw = json.loads(path.read_text())
+        raw['target'] = 'unrelated.application'
+        path.write_text(json.dumps(raw))
+        with patch.object(L, '_readiness', return_value={}) as check:
+            detail = L.detail('calc_arith', self.store)['flow']
+        self.assertEqual('unrelated.application', detail['target'])
+        self.assertTrue(detail['shadowed_by_builtin'])
+        check.assert_called_once_with('unrelated.application')
+        self.assertEqual('com.apple.calculator', cli._load_recipe('calc_arith').target)
+        args = ['run', str(path), '--flow-sha256', detail['content_sha256']]
+        with patch.object(cli, '_run_flow', return_value=0) as dispatch:
+            self.assertEqual(0, cli.main(args))
+            self.assertEqual('unrelated.application', dispatch.call_args.args[0].target)
+            dispatch.reset_mock()
+            path.write_text(path.read_text() + '\n')
+            stderr = io.StringIO()
+            with redirect_stderr(stderr):
+                self.assertEqual(2, cli.main(args))
+            self.assertIn('flow_changed', stderr.getvalue())
+            dispatch.assert_not_called()
+
+    def test_strict_run_accepts_literal_argument_values_and_preserves_legacy_binding(self):
+        from haejo import cli
+
+        path = Path(self.store.path, 'strict_flow.json')
+        raw = {'schema': 2, 'name': 'strict_flow', 'target': 'com.apple.calculator',
+               'params': {'label': 'saved default'},
+               'steps': [{'action': 'read', 'selector': {'identifier': '{{label}}'}}]}
+        path.write_text(json.dumps(raw), encoding='utf-8')
+        with patch.object(L, '_readiness', return_value={}):
+            entry = L.detail('strict_flow', self.store)['flow']
+        digest = entry['content_sha256']
+        self.assertEqual(['label'], entry['strict_run_parameters'])
+        args = [str(path), '--flow-sha256', digest]
+        with patch.object(cli, '_run_flow', return_value=0) as dispatch:
+            for flags, expected in (([], 'saved default'), (['--param', 'label='], ''),
+                                    (['-p', 'label=one=two'], 'one=two')):
+                with self.subTest(flags=flags):
+                    self.assertEqual(0, cli._dispatch_command('run', args + ['--strict-params', *flags]))
+                    self.assertEqual(expected, dispatch.call_args.args[0].steps[0].selector.identifier)
+            raw['steps'][0]['selector']['identifier'] = '{{legacy}}'
+            path.write_text(json.dumps(raw), encoding='utf-8')
+            with patch.object(L, '_readiness', return_value={}):
+                digest = L.detail('strict_flow', self.store)['flow']['content_sha256']
+            self.assertEqual(0, cli._dispatch_command('run', [str(path), '--flow-sha256', digest,
+                                                             '-p', 'legacy=first', '--param', 'legacy=last']))
+            self.assertEqual('last', dispatch.call_args.args[0].steps[0].selector.identifier)
+
+    def test_strict_run_rejects_non_writable_inputs_and_records_not_started(self):
+        from contextlib import redirect_stderr
+        from haejo import cli
+
+        path = Path(self.store.path, 'strict_flow.json')
+        raw = {'schema': 4, 'name': 'strict_flow', 'target': 'com.apple.calculator',
+               'params': {'label': 'ok', 'required': None, 'derived': '0', 'table': '0', 'captured': '0'},
+               'literal_params': {'fixed': 'owned'}, 'derived': {'derived': '1'}, 'tables': {'table': {}},
+               'steps': [{'action': 'read', 'selector': {'identifier': '{{label}}'},
+                          'captures': [{'name': 'captured'}]}]}
+        path.write_text(json.dumps(raw), encoding='utf-8')
+        with patch.object(L, '_readiness', return_value={}):
+            inspected = L.detail('strict_flow', self.store)['flow']
+        self.assertTrue(inspected['ok'], inspected)
+        self.assertEqual(['label', 'required'], inspected['strict_run_parameters'])
+        impossible = {**raw, 'params': {**raw['params'], 'derived': None}}
+        path.write_text(json.dumps(impossible), encoding='utf-8')
+        with patch.object(L, '_readiness', return_value={}):
+            self.assertNotIn('strict_run_parameters', L.detail('strict_flow', self.store)['flow'])
+        path.write_text(json.dumps(raw), encoding='utf-8')
+        receipt = Path(self.folder).resolve() / 'receipt.json'
+        args = [str(path), '--flow-sha256', inspected['content_sha256'], '--strict-params']
+        with (patch.object(cli, '_run_flow') as run, patch.object(cli, '_make_driver') as driver):
+            rejected = [['-p', f'{name}=PRIVATE_PARAMETER', '-p', 'required=value']
+                        for name in ('typo', 'fixed', 'derived', 'table', 'captured', '__tables__')]
+            rejected.append(['-p', 'required=value', '--param', 'required=PRIVATE_PARAMETER'])
+            for flags in rejected:
+                with self.subTest(flags=flags), redirect_stderr(io.StringIO()) as stderr:
+                    self.assertEqual(2, cli._dispatch_command('run', args + flags + ['--receipt', str(receipt)]))
+                    self.assertIn('invalid_parameters', stderr.getvalue())
+                    self.assertNotIn('PRIVATE_PARAMETER', stderr.getvalue())
+                    self.assertEqual({'schema': 1, 'flow_sha256': inspected['content_sha256'],
+                                      'outcome': 'not_started', 'effect': 'not_started',
+                                      'reason': 'invalid_parameters'}, json.loads(receipt.read_bytes()))
+                    receipt.unlink()
+            with redirect_stderr(io.StringIO()) as stderr:
+                self.assertEqual(2, cli._dispatch_command('run', args))
+                self.assertIn('invalid_parameters', stderr.getvalue())
+            run.assert_not_called()
+            driver.assert_not_called()
+
+    def test_strict_run_rejects_malformed_pairs_before_option_stripping(self):
+        from contextlib import redirect_stderr
+        from haejo import cli
+
+        path = str(Path(self.store.path, 'calc_arith.json'))
+        journal = str(Path(self.folder).resolve())
+        cases = [(path, '--flow-sha256', 'a' * 64, *flags) for flags in (
+            ('-p', '--strict-params', 'a=12'),
+            ('--strict-params', '-p', '--task', 'new', 'a=12'),
+            ('--strict-params', '--param', '--journal-dir', journal, 'a=12'),
+            ('--strict-params', '--receipt', '--journal-dir', journal, str(Path(journal) / 'receipt.json')),
+            ('--document', '--strict-params', '/tmp/owned-document'),
+            ('--strict-params', '-p', 'a=12', '--param', 'a=12'),
+            ('--strict-params', '-p'), ('--strict-params', '-p', 'a'), ('--strict-params', '-p', '=value'),
+            ('--strict-params', '--param=a=12'), ('--strict-params', '-p=a=12'),
+            ('--strict-params', '--auto-repair', 'codex'), ('--strict-params', '--auto-repair=codex'),
+            ('--strict-params', '--strict-params'), ('--strict-params=true',),
+        )]
+        cases.extend((path, '--strict-params', *flags) for flags in (
+            (), ('--flow-sha25', 'a' * 64), ('--flow-sha256', 'malformed'),
+            ('--flow-sha256', '-p', 'a=12', 'a' * 64),
+        ))
+        with (patch.object(cli, '_task_binding') as bind, patch.object(cli, '_run_file') as run,
+              patch.object(cli, '_make_driver') as driver):
+            entries = {'main': lambda args: cli.main(['run', *args]),
+                       'dispatch': lambda args: cli._dispatch('run', list(args)),
+                       'command': lambda args: cli._dispatch_command('run', list(args))}
+            for args in cases:
+                for entry, dispatch in entries.items():
+                    with self.subTest(args=args, entry=entry), redirect_stderr(io.StringIO()) as stderr:
+                        self.assertEqual(2, dispatch(args))
+                        self.assertIn('invalid_parameters', stderr.getvalue())
+            bind.assert_not_called()
+            run.assert_not_called()
+            driver.assert_not_called()
+        self.assertFalse(Path(journal, 'receipt.json').exists())
+
+    def test_run_help_describes_opt_in_strict_params(self):
+        from haejo import cli
+
+        with redirect_stdout(io.StringIO()) as stdout:
+            self.assertEqual(0, cli.main(['run', '--help', '--example']))
+        self.assertIn('--strict-params requires --flow-sha256', stdout.getvalue())
+        self.assertEqual('com.apple.calculator', json.loads(stdout.getvalue().splitlines()[-1])['target'])
+
+    def test_preflight_leaves_parameterized_and_unavailable_targets_inspectable(self):
+        with patch.object(L.sys, 'platform', 'darwin'), \
+                patch('haejo.session.lock_state') as lock, \
+                patch('haejo.app_launch.NativeLaunchBackend') as backend:
+            self.assertEqual('parameterized_target', L._readiness('{{apps[choice]}}')['reason'])
+            self.assertEqual('unsupported_target', L._readiness('ios:safari')['reason'])
+            lock.assert_not_called()
+            lock.return_value = {'on_console': True, 'locked': True, 'login_done': False}
+            result = L.detail('calc_arith', self.store)['flow']['readiness']
+            self.assertEqual(('blocked', 'screen_locked'), (result['status'], result['reason']))
+            lock.return_value = {'on_console': True, 'locked': None, 'login_done': True}
+            self.assertEqual('console_unavailable', L._readiness('TextEdit')['reason'])
+            backend.assert_not_called()
+            lock.return_value = {'on_console': True, 'locked': False, 'login_done': True}
+            backend.side_effect = ImportError('private native error')
+            flow = L.detail('calc_arith', self.store)['flow']
+            self.assertTrue(flow['ok'])
+            self.assertEqual('target_resolution_unavailable', flow['readiness']['reason'])
+            self.assertNotIn('private native error', json.dumps(flow))
+        with patch.object(L.sys, 'platform', 'linux'):
+            self.assertEqual('unsupported_platform', L._readiness('TextEdit')['reason'])
+
     def test_set_keeps_unmodelled_fields_and_types(self):
         path = Path(self.store.path, 'calc_arith.json')
         raw = json.loads(path.read_text()); raw['x_note'] = 'kept'; raw['params']['n'] = 3
@@ -81,6 +329,156 @@ class FlowLibraryTests(unittest.TestCase):
             self.assertEqual(code, caught.exception.code)
         self.assertEqual(before, Path(self.store.path, 'calc_arith.json').read_text())
 
+    def test_guarded_set_refuses_stale_revision_without_changing_bytes(self):
+        path = Path(self.store.path, 'calc_arith.json')
+        first = L.detail('calc_arith', self.store)['flow']['content_sha256']
+        result = L.set_fields('calc_arith', params={'a': '32'}, expected_sha256=first,
+                              store=self.store)['flow']
+        self.assertNotEqual(first, result['content_sha256'])
+        newer = path.read_bytes()
+        with self.assertRaises(L.LibraryError) as caught:
+            L.set_fields('calc_arith', params={'a': '99'}, expected_sha256=first,
+                         store=self.store)
+        self.assertEqual('flow_changed', caught.exception.code)
+        self.assertEqual(newer, path.read_bytes())
+        accepted = L.set_fields('calc_arith', params={'b': '5'}, store=self.store)['flow']
+        self.assertEqual(('32', '5'), (accepted['params']['a'], accepted['params']['b']))
+
+    def test_guarded_set_cli_validates_flag_and_reports_conflict(self):
+        path = Path(self.store.path, 'calc_arith.json')
+        first = L.detail('calc_arith', self.store)['flow']['content_sha256']
+        base = ['set', 'calc_arith', '-p', 'a=99', '--json']
+
+        def run(args):
+            output = io.StringIO()
+            with redirect_stdout(output):
+                code = L.main(base + args)
+            return code, json.loads(output.getvalue())
+
+        with patch('haejo.store.default_directory', return_value=self.store.path):
+            original = path.read_bytes()
+            for args in (['--expected-sha256'], ['--expected-sha256', 'z' * 64],
+                         ['--expected-sha256', first, '--expected-sha256', first]):
+                with self.subTest(args=args):
+                    code, result = run(args)
+                    self.assertEqual((2, 'invalid_flow_digest'), (code, result['error']))
+                    self.assertEqual(original, path.read_bytes())
+            code, result = run(['--expected-sha256', first.upper()])
+            self.assertEqual((0, '99'), (code, result['flow']['params']['a']))
+            newer = path.read_bytes()
+            code, result = run(['--expected-sha256', first])
+            self.assertEqual((1, 'flow_changed'), (code, result['error']))
+            self.assertEqual(newer, path.read_bytes())
+
+    def test_concurrent_guarded_sets_from_one_baseline_allow_one_writer(self):
+        first = L.detail('calc_arith', self.store)['flow']['content_sha256']
+        start = Barrier(2)
+
+        def save(value):
+            start.wait(timeout=5)
+            try:
+                result = L.set_fields('calc_arith', params={'a': value}, expected_sha256=first,
+                                      store=self.store)
+            except L.LibraryError as exc:
+                return exc.code, value
+            return 'saved', result['flow']['params']['a']
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            outcomes = dict(executor.map(save, ('99', '100')))
+        self.assertEqual({'saved', 'flow_changed'}, outcomes.keys())
+        current = L.detail('calc_arith', self.store)['flow']
+        self.assertEqual(outcomes['saved'], current['params']['a'])
+
+    def test_remove_and_rename_wait_for_an_in_progress_save(self):
+        for command in ('remove', 'rename'):
+            with self.subTest(command=command):
+                seed(self.store.path, ['calc_arith'])
+                digest = L.detail('calc_arith', self.store)['flow']['content_sha256']
+                writing, release, mutation_started, mutation_finished = Event(), Event(), Event(), Event()
+                commit = L._commit
+
+                def pause_save(path, raw, **kwargs):
+                    if Path(path).name == 'calc_arith.json':
+                        writing.set()
+                        if not release.wait(5):
+                            raise AssertionError('save did not reach the release checkpoint')
+                    return commit(path, raw, **kwargs)
+
+                def mutate():
+                    mutation_started.set()
+                    try:
+                        if command == 'remove':
+                            return L.remove('calc_arith', self.store)
+                        return L.rename('calc_arith', 'calc_renamed', self.store)
+                    finally:
+                        mutation_finished.set()
+
+                with patch.object(L, '_commit', side_effect=pause_save), ThreadPoolExecutor(max_workers=2) as executor:
+                    saving = executor.submit(L.set_fields, 'calc_arith', params={'a': '99'},
+                                             expected_sha256=digest, store=self.store)
+                    try:
+                        self.assertTrue(writing.wait(5))
+                        mutation = executor.submit(mutate)
+                        self.assertTrue(mutation_started.wait(5))
+                        self.assertFalse(mutation_finished.wait(0.1), 'The mutation overlapped the paused save')
+                    finally:
+                        release.set()
+                    self.assertTrue(saving.result(timeout=5)['ok'])
+                    self.assertTrue(mutation.result(timeout=5)['ok'])
+                self.assertFalse(Path(self.store.path, 'calc_arith.json').exists())
+                if command == 'rename':
+                    self.assertEqual('99', L.detail('calc_renamed', self.store)['flow']['params']['a'])
+
+    def test_rename_and_import_return_their_own_committed_revision(self):
+        source = Path(self.folder, 'incoming')
+        seed(source, ['calc_arith'])
+        source = source / 'calc_arith.json'
+        for command in ('rename', 'import'):
+            with self.subTest(command=command):
+                seed(self.store.path, ['calc_arith'])
+                target = 'calc_renamed' if command == 'rename' else 'calc_arith'
+                waiting, release, next_started, next_finished = Event(), Event(), Event(), Event()
+                detail = L.detail
+
+                def pause_first_receipt(name, store, **options):
+                    if name == target and not waiting.is_set():
+                        waiting.set()
+                        if not release.wait(15):
+                            raise AssertionError('mutation did not reach the release checkpoint')
+                    return detail(name, store, **options)
+
+                def change_library():
+                    if command == 'rename':
+                        return L.rename('calc_arith', target, self.store)
+                    return L.import_file(str(source), name=target, force=True, store=self.store)
+
+                def update_after_commit():
+                    next_started.set()
+                    try:
+                        if command == 'rename':
+                            return L.remove(target, self.store)
+                        return L.set_fields(target, params={'a': '99'}, store=self.store)
+                    finally:
+                        next_finished.set()
+
+                with (patch.object(L, 'detail', side_effect=pause_first_receipt),
+                      patch.object(L, '_readiness', return_value={}),
+                      ThreadPoolExecutor(max_workers=2) as executor):
+                    first = executor.submit(change_library)
+                    try:
+                        self.assertTrue(waiting.wait(15))
+                        second = executor.submit(update_after_commit)
+                        self.assertTrue(next_started.wait(15))
+                        self.assertFalse(next_finished.wait(0.1), 'A later mutation ran before the receipt was read')
+                    finally:
+                        release.set()
+                    receipt = first.result(timeout=15)['flow']
+                    self.assertTrue(second.result(timeout=15)['ok'])
+                self.assertEqual(target, receipt['name'])
+                self.assertNotEqual('99', receipt['params']['a'])
+                if command == 'import':
+                    self.assertEqual('99', L.detail(target, self.store)['flow']['params']['a'])
+
     def test_rename_remove_and_names(self):
         L.rename('calc_arith', 'calc_mul2', self.store)
         self.assertEqual('calc_mul2', json.loads(Path(self.store.path, 'calc_mul2.json').read_text())['name'])
@@ -93,6 +491,17 @@ class FlowLibraryTests(unittest.TestCase):
         self.assertEqual('flow_exists', caught.exception.code)
         L.remove('calc_mul2', self.store)
         self.assertFalse(Path(self.store.path, 'calc_mul2.json').exists())
+
+    @unittest.skipUnless(hasattr(os, 'mkfifo'), 'named pipes require POSIX')
+    def test_set_and_rename_refuse_fifos_without_holding_the_library_lock(self):
+        os.mkfifo(Path(self.store.path, 'unexpected_pipe.json'))
+        for edit in (lambda: L.set_fields('unexpected_pipe', params={'a': '99'}, store=self.store),
+                     lambda: L.rename('unexpected_pipe', 'other_name', self.store)):
+            with self.assertRaises(L.LibraryError) as caught:
+                edit()
+            self.assertEqual('invalid_flow', caught.exception.code)
+        changed = L.set_fields('calc_arith', params={'a': '99'}, store=self.store)
+        self.assertEqual('99', changed['flow']['params']['a'])
 
     def test_bundled_flows_are_read_only(self):
         bundled = os.path.join(self.folder, 'bundled')
@@ -161,7 +570,11 @@ class FlowPageTests(unittest.TestCase):
             (folder / 'run.py').write_text(
                 'import sys\nsys.path.insert(0, %r)\nimport haejo.store as s\n'
                 's.default_directory = lambda: %r\ns.builtin_directory = lambda: None\n'
-                'from haejo.flow_library import main\nsys.exit(main(sys.argv[1:]))\n' % (str(ROOT), str(lib)))
+                'from pathlib import Path\nfrom haejo import flow_library as library\n'
+                'library._readiness = lambda target: (dict(status="blocked", reason="screen_locked", target_state="unknown")\n'
+                '    if Path(%r).exists() else dict(status="available", reason="target_running", target_state="running"))\n'
+                'sys.exit(library.main(sys.argv[1:]))\n' %
+                (str(ROOT), str(lib), str(folder / 'screen-locked')))
             (folder / 'ActivityCenter.swift').write_text((ROOT / 'setup/ActivityCenter.swift').read_text().replace('private ', ''))
             (folder / 'main.swift').write_text(r'''
 import AppKit
