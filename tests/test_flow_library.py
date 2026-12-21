@@ -1,5 +1,6 @@
 """Saved-flow library: `haejo flows` data layer and the app's Flow page."""
 from pathlib import Path
+import hashlib
 import io
 import json
 import os
@@ -369,6 +370,31 @@ class FlowLibraryTests(unittest.TestCase):
             code, result = run(['--expected-sha256', first])
             self.assertEqual((1, 'flow_changed'), (code, result['error']))
             self.assertEqual(newer, path.read_bytes())
+
+    def test_saved_flow_with_a_bom_reads_and_edits_with_a_digest_of_its_bytes(self):
+        # Windows PowerShell 5 writes UTF-8 with a BOM; the digest covers the bytes as written.
+        path = Path(self.store.path, f'{KOREAN}.json')
+        written = b'\xef\xbb\xbf' + path.read_bytes()
+        path.write_bytes(written)
+        digest = hashlib.sha256(written).hexdigest()
+        entry = L.detail(KOREAN, self.store, regular=True)['flow']
+        self.assertEqual((True, digest), (entry['ok'], entry['content_sha256']))
+        without_bom = hashlib.sha256(written[3:]).hexdigest()
+        with self.assertRaises(L.LibraryError) as caught:
+            L.set_fields(KOREAN, params={'a': '99'}, expected_sha256=without_bom, store=self.store)
+        self.assertEqual('flow_changed', caught.exception.code)
+        self.assertEqual(written, path.read_bytes())
+        output = io.StringIO()
+        with patch('haejo.store.default_directory', return_value=self.store.path), redirect_stdout(output):
+            code = L.main(['set', KOREAN, '-p', 'a=7', '--intent', '한글 {{a}} 해줘',
+                           '--expected-sha256', digest, '--json'])
+        result = json.loads(output.getvalue())
+        self.assertEqual((0, '7', ['한글 {{a}} 해줘']),
+                         (code, result['flow']['params']['a'], result['flow']['intents']))
+        self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), result['flow']['content_sha256'])
+        source = Path(self.folder, 'bom-import.json')
+        source.write_bytes(written)
+        self.assertTrue(L.import_file(str(source), name='bom_import', store=self.store)['ok'])
 
     def test_concurrent_guarded_sets_from_one_baseline_allow_one_writer(self):
         first = L.detail('calc_arith', self.store)['flow']['content_sha256']

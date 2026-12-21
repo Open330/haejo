@@ -391,6 +391,15 @@ class SavedFlowDiscoveryTests(unittest.TestCase):
         for private in ('PRIVATE', self.root, 'AllClear'):
             self.assertNotIn(private, text)
 
+    def test_a_saved_flow_with_a_bom_is_named_with_the_digest_of_its_bytes(self):
+        import hashlib
+        self.write(self.user, 'a_bom')
+        path = Path(self.user, 'a_bom.json')
+        path.write_bytes(b'\xef\xbb\xbf' + path.read_bytes())
+        found = self.discover()
+        self.assertEqual([('a_bom', hashlib.sha256(path.read_bytes()).hexdigest())],
+                         [(e['name'], e['content_sha256']) for e in found['flows']])
+
     def test_bundled_flows_count_and_nothing_matches_loosely_or_is_created(self):
         self.write(self.bundled, 'kept')
         self.assertEqual([('kept', 'bundled')],

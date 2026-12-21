@@ -87,6 +87,12 @@ def _read_text(path: str, *, regular: bool = False) -> str:
     return text
 
 
+def _json(text: str):
+    # A leading BOM (Windows PowerShell 5) is not JSON, as in Flow.from_json;
+    # digests keep covering the text as written.
+    return json.loads(text[1:] if text.startswith('\ufeff') else text)
+
+
 def _content_sha256(text: str) -> str:
     # Match Flow detail and the reviewed-run CLI's UTF-8 text digest.
     return hashlib.sha256(text.encode('utf-8')).hexdigest()
@@ -239,7 +245,7 @@ def _entry(store: FlowStore, name: str, *, steps: bool = False, builtins=None, r
         entry['modified'] = None
     try:
         text = _read_text(path, regular=regular)
-        raw = json.loads(text)
+        raw = _json(text)
         if isinstance(raw, dict) and raw.get('schema') == 1:
             raise LibraryError('legacy_schema', 'schema 1 flow; migrate it before use')
         flow = Flow.from_json(text)
@@ -299,7 +305,7 @@ def _editable(store: FlowStore, name: str, *, expected_sha256: str | None = None
     text = _read_text(path, regular=True)
     if expected_sha256 is not None and _content_sha256(text) != expected_sha256:
         raise LibraryError('flow_changed', 'the saved Flow changed; refresh before saving')
-    raw = json.loads(text)
+    raw = _json(text)
     if not isinstance(raw, dict) or raw.get('schema') == 1:
         raise LibraryError('legacy_schema', 'schema 1 flow; migrate it before editing')
     return path, raw
@@ -413,7 +419,7 @@ def import_file(source: str, *, name: str | None = None, force: bool = False,
                 store: FlowStore | None = None) -> dict:
     store = store or FlowStore()
     try:
-        raw = json.loads(_read_text(source))
+        raw = _json(_read_text(source))
     except OSError as exc:
         raise LibraryError('file_unavailable', exc.strerror or str(exc)) from None
     except ValueError as exc:
@@ -538,7 +544,7 @@ def discover_for_target(target, *, user_dir: str | None = None, builtin_dir: str
             if text is None:
                 continue
             try:
-                raw = json.loads(text)
+                raw = _json(text)
                 if not isinstance(raw, dict) or raw.get('schema') == 1:
                     continue
                 flow = Flow.from_json(text)
