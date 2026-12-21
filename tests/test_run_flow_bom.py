@@ -52,6 +52,58 @@ class RunFlowBomTests(unittest.TestCase):
         self.assertEqual([raw[1:]], seen)
 
 
+class RawByteDigestTests(unittest.TestCase):
+    """Every Flow digest covers the file's raw bytes, a BOM and CRLF line ends included."""
+
+    def test_detail_discovery_set_and_run_agree_on_the_raw_bytes(self):
+        import hashlib
+        import json
+        from haejo import flow_library
+        from haejo.command_help import calculator_example
+        from haejo.store import FlowStore
+        with tempfile.TemporaryDirectory() as folder:
+            user = Path(folder, 'user'); bundled = Path(folder, 'bundled')
+            user.mkdir(); bundled.mkdir()
+            doc = calculator_example(); doc['name'] = 'a_windows'
+            text = json.dumps(doc, indent=2).replace('\n', '\r\n')
+            path = user / 'a_windows.json'
+            path.write_bytes(b'\xef\xbb\xbf' + text.encode('utf-8'))
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            normalized = hashlib.sha256(('\ufeff' + text.replace('\r\n', '\n')).encode('utf-8')).hexdigest()
+            self.assertNotEqual(digest, normalized)
+
+            store = FlowStore(str(user), builtin_path=str(bundled))
+            shown = flow_library.detail('a_windows', store, regular=True)['flow']
+            self.assertTrue(shown['ok'])
+            self.assertEqual(digest, shown['content_sha256'])
+
+            with mock.patch('haejo.flow_library._builtin_names', return_value=set()):
+                found = flow_library.discover_for_target(doc['target'], user_dir=str(user),
+                                                         builtin_dir=str(bundled))
+            self.assertEqual([('a_windows', digest)],
+                             [(e['name'], e['content_sha256']) for e in found['flows']])
+
+            with self.assertRaises(flow_library.LibraryError) as stale:
+                flow_library.set_fields('a_windows', params={}, expected_sha256=normalized, store=store)
+            self.assertEqual('flow_changed', stale.exception.code)
+
+            seen = []
+
+            def from_json(source, **kwargs):
+                seen.append(source)
+                raise ValueError('stop after load')
+            for given, changed in ((digest, False), (normalized, True)):
+                err = io.StringIO()
+                with mock.patch('haejo.flow.Flow.from_json', side_effect=from_json), \
+                        contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(2, cli.main(['run', str(path), '--flow-sha256', given]))
+                self.assertEqual(changed, 'flow_changed' in err.getvalue())
+            self.assertEqual([text], seen)
+
+            # The raw-byte digest a reviewer holds is the one flows set accepts.
+            self.assertTrue(flow_library.set_fields('a_windows', params={}, expected_sha256=digest,
+                                                    store=store)['ok'])
+
 class FlowJsonBomTests(unittest.TestCase):
     """Every route that loads a Flow file (batch template, parameterize, flows) goes through Flow.from_json."""
 

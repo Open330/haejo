@@ -80,7 +80,9 @@ def _open_regular(path: str, flags: int) -> int:
 
 
 def _read_text(path: str, *, regular: bool = False) -> str:
-    with open(path, encoding='utf-8', opener=_open_regular if regular else None) as source:
+    # newline='' keeps the text byte-for-byte (a BOM stays as U+FEFF), so the
+    # digest of its UTF-8 encoding is the digest of the file's raw bytes.
+    with open(path, encoding='utf-8', newline='', opener=_open_regular if regular else None) as source:
         text = source.read(MAX_FILE + 1)
     if len(text) > MAX_FILE:
         raise LibraryError('flow_too_large', 'flow files are limited to 4 MiB')
@@ -94,7 +96,8 @@ def _json(text: str):
 
 
 def _content_sha256(text: str) -> str:
-    # Match Flow detail and the reviewed-run CLI's UTF-8 text digest.
+    # Text read without newline translation re-encodes to the file's raw bytes,
+    # BOM and CRLF included; detail, discovery and the reviewed-run CLI agree.
     return hashlib.sha256(text.encode('utf-8')).hexdigest()
 
 
@@ -478,8 +481,8 @@ def _discovery_text(path: str) -> str | None:
             data = source.read(_DISCOVERY_FILE + 1)
             if len(data) > _DISCOVERY_FILE:
                 return None
-            # Match universal-newline text reads in detail and the run CLI.
-            return data.decode('utf-8').replace('\r\n', '\n').replace('\r', '\n')
+            # Keep the bytes as written so the digest matches detail and the run CLI.
+            return data.decode('utf-8')
     except (OSError, UnicodeDecodeError, LibraryError):
         return None
 

@@ -150,7 +150,9 @@ class InlineTaskTests(unittest.TestCase):
             marker, = [line.removeprefix('HAEJO_SAVED_FLOWS ') for line in output.splitlines()
                        if line.startswith('HAEJO_SAVED_FLOWS ')]
             candidate, = json.loads(marker)['flows']
-            digest = hashlib.sha256(text.encode('utf-8')).hexdigest()
+            # The digest covers the bytes as written, mixed CRLF/CR line ends included.
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            self.assertNotEqual(hashlib.sha256(text.encode('utf-8')).hexdigest(), digest)
             self.assertEqual(digest, candidate['content_sha256'])
             task_id = self.task_id(output)
             report = tasks.status(task_id)

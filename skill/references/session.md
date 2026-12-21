@@ -12,6 +12,32 @@ Piped invalid JSON, EOF, cancellation, extra records in the input buffer, or a
 changed target end the session.
 A failed flow is never rerun by the session.
 
+## Guided session outcome receipt
+
+On Mac, add `--outcome-receipt /absolute/private/new.json` to a single app-wide
+`--guide --steps` session. Use a fresh directory you own with mode 0700, a
+canonical absolute directory path, and a file name that does not exist. For a
+temporary directory, get its canonical path with `pwd -P` inside it. The option
+is for this ordinary guided path and excludes `--then`, `--save`, `--reuse-guide`,
+document and window pins, and the coordinator's `--receipt`.
+
+Wait for the same command to exit. Read only its exact new receipt. Require an
+owned regular file with mode 0600, open it without following a link, and read at
+most 4096 bytes. The receipt has `schema: 1`, `kind: "guided_session"` and a
+`disposition`. A `replayed` disposition also includes `run_outcome` with the
+closed `outcome`, `effect` and `reason` strings and an optional zero-based
+`step_index`. `saved_flow_handoff` and `no_flow` have no `run_outcome`. They
+describe a clean handoff to a saved Flow or an invocation that accepted no replay.
+
+The receipt is independent of History. An answer printed by an earlier step or
+an exit code of 0 can accompany `completed_unchecked`. Report verified completion
+when `run_outcome.outcome` is `verified` and the receiving check covers the goal.
+If the expected receipt is missing, malformed or uncertain, inspect the receiving
+app before any retry. Read a fresh result when the printed value predates the
+change the person requested. Publication failure preserves the command's normal
+output and exit code. An interrupted command or unwound runtime failure can
+leave no receipt. Verify the receiving state before sending further input.
+
 When `HAEJO_OBSERVATION_MORE` appears, the tree omitted candidates. Before
 authoring the Flow, send `{"observe_next":true}` alone on this same session to
 read the next page. Each page replaces the previous observation; element indices
@@ -32,18 +58,27 @@ regions. Continuation still applies when the overview reports omitted elements.
 ## Several apps in order
 
 `haejo session <first-bundle-id> --helper --guide --steps --then <next-bundle-id> [--document /absolute/path]`
-runs the first app's session; when its Flow finishes with a checked result,
-`HAEJO_SESSION_NEXT <bundle-id> (n/total)` is printed and the next app's guide,
-observation and `HAEJO_SESSION_READY` follow in the same output. Send that app's
-Flow with `write_stdin` on the same session, using the value from the previous
-result. `--helper`, `--timings`, `--guide` and `--steps` carry over; options
-written after a `--then` apply to that app only. Up to four apps. Each app is
-its own session with its own observation, replay and checks; a failed app ends
-the command with `HAEJO_SESSION_STOPPED` naming the apps not started, and
-`HAEJO_SESSION_RESUME` gives the command that continues from the app that stopped
-once its failure is handled (for example, after the recovery its hint names);
-when the app's task already ran and only `--save` failed, it starts at the next
-app. A `--window-id` pin ends with its app.
+runs up to four apps in order. On Mac, every app-wide `--helper --guide --steps`
+stage before another app must finish with exit 0 and a verified receiving result.
+Only then does the next app's `HAEJO_SESSION_NEXT`, observation and
+`HAEJO_SESSION_READY` appear. Wait for that READY before sending its Flow on the
+same session. Use the prior result only if its check covers the value the next
+stage needs. A printed answer or exit 0 alone does not allow that transition.
+
+If a guarded stage exits 0 without verification, the chain exits 1. A guarded
+stage that returns a nonzero code keeps that code. `HAEJO_SESSION_STOPPED` names
+later apps that were left untouched. Inspect the receiving state before deciding
+what to do next. A stage that stopped may already have made a change. The
+final stage keeps its own exit behavior, and the chain has no aggregate receipt
+of verified completion.
+
+`--helper`, `--timings`, `--guide`, `--steps` and `--overview` carry over. A
+document or window pin, `--save` or `--reuse-guide` applies only to its stage.
+Transitions out of those stages and transitions in Windows or non-guided chains
+keep their existing exit-based behavior and `HAEJO_SESSION_RESUME` guidance.
+A window pin ends with its stage before the next app starts. If an earlier
+app-wide guided stage cannot be verified, the chain stops even when the later
+destination would be pinned.
 
 For agent tools, start with `exec_command`, `tty: true`, and
 `yield_time_ms: 1000`. Wait for both the observation and `HAEJO_SESSION_READY`.

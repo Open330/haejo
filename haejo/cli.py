@@ -804,11 +804,13 @@ def _run_file(rest, params, expected_digest, receipt=None, *, strict_params=Fals
     from .flow import Flow
     state = _run_state_for(receipt, state)
     try:
-        with open(rest[0], encoding="utf-8") as fh:
-            source = fh.read()
+        with open(rest[0], "rb") as fh:
+            data = fh.read()
+        source = data.decode("utf-8")
         if expected_digest is not None:
             import hashlib
-            if hashlib.sha256(source.encode("utf-8")).hexdigest() != expected_digest:
+            # The reviewed digest covers the raw bytes, a BOM and CRLF included.
+            if hashlib.sha256(data).hexdigest() != expected_digest:
                 if state is not None:
                     state.set('not_started', 'not_started', 'flow_changed')
                 print("flow_changed: the reviewed Flow changed; refresh before running", file=sys.stderr)
