@@ -294,7 +294,7 @@ class AccessLog:
         self.sequence = 0
         self.failure_recorded = False
         self.run_outcome_recorded = False
-        self.preferences =load_preferences((Path(root) if root is not None else log_directory()).parent)
+        self.preferences = load_preferences((Path(root) if root is not None else log_directory()).parent)
         if not self.preferences['logging_enabled']:
             return
         try:
