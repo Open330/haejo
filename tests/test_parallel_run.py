@@ -84,7 +84,8 @@ class ReceiptTests(unittest.TestCase):
         driver=receipt.wrap(inner);driver.act('o','app',{});driver.act('o','app',{})
         self.assertFalse(receipt.summary(0)['ok']);self.assertEqual('unknown',receipt.summary(1)['effect'])
         receipt.replayed=SimpleNamespace(ok=True,log=[])
-        self.assertEqual('observed',receipt.summary(0)['effect'])
+        self.assertEqual('verification_missing',receipt.summary(0)['error'])
+        self.assertEqual('unknown',receipt.summary(0)['effect'])
 
     def test_session_receipt_comes_from_real_replay_observer_and_is_private(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -95,8 +96,13 @@ class ReceiptTests(unittest.TestCase):
                 run_flow(object(),[],_driver=make_driver([]))
                 return 0
             def replay(*args,**kwargs):
+                from haejo.flow import ReplayResult
                 kwargs['_driver'].act('o','app',{'name':'set_value'})
-                kwargs['_result_observer'](SimpleNamespace(ok=True,log=[]))
+                result = ReplayResult()
+                result.record(status='ok', action='set_value', verified='postcond')
+                result.record(status='done')
+                kwargs['_run_state'].observe(result)
+                kwargs['_result_observer'](result)
                 return 0
             with patch('haejo.flow_session._run_session',side_effect=session):
                 code=run_session(['app','--helper','--receipt',str(path)],make_driver=lambda _:SimpleNamespace(
@@ -329,7 +335,16 @@ with open(path,'w') as f:json.dump({'schema':1,'ok':True,'effect':'observed','er
                ({'schema':1,'ok':True,'effect':'not_started','error':None,
                  'coordination_elapsed_ms':0,'helper_pid':123},0,'parallel_invalid_receipt','unknown'),
                ({'schema':1,'ok':True,'effect':'observed','error':None,
-                 'coordination_elapsed_ms':0,'helper_pid':True},0,'parallel_invalid_receipt','unknown')]
+                 'coordination_elapsed_ms':0,'helper_pid':True},0,'parallel_invalid_receipt','unknown'),
+               ({'schema':1,'ok':False,'effect':'unknown','error':'verification_missing',
+                 'coordination_elapsed_ms':10,'helper_pid':123},0,'verification_missing','unknown'),
+               ({'schema':1,'ok':False,'effect':'not_started','error':'verification_missing',
+                 'coordination_elapsed_ms':10,'helper_pid':123},0,'verification_missing','not_started'),
+               ({'schema':1,'ok':False,'effect':'not_started','error':'window_scope_requires_ax',
+                 'coordination_elapsed_ms':50,'helper_pid':123},0,'parallel_invalid_receipt','unknown'),
+               ({'schema':1,'ok':True,'effect':'observed','error':None,
+                 'coordination_elapsed_ms':0,'helper_pid':123},1,'parallel_invalid_receipt','unknown'),
+               (None,0,'parallel_invalid_receipt','unknown')]
         for raw,code,error,effect in cases:
             def launch(command,**kwargs):
                 process=Mock(pid=987654,stdin=Mock(),returncode=code);process.poll.return_value=code
@@ -340,7 +355,31 @@ with open(path,'w') as f:json.dump({'schema':1,'ok':True,'effect':'observed','er
             with self.subTest(raw=raw),patch('haejo.parallel_run.sys.platform','darwin'),patch('haejo.parallel_run.subprocess.Popen',side_effect=launch) as start:
                 result=run_parallel_jobs(manifest(1))
             self.assertEqual(error,result['jobs'][0]['error']);self.assertEqual(effect,result['jobs'][0]['effect'])
+            self.assertFalse(result['ok'])
             start.assert_called_once()
+
+    @unittest.skipUnless(hasattr(os, 'mkfifo'), 'POSIX worker receipt handling')
+    def test_nonregular_or_oversized_worker_receipts_are_never_read_as_success(self):
+        with tempfile.TemporaryDirectory() as directory:
+            other = Path(directory) / 'other'
+            other.write_text(json.dumps({'schema': 1, 'ok': True, 'effect': 'observed', 'error': None,
+                                         'coordination_elapsed_ms': 0, 'helper_pid': None}))
+            for write in (lambda path: path.symlink_to(other), os.mkfifo,
+                          lambda path: path.write_bytes(b'x' * 4097)):
+                with self.subTest(write=write):
+                    def launch(command, **kwargs):
+                        process = Mock(pid=987654, stdin=Mock(), returncode=0)
+                        process.poll.return_value = 0
+                        process.communicate.side_effect = lambda *args, **kwargs: write(
+                            Path(command[command.index('--receipt') + 1]))
+                        return process
+
+                    with (patch('haejo.parallel_run.sys.platform', 'darwin'),
+                          patch('haejo.parallel_run.subprocess.Popen', side_effect=launch)):
+                        result = run_parallel_jobs(manifest(1))
+                    self.assertFalse(result['ok'])
+                    self.assertEqual(('parallel_invalid_receipt', 'unknown'),
+                                     (result['jobs'][0]['error'], result['jobs'][0]['effect']))
 
     def test_interrupt_after_launch_stops_the_group_before_any_dispatch(self):
         process=Mock(pid=987654,stdin=Mock());process.poll.return_value=None

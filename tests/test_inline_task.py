@@ -3,10 +3,19 @@ try:
     from tests import _isolation  # noqa: F401
 except ImportError:  # discovered with tests/ as the top level
     import _isolation  # noqa: F401
-import json,unittest
-from unittest.mock import patch
-from haejo import cli,task as tasks
+import contextlib
+import hashlib
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+from haejo import cli, task as tasks
+from haejo.command_help import calculator_example
 from tests import test_task as fixture
+from tests.test_flow_safety_defaults import Calculator
 
 class InlineTaskTests(unittest.TestCase):
     setUp=fixture.TaskStoreTests.setUp
@@ -32,6 +41,161 @@ class InlineTaskTests(unittest.TestCase):
             self.run_cli('observe','com.apple.TextEdit','--finish-task',env={'HAEJO_TASK':task_id})
         report=tasks.status(task_id);self.assertEqual('done',report['result'])
         self.assertEqual(2,len(report['invocations']))
+
+    @unittest.skipIf(sys.platform == 'win32', 'ordinary signed app-wide macOS session')
+    def test_guided_steps_outcome_keeps_the_same_task_invocation_and_finishes(self):
+        self.setup_log()
+        app = Calculator()
+        app.close = Mock()
+        receipts = Path(self.tmp.name).resolve() / 'receipts'
+        receipts.mkdir(mode=0o700)
+        receipt = receipts / 'guided.json'
+        with tempfile.TemporaryFile(mode='w+', encoding='utf-8') as stream:
+            stream.write(json.dumps({'steps': calculator_example()['steps']}) + '\n')
+            stream.seek(0)
+            with (patch.object(cli.sys, 'stdin', stream),
+                  patch('haejo.session.sandboxed', return_value=False),
+                  patch('haejo.session.KeepAwake', side_effect=contextlib.nullcontext),
+                  patch('haejo.flow_session._emit_saved_flows', return_value=False),
+                  patch.object(cli, '_make_driver', return_value=app) as make,
+                  patch.object(cli, '_indicator_for', return_value=contextlib.nullcontext())):
+                code, output = self.run_cli('session', 'com.apple.calculator', '--helper', '--guide', '--steps',
+                                            '--outcome-receipt', str(receipt),
+                                            '--task', 'new', '--goal', 'calculate 12 × 34', '--finish-task')
+        make.assert_called_once()
+        app.close.assert_called_once()
+        self.assertEqual((0, '408'), (code, app.value))
+        task_id = self.task_id(output)
+        report = tasks.status(task_id)
+        self.assertEqual(('closed', 'done'), (report['state'], report['result']))
+        self.assertEqual(1, output.count('HAEJO_TASK_FINISHED '))
+        invocation, = report['invocations']
+        path = self.root.parent / 'Logs' / invocation['access_log']
+        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        outcome, = [row for row in rows if row['event'] == 'run_outcome']
+        self.assertEqual((task_id, invocation['invocation']), (rows[0]['task_id'], rows[0]['invocation_id']))
+        self.assertEqual(('verified', 'command_end'), (outcome['outcome'], rows[-1]['event']))
+        self.assertEqual({key: outcome[key] for key in ('outcome', 'effect', 'reason')},
+                         json.loads(receipt.read_text())['run_outcome'])
+
+    @unittest.skipIf(sys.platform == 'win32', 'signed macOS guided chain')
+    def test_unchecked_guided_chain_closes_one_inline_task_without_success_hint(self):
+        self.setup_log()
+        app = Calculator()
+        app.close = Mock()
+        steps = calculator_example()['steps'] + [{'click': 'One', 'unverified_ok': True}]
+        with tempfile.TemporaryFile(mode='w+', encoding='utf-8') as stream:
+            stream.write(json.dumps({'steps': steps}) + '\n')
+            stream.seek(0)
+            with (patch.object(cli.sys, 'stdin', stream),
+                  patch('haejo.session.sandboxed', return_value=False),
+                  patch('haejo.session.KeepAwake', side_effect=contextlib.nullcontext),
+                  patch.object(cli, '_make_driver', return_value=app) as make,
+                  patch.object(cli, '_indicator_for', return_value=contextlib.nullcontext())):
+                code, output = self.run_cli('session', 'com.apple.calculator', '--helper', '--guide', '--steps',
+                                            '--then', 'com.apple.calculator', '--task', 'new',
+                                            '--goal', 'use the checked answer in the next app', '--finish-task')
+        make.assert_called_once()
+        app.close.assert_called_once()
+        self.assertEqual((1, '4081'), (code, app.value))
+        task_id = self.task_id(output)
+        report = tasks.status(task_id)
+        self.assertEqual(('closed', 'failed'), (report['state'], report['result']))
+        invocation, = report['invocations']
+        self.assertEqual((1, 'session_transition_unverified'), (invocation['exit_code'], invocation['error']))
+        self.assertEqual(1, output.count('HAEJO_TASK_FINISHED '))
+        self.assertEqual(1, output.count('HAEJO_SESSION_READY'))
+        self.assertNotIn('HAEJO_SESSION_NEXT', output)
+        events = (self.root / task_id / 'events.jsonl').read_text()
+        self.assertNotIn('invocation_shape', events)
+
+    @unittest.skipIf(sys.platform == 'win32', 'Saved-Flow hints require a macOS app target')
+    def test_saved_flow_handoff_keeps_inline_task_open_until_reviewed_run(self):
+        self.setup_log()
+        target = 'com.apple.calculator'
+        flows = self.root.parent / 'Flows'
+        flows.mkdir(parents=True)
+        recipe = dict(calculator_example(), name='saved_fixture')
+        recipe['params'] = {'first_digit': '1'}
+        recipe['tables'] = {'digit': {'1': 'One', '2': 'Two'}}
+        recipe['derived'] = {'product': '({{first_digit}}*10+2)*34'}
+        recipe['steps'][2]['selector']['identifier'] = '{{digit[first_digit]}}'
+        for index, result in ((2, '{{first_digit}}'), (3, '{{first_digit}}2'),
+                              (5, '{{first_digit}}2 × 3'), (6, '{{first_digit}}2 × 34'),
+                              (7, '{{product}}')):
+            recipe['steps'][index]['postcondition']['equals'] = result
+        text = json.dumps(recipe, indent=2) + '\n'
+        path = flows / 'saved_fixture.json'
+        path.write_bytes(text.replace('\n', '\r\n').replace('\r\n', '\r', 1).encode('utf-8'))
+        observed, replayed = Calculator(), Calculator()
+        observed.close = Mock()
+
+        read, write = os.pipe()
+        with os.fdopen(write, 'wb') as handoff:
+            handoff.write(b'{"end_for_saved_flow":true}\n')
+        with (patch('haejo.session.sandboxed', return_value=False),
+              patch('haejo.session.KeepAwake', side_effect=contextlib.nullcontext),
+              patch('haejo.store.default_directory', return_value=str(flows)),
+              patch('haejo.store.builtin_directory', return_value=None),
+              patch('haejo.flow_library._readiness', return_value={}),
+              patch.object(cli, '_make_driver', side_effect=[observed, replayed]) as make,
+              patch.object(cli, '_indicator_for', side_effect=lambda *_: contextlib.nullcontext())):
+            with os.fdopen(read) as stdin, patch.object(cli.sys, 'stdin', stdin):
+                code, output = self.run_cli('session', target, '--helper', '--guide', '--steps', '--task', 'new',
+                                            '--goal', 'calculate 22 × 34', '--finish-task')
+            self.assertEqual(0, code)
+            self.assertEqual([], observed.calls)
+            observed.close.assert_called_once()
+            self.assertIn('HAEJO_SESSION_CLOSED saved_flow_handoff', output.splitlines())
+            marker, = [line.removeprefix('HAEJO_SAVED_FLOWS ') for line in output.splitlines()
+                       if line.startswith('HAEJO_SAVED_FLOWS ')]
+            candidate, = json.loads(marker)['flows']
+            digest = hashlib.sha256(text.encode('utf-8')).hexdigest()
+            self.assertEqual(digest, candidate['content_sha256'])
+            task_id = self.task_id(output)
+            report = tasks.status(task_id)
+            self.assertEqual(('open', None), (report['state'], report['result']))
+            self.assertNotIn('HAEJO_TASK_FINISHED ', output)
+            continuation, = [line.removeprefix('HAEJO_TASK_CONTINUE ') for line in output.splitlines()
+                             if line.startswith('HAEJO_TASK_CONTINUE ')]
+            self.assertEqual({'id': task_id, 'disposition': 'saved_flow_handoff'}, json.loads(continuation))
+            invocation, = report['invocations']
+            self.assertEqual(('saved_flow_handoff', 0, []),
+                             (invocation['disposition'], invocation['exit_code'], invocation['flows']))
+            self.assertIsNone(tasks.current.get())
+
+            code, output = self.run_cli('flows', 'show', candidate['name'], '--json')
+            shown = json.loads(output)
+            self.assertEqual(0, code, output)
+            self.assertTrue(shown['ok'] and shown['flow']['ok'])
+            inspected = shown['flow']
+            self.assertEqual((target, str(path), digest),
+                             (inspected['target'], inspected['path'], inspected['content_sha256']))
+            self.assertEqual((2, {'first_digit': '1'}), (inspected['schema'], inspected['params']))
+            self.assertEqual(1, make.call_count)
+            run = ['run', inspected['path'], '--flow-sha256', inspected['content_sha256'],
+                   '--strict-params', '--helper', '--think', '0', '--task', task_id]
+            import io
+            with contextlib.redirect_stderr(io.StringIO()) as errors:
+                code, output = self.run_cli(*run, '-p', 'first_digt=2')
+            self.assertEqual(2, code, output)
+            self.assertIn('invalid_parameters', errors.getvalue())
+            self.assertEqual(1, make.call_count)
+            self.assertEqual('open', tasks.status(task_id)['state'])
+            self.assertEqual([], replayed.calls)
+            code, output = self.run_cli(*run, '-p', 'first_digit=2',
+                                        '--why', '- explicitly requested override', '--finish-task')
+        self.assertEqual(0, code, output)
+        self.assertEqual(2, make.call_count)
+        self.assertEqual('748', replayed.value)
+        self.assertIn('done — 결과: 748', output)
+        self.assertEqual(1, output.count('HAEJO_TASK_FINISHED '))
+        report = tasks.status(task_id)
+        self.assertEqual(('closed', 'done'), (report['state'], report['result']))
+        self.assertEqual([('session', 0), ('run', 2), ('run', 0)],
+                         [(entry['command'], entry['exit_code']) for entry in report['invocations']])
+        self.assertIsNone(tasks.current.get())
+
     def test_ambient_new_marker_is_supported(self):
         self.setup_log()
         with patch.object(cli,'_main',return_value=0):

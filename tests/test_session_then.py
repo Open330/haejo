@@ -1,10 +1,11 @@
 """`session A --then B`: B's guide and observation follow A's checked result in one command."""
 import json
 import os
+import sys
 import unittest
 from unittest.mock import Mock, patch
 
-from haejo.flow_session import run_session
+from haejo.flow_session import read_flow_line, run_session
 
 
 def driver(target_tree='AXWindow'):
@@ -31,7 +32,8 @@ class SessionThenTests(unittest.TestCase):
 
         def run_flow(flow, flags, **kwargs):
             ran.append(flow.target)
-            return outcomes.pop(0)
+            outcome = outcomes.pop(0)
+            return outcome(**kwargs) if callable(outcome) else outcome
 
         drivers = []
 
@@ -45,6 +47,104 @@ class SessionThenTests(unittest.TestCase):
             code = run_session(args, make_driver=make, run_flow=run_flow, stdin=stream, emit=emit)
         os.close(write)
         return code, messages, ran, drivers
+
+    @staticmethod
+    def verified(**kwargs):
+        kwargs['_run_state'].set('verified', 'verified', 'verification_observed')
+        return 0
+
+    @unittest.skipIf(sys.platform == 'win32', 'signed macOS guided chain')
+    def test_guided_chain_stops_at_fresh_unwitnessed_boundary(self):
+        step = {'steps': [{'action': 'read'}]}
+        guide = ['com.example.a', '--helper', '--guide', '--steps', '--then', 'com.example.b']
+        with patch('haejo.flow_session.read_flow_line', wraps=read_flow_line) as read:
+            code, messages, ran, drivers = self.run_chain(
+                guide + ['--then', 'com.example.c'], [step, step, step], [self.verified, 0])
+        self.assertEqual((1, ['com.example.a', 'com.example.b'], 2), (code, ran, read.call_count))
+        self.assertEqual(['com.example.a', 'com.example.b'], [call.args[0] for call in drivers[0].observe.call_args_list])
+        self.assertIn('HAEJO_SESSION_STOPPED later apps not started: com.example.c', messages)
+        self.assertFalse(any(m.startswith('HAEJO_SESSION_RESUME') or 'NEXT com.example.c' in m for m in messages))
+        self.assertTrue(messages[-1].startswith('session_then: inspect the receiving state'))
+        drivers[0].close.assert_called_once()
+
+    @unittest.skipIf(sys.platform == 'win32', 'signed macOS guided chain')
+    def test_guided_chain_keeps_nonzero_and_no_flow_codes_without_resume(self):
+        step = {'steps': [{'action': 'read'}]}
+        guide = ['com.example.a', '--helper', '--guide', '--steps', '--then', 'com.example.b']
+        for payload, result, expected_code, expected_runs in (
+            (step, 3, 3, ['com.example.a']), (step, None, 1, ['com.example.a']),
+            ({'not_a_flow': 'PRIVATE'}, 0, 2, []),
+        ):
+            with self.subTest(payload=payload):
+                code, messages, ran, drivers = self.run_chain(guide, [payload, step], [result])
+                self.assertEqual((expected_code, expected_runs), (code, ran))
+                drivers[0].observe.assert_called_once_with('com.example.a', 'tree_full')
+                self.assertIn('HAEJO_SESSION_STOPPED later apps not started: com.example.b', messages)
+                self.assertFalse(any(m.startswith(('HAEJO_SESSION_NEXT', 'HAEJO_SESSION_RESUME')) for m in messages))
+                self.assertNotIn('PRIVATE', '\n'.join(messages))
+        with patch('haejo.flow_session.read_flow_line', side_effect=ValueError('session_eof')) as read:
+            code, messages, ran, _ = self.run_chain(guide, [], [])
+        self.assertEqual((2, [], 1), (code, ran, read.call_count))
+        self.assertIn('HAEJO_SESSION_STOPPED later apps not started: com.example.b', messages)
+
+    @unittest.skipIf(sys.platform == 'win32', 'signed macOS guided chain')
+    def test_guided_chain_reports_untouched_destination_when_source_raises(self):
+        messages = []
+        with (patch('haejo.flow_session._run_one_session', side_effect=OSError('lost transport')) as stage,
+              self.assertRaisesRegex(OSError, 'lost transport')):
+            run_session(['com.example.a', '--helper', '--guide', '--steps', '--then', 'com.example.b'],
+                        make_driver=None, run_flow=None, stdin=None, emit=messages.append)
+        stage.assert_called_once()
+        self.assertIn('HAEJO_SESSION_STOPPED later apps not started: com.example.b', messages)
+        self.assertFalse(any(m.startswith(('HAEJO_SESSION_NEXT', 'HAEJO_SESSION_RESUME')) for m in messages))
+
+    @unittest.skipIf(sys.platform == 'win32', 'signed macOS guided chain')
+    def test_checked_guided_chain_releases_previous_scope_before_pinning_the_destination(self):
+        step = {'steps': [{'action': 'read'}]}
+        order = []
+
+        def prepare(d):
+            d._window_scope = ('com.example.a', 7)
+
+            def release():
+                order.append('release')
+                d._window_scope = None
+
+            d.release_targets.side_effect = release
+
+        def pin(driver, target, window):
+            self.assertEqual(('com.example.b', 99), (target, window))
+            order.append('pin')
+
+        with patch('haejo.window_scope.bind_window', side_effect=pin):
+            code, _, ran, drivers = self.run_chain(
+                ['com.example.a', '--helper', '--guide', '--steps', '--then', 'com.example.b', '--window-id', '99'],
+                [step, step], [self.verified, 0], prepare=prepare)
+        self.assertEqual((0, ['com.example.a', 'com.example.b'], ['release', 'pin']), (code, ran, order))
+        self.assertEqual(1, len(drivers))
+        drivers[0].close.assert_called_once()
+
+        def stuck(d):
+            d._window_scope = ('com.example.a', 7)
+
+        with patch('haejo.window_scope.bind_window') as bind:
+            code, messages, ran, _ = self.run_chain(
+                ['com.example.a', '--helper', '--guide', '--steps', '--then', 'com.example.b', '--window-id', '99'],
+                [step, step], [self.verified, 0], prepare=stuck)
+        bind.assert_not_called()
+        self.assertEqual((1, ['com.example.a']), (code, ran))
+        self.assertIn('HAEJO_SESSION_STOPPED later apps not started: com.example.b', messages)
+        self.assertFalse(any(m.startswith(('HAEJO_SESSION_NEXT', 'HAEJO_SESSION_RESUME')) for m in messages))
+
+    @unittest.skipIf(sys.platform == 'win32', 'signed macOS guided chain')
+    def test_scoped_guided_source_and_final_stage_keep_legacy_exit(self):
+        step = {'steps': [{'action': 'read'}]}
+        with patch('haejo.window_scope.bind_window', return_value=None):
+            code, messages, ran, _ = self.run_chain(
+                ['com.example.a', '--helper', '--guide', '--steps', '--window-id', '9', '--then', 'com.example.b'],
+                [step, step], [0, 0])
+        self.assertEqual((0, ['com.example.a', 'com.example.b']), (code, ran))
+        self.assertIn('HAEJO_SESSION_NEXT com.example.b (2/2)', messages)
 
     def test_second_app_follows_the_first_result_in_the_same_command(self):
         step = {'steps': [{'action': 'read'}]}

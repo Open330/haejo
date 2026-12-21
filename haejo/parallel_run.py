@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -26,6 +27,7 @@ MAX_MANIFEST_BYTES = 1024 * 1024
 _ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,39}\Z')
 _TARGET = re.compile(r'[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+\Z')
 _CODE = re.compile(r'[a-z][a-z0-9_]{0,80}\Z')
+_MISSING_RECEIPT = object()
 
 
 class ParallelRefused(ValueError):
@@ -200,8 +202,10 @@ def _launcher_windows(launcher, env):
 
 class SessionReceipt:
     """Metadata from real replay/driver replies; never includes observed values."""
-    def __init__(self):
+    def __init__(self, *, chained=False):
         self.replayed = None
+        self.state = None
+        self.chained = chained
         self.may_have_acted = False
         self.error = None
         self.coordination_ms = 0
@@ -243,18 +247,43 @@ class SessionReceipt:
         return ReceiptDriver()
 
     def summary(self, code):
-        verified = code == 0 and self.replayed is not None and self.replayed.ok is True
-        if not verified and self.replayed is not None:
-            for entry in self.replayed.log:
-                if entry.get('status') in ('error', 'gated', 'unverified'):
+        outcome = self.state.snapshot() if self.state is not None else None
+        verified = (code == 0 and not self.chained and getattr(self.replayed, 'ok', None) is True
+                    and outcome is not None and outcome['outcome'] == 'verified')
+        rows = getattr(self.replayed, 'log', None)
+        if not verified and isinstance(rows, list):
+            for entry in rows:
+                if isinstance(entry, dict) and entry.get('status') in ('error', 'gated', 'unverified'):
                     detail = entry.get('detail')
                     error = entry.get('error') or (detail.get('error') if isinstance(detail, dict) else None)
                     if self.error is None and isinstance(error, str) and _CODE.fullmatch(error):
                         self.error = error
-        effect = 'observed' if verified else ('unknown' if self.may_have_acted else 'not_started')
+        if verified:
+            effect, error = 'observed', None
+        else:
+            uncertain_effect = self.may_have_acted or (outcome is not None and outcome['effect'] != 'not_started')
+            effect = 'unknown' if uncertain_effect else 'not_started'
+            error = 'verification_missing' if code == 0 else (self.error or 'session_result_unavailable')
         return {'schema': 1, 'ok': verified, 'effect': effect,
-                'error': None if verified else (self.error or 'session_result_unavailable'),
+                'error': error,
                 'coordination_elapsed_ms': self.coordination_ms, 'helper_pid': self.helper_pid}
+
+
+def _read_worker_receipt(path):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return _MISSING_RECEIPT
+    except OSError as exc:
+        raise ValueError('invalid worker receipt') from exc
+    with os.fdopen(fd, 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or not 0 < info.st_size <= 4096:
+            raise ValueError('invalid worker receipt')
+        data = stream.read(4097)
+    if len(data) > 4096:
+        raise ValueError('invalid worker receipt')
+    return json.loads(data.decode('utf-8'))
 
 
 def _stop(process):
@@ -365,11 +394,16 @@ def run_parallel_jobs(manifest, *, timeout=60, on_event=None, workers=None, wind
                     active.add(process)
                 event(job, 'running')
                 process.communicate(job.flow_json + '\n', timeout=timeout)
-                if receipt.is_file() and receipt.stat().st_size <= 4096:
-                    raw = json.loads(receipt.read_text(encoding='utf-8'))
+                try:
+                    raw = _read_worker_receipt(receipt)
+                except (OSError, ValueError, RecursionError):
+                    raw = False
+                if raw is not _MISSING_RECEIPT:
                     if (type(raw) is dict and set(raw) == {'schema','ok','effect','error','coordination_elapsed_ms','helper_pid'}
                             and type(raw['schema']) is int and raw['schema'] == 1
-                            and type(raw['ok']) is bool and raw['ok'] == (process.returncode == 0)
+                            and type(raw['ok']) is bool
+                            and (raw['ok'] == (process.returncode == 0)
+                                 or (not raw['ok'] and raw['error'] == 'verification_missing'))
                             and raw['effect'] in ('observed','not_started','unknown')
                             and (raw['error'] is None if raw['ok'] else
                                  isinstance(raw['error'], str) and _CODE.fullmatch(raw['error']))

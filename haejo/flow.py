@@ -2195,6 +2195,11 @@ class ReplayResult:
         self.ok = True
         self.log: list[dict] = []
         self.events: list[dict] = []
+        # Which dispatch events belong to which successful step row: the
+        # event_ids appended since the previous row, by log index. Kept beside
+        # the log (never in it) so printed rows and journals are unchanged.
+        self.row_events: dict[int, tuple] = {}
+        self._event_mark = 0
         self.commit_evidence: dict = {}
         self.visual_used = False
         self.visual_history: list[dict] = []
@@ -2243,6 +2248,10 @@ class ReplayResult:
         return [e for e in self.log if e.get("status") == "resolved"]
 
     def record(self, **kw):
+        if kw.get("status") in ("ok", "passed"):
+            self.row_events[len(self.log)] = tuple(
+                event.get("event_id") for event in self.events[self._event_mark:] if isinstance(event, dict))
+        self._event_mark = len(self.events)
         self.log.append(self._redact(kw))
         if kw.get("status") in ("error", "gated", "unverified"):
             self.ok = False
@@ -2345,10 +2354,13 @@ def _follow_branch(driver, flow: "Flow", step: "Step", i: int, captures: dict,
                      _outer=outer)
         for secret in sub._secrets:
             res.protect(secret)
+        log_offset = len(res.log)
         for entry in sub.log:
             res.log.append(res._redact({**entry, "branch": choice}))
+        res.row_events.update({log_offset + index: ids for index, ids in sub.row_events.items()})
         res.ok = res.ok and sub.ok
         res.events.extend(sub.events)
+        res._event_mark = len(res.events)
         res.commit_evidence.update(sub.commit_evidence)
         res.visual_used |= sub.visual_used
         res.visual_history.extend(sub.visual_history)

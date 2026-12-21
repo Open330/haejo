@@ -15,6 +15,7 @@ sentence, which stays in the owner-only task.json.
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timezone
+from enum import Enum
 from pathlib import Path
 from .private_fs import mkdir_private
 import hashlib
@@ -51,6 +52,10 @@ MAX_FLOWS = 16
 MAX_STEP_LOG_BYTES = 4 * 1024 * 1024
 
 current = ContextVar('haejo_task_binding', default=None)
+
+
+class InvocationDisposition(Enum):
+    SAVED_FLOW_HANDOFF = 'saved_flow_handoff'
 
 
 class TaskRefused(Exception):
@@ -359,6 +364,9 @@ def status(task_id, *, root=None):
             item = invocations[inv]
             item.update(ended_at=row.get('at'), exit_code=row.get('exit_code'), elapsed_ms=row.get('elapsed_ms'),
                         targets=row.get('targets') or [], error=row.get('error'), stage=row.get('stage'))
+            if (item['command'] == 'session' and item['exit_code'] == 0
+                    and row.get('disposition') == InvocationDisposition.SAVED_FLOW_HANDOFF.value):
+                item['disposition'] = InvocationDisposition.SAVED_FLOW_HANDOFF.value
     counts = {'ok': 0, 'failed': 0, 'in_flight': 0, 'uncertain': 0}
     for inv in order:
         item = invocations[inv]
@@ -411,6 +419,7 @@ class Binding:
         self.created_inline = False
         self.json_output = False
         self.visible_document_verified = False
+        self.disposition: InvocationDisposition | None = None
         self.why = None
 
     def admit(self, access_log_name=None):
@@ -460,6 +469,8 @@ class Binding:
         row = {'event': 'invocation_end', 'invocation': self.invocation,
                'exit_code': exit_code if type(exit_code) is int else None,
                'elapsed_ms': round((time.monotonic() - self.started) * 1000)}
+        if exit_code == 0 and self.disposition is not None:
+            row['disposition'] = self.disposition.value
         if access_log is not None:
             targets = sorted(t for t in getattr(access_log, 'targets', ()) if _BUNDLE.fullmatch(t))[:16]
             if targets:
@@ -477,6 +488,12 @@ class Binding:
             print('haejo: 작업(task) 종료 기록을 남기지 못했습니다 — 이 실행은 status 에서 uncertain 으로 보입니다.', file=sys.stderr)
 
     def close_if_requested(self, exit_code):
+        if (self.finish_recorded and exit_code == 0
+                and self.disposition is InvocationDisposition.SAVED_FLOW_HANDOFF):
+            stream = sys.stderr if self.json_output else sys.stdout
+            payload = {'id': self.task_id, 'disposition': self.disposition.value}
+            print('HAEJO_TASK_CONTINUE ' + json.dumps(payload, separators=(',', ':')), file=stream)
+            return
         if not self.finish_requested:
             return
         if not self.finish_recorded:
@@ -540,6 +557,13 @@ def note_visible_document_result(report):
             and type(report.get('remaining_steps')) is int and report['remaining_steps'] == 0
             and report.get('save_verified') is False and report.get('dispatch_confirmed') is False):
         binding.visible_document_verified = True
+
+
+def note_saved_flow_handoff():
+    """Mark an observation-only session that leaves replay to a later invocation."""
+    binding = current.get()
+    if binding is not None and binding.command == 'session' and binding.admitted and not binding.ended:
+        binding.disposition = InvocationDisposition.SAVED_FLOW_HANDOFF
 
 
 def inline_prose(args):
@@ -850,6 +874,8 @@ def _format_status(report):
         flush_notes(item['started_at'])
         targets = ','.join(item['targets']) if item['targets'] else '-'
         result = {'ok': 'ok', 'failed': f"exit {item['exit_code']}"}.get(item['state'], item['state'])
+        if 'disposition' in item:
+            result += f" ({item['disposition']})"
         reason = f" {item['error']}" + (f"/{item['stage']}" if item['stage'] else '') if item['error'] else ''
         ms = f" {item['elapsed_ms']}ms" if item['elapsed_ms'] is not None else ''
         child = ' (child)' if item.get('parent') else ''
