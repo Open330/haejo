@@ -86,13 +86,19 @@ class SessionThenTests(unittest.TestCase):
                 pass
 
         read, write = os.pipe()
-        self.addCleanup(os.close, write)
+        writer = os.fdopen(write, 'wb', buffering=0)
+        self.addCleanup(writer.close)
         messages, pending = [], list(steps)
 
         def emit(line):
             messages.append(line)
-            if line.startswith('HAEJO_SESSION_READY') and pending:
-                os.write(write, (json.dumps({'steps': [pending.pop(0)]}) + '\n').encode())
+            if not line.startswith('HAEJO_SESSION_READY'):
+                return
+            if not pending:
+                writer.close()          # an unexpected stage fails instead of waiting
+                return
+            stage = pending.pop(0)
+            writer.write((json.dumps({'steps': stage if isinstance(stage, list) else [stage]}) + '\n').encode())
 
         with (os.fdopen(read) as stream, redirect_stdout(io.StringIO()) as shown,
               patch('haejo.flow_session.flow_input_mode', return_value=nullcontext()),
@@ -124,6 +130,37 @@ class SessionThenTests(unittest.TestCase):
         self.assertIn('"captures":[{"name":"result"', hint)
         self.assertIn('HAEJO_SESSION_NEXT com.apple.calculator (2/2)', messages)
         self.assertIn('결과: 0', shown)
+
+    @unittest.skipIf(sys.platform == 'win32', 'signed macOS guided chain')
+    def test_another_steps_check_does_not_cover_an_answers_only_read(self):
+        plain = {k: v for k, v in self.READ.items() if k != 'answers'}
+        wait = {'action': 'wait_until', 'until': {'contains': 'StandardInputView'}, 'timeout_s': 5, 'poll_s': 1}
+        checked = {**plain, 'postcondition': {'field': self.READ_FIELD, 'equals': '0'}}
+        for stage, index in (([wait, self.READ], 1), ([checked, self.READ], 1), ([self.READ, checked], 0),
+                             ([{**self.READ, 'expect': ''}], 0), ([plain], 0)):
+            with self.subTest(stage=stage):
+                code, messages, calls, _ = self.run_real_chain([stage])
+                self.assertEqual((2, []), (code, calls), messages)
+                self.assertTrue(any(f'steps[{index}]: This read returns no value' in m for m in messages), messages)
+        for stage in ([wait], [wait, plain], [checked, plain], [wait, self.CAPTURE]):
+            with self.subTest(stage=stage):
+                code, messages, _, _ = self.run_real_chain([stage, self.CAPTURE])
+                self.assertEqual(0, code, messages)
+
+    @unittest.skipIf(sys.platform == 'win32', 'signed macOS guided chain')
+    def test_a_refused_read_is_numbered_as_the_author_wrote_it(self):
+        from haejo.flow import Flow
+        from haejo.flow_session import _require_reported_read
+        flow = Flow.from_json(json.dumps({'schema': 2, 'name': 't', 'target': 'com.example.a', 'params': {'n': '123'},
+                                          'steps': [{**self.READ, 'for_each': '{{n}}'}]}))
+        with self.assertRaises(ValueError) as refused:
+            _require_reported_read(flow)
+        self.assertEqual('steps[0]', refused.exception.field)
+
+    def test_an_input_deadline_is_not_described_as_a_file_problem(self):
+        from haejo.flow_errors import feedback
+        self.assertIn('input deadline', feedback(TimeoutError('PRIVATE')))
+        self.assertIn('file:', feedback(PermissionError('PRIVATE')))
 
     @unittest.skipIf(sys.platform == 'win32', 'signed macOS guided chain')
     def test_answers_only_read_from_a_pipe_says_nothing_was_sent(self):

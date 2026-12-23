@@ -198,13 +198,21 @@ def _require_reported_read(flow):
     check or capture succeeds, prints no value and can never be verified, so
     say so before it runs, while the author can still correct the line."""
     steps = every_step(flow.steps)
-    if (not steps or any(step.action != 'read' for step in steps)
-            or any(step.captures or step.postcondition is not None or step.expect is not None
-                   or step.until is not None for step in steps)):
+    if not steps or any(step.action not in ('read', 'wait_until') for step in steps):
         return
+
+    def reports(step):      # an empty `expect` is no check to the engine
+        return bool(step.captures or step.postcondition is not None or step.expect or step.until is not None)
+    # Another step's check says nothing about the value this one calls the answer.
+    empty = next((i for i, step in enumerate(steps)
+                  if step.action == 'read' and step.answers and not reports(step)), None)
+    if empty is None:
+        if any(step.action == 'wait_until' or reports(step) for step in steps):
+            return
+        empty = len(steps) - 1
     from .flow_errors import FlowFieldError
-    raise FlowFieldError('session_read_reports_nothing', 'steps[' + str(len(steps) - 1) + ']',
-                         'This read returns no value, so the next app would not start; answers:true alone reports nothing. '
+    raise FlowFieldError('session_read_reports_nothing', 'steps[' + str(empty) + ']',
+                         'This read returns no value for the next app to use; answers:true alone reports nothing. '
                          'To return the value add "captures":[{"name":"result","field":{"identifier":"<observed field>"},'
                          '"attribute":"Value"}], or add a postcondition with equals to check it.')
 
@@ -712,7 +720,8 @@ def _run_one_session(args, *, make_driver, run_flow, stdin, emit, discover=True,
                 def prepare(parsed):
                     prepared = prepare_session_flow(parsed, target, window_id)
                     if transition_state is not None:
-                        _require_reported_read(prepared[0])
+                        # As written: for_each expansion would shift the step number.
+                        _require_reported_read(parsed)
                     return prepared
                 flow, template = read_session_flow(stdin.fileno(), timeout, emit,
                                                    prepare=prepare,
