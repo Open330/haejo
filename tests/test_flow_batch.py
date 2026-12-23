@@ -346,7 +346,7 @@ class BatchTests(unittest.TestCase):
         code,app,make,msg=self.execute('',doc=doc);self.assertEqual(2,code);make.assert_not_called()
     def test_yes_carries_the_users_approval_to_every_job(self):
         seen=[]
-        def runner(flow,args,_driver,_confirm,_result_observer=None):
+        def runner(flow,args,_driver,_confirm,_result_observer=None,**_):
             seen.append((_confirm('send the form'),'--yes' in args));return 0
         code,app,make,msg=self.execute('{"params":{}}\n'*3,args=['--yes'],runner=Mock(side_effect=runner))
         self.assertEqual(0,code);self.assertEqual([(True,True)]*3,seen)
