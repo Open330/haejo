@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 from haejo import cli
 from haejo.command_help import calculator_example
+from haejo.execution_summary import RunOutcomeState
 from haejo.flow import ReplayResult
 from tests.test_flow_safety_defaults import Calculator
 
@@ -93,6 +94,34 @@ class FlowRunReceiptTests(unittest.TestCase):
         self.assertEqual(1, self.run_cli(app)[0])
         self.assertEqual((1, '1'), (len(app.calls), app.value))
         self.receipt('dispatched_unknown', 'dispatched', 'dispatch_uncertain', 1)
+
+    def test_a_read_action_before_a_stop_sent_no_input(self):
+        result = ReplayResult()
+        result.events.append({'state': 'confirmed', 'effects': ['read'], 'action': {'name': 'read'}})
+        result.record(status='ok', step=0, action='read', verified='already_true')
+        result.record(status='error', step=1, action='click', error='target_missing')
+        with patch('haejo.flow.replay', return_value=result):
+            self.run_cli()
+        self.receipt('not_started', 'not_started', 'run_stopped', 1)
+
+    def test_a_read_verifies_only_what_it_observed_without_input(self):
+        def outcome(row, *, clicked=False):
+            result = ReplayResult()
+            if clicked:
+                result.events.append({'state': 'dispatched', 'effects': ['read'], 'action': {'name': 'click'}})
+                result.record(status='ok', step=0, action='click', verified=None)
+            result.events.append({'state': 'confirmed', 'effects': ['read'], 'action': {'name': 'read'}})
+            result.record(status='ok', step=1, action='read', **row)
+            result.record(status='done', steps=2)
+            state = RunOutcomeState()
+            state.observe(result)
+            return state.snapshot()['outcome']
+
+        for row in ({'verified': 'already_true'}, {'captured': '408'}, {'result': '408'}):
+            with self.subTest(row=row):
+                self.assertEqual('verified', outcome({'verified': None, **row}))
+                self.assertEqual('completed_unchecked', outcome({'verified': None, **row}, clicked=True))
+        self.assertEqual('completed_unchecked', outcome({'verified': None}))
 
     def test_trailing_wait_does_not_verify_an_unchecked_edit(self):
         result = ReplayResult()

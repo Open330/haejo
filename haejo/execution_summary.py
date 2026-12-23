@@ -30,9 +30,12 @@ _PRE_DISPATCH_ERRORS = {'target_missing', 'target_ambiguous', 'runtime_value_mis
 def _evidence(log, events):
     dispatched = False
     uncertain = False
-    # Every event is an action the engine sent. `effects` is only the recipe's
-    # claim about it, so a click declared ["read"] still counts as dispatched.
+    # `effects` is only the recipe's claim: a click declared ["read"] was still
+    # sent. Only the read action leaves nothing a retry could repeat.
     for event in events:
+        action = event.get('action')
+        if isinstance(action, dict) and action.get('name') == 'read':
+            continue
         state = event.get('state')
         dispatched |= state in ('dispatched', 'confirmed', 'state_verified')
         uncertain |= state == 'unknown'
@@ -92,6 +95,11 @@ def _verified(log, events, *, has_input, row_events=None):
             return credential.get('ok') is True
         verified = row.get('verified')
         if isinstance(verified, str) and verified and verified not in ('already_true', '[redacted]'):
+            return True
+        if action == 'read' and not has_input and (
+                verified or row.get('captured') is not None or row.get('result') is not None):
+            # Nothing was sent, so what this read checked or returned is the
+            # result. Its check is always true beforehand (`already_true`).
             return True
         if action != 'read':
             # The terminal action can have an independent host receipt even

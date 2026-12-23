@@ -68,6 +68,45 @@ class SessionThenTests(unittest.TestCase):
         drivers[0].close.assert_called_once()
 
     @unittest.skipIf(sys.platform == 'win32', 'signed macOS guided chain')
+    def test_guided_chain_continues_after_a_real_read_only_stage(self):
+        # The real replay, not a stand-in that sets `verified`: read a value in
+        # one app, then use it in the next.
+        from contextlib import nullcontext, redirect_stdout
+        import io
+        from haejo import cli
+        from tests.test_flow_safety_defaults import Calculator
+
+        class Reader(Calculator):
+            capabilities, _window_scope = (), None
+
+            def act(self, obs_id, target, action, **kwargs):
+                return {'type': 'acted'} if action['name'] == 'read' else super().act(obs_id, target, action, **kwargs)
+
+            def close(self):
+                pass
+
+        field = {'role': 'ScrollArea', 'identifier': 'StandardInputView'}
+        step = {'action': 'read', 'selector': field, 'captures': [{'name': 'v', 'field': field, 'attribute': 'Value'}],
+                'safety': {'effects': ['read'], 'reversibility': 'reversible',
+                           'resource': {'object_type': 'value', 'scope': 'item'}}}
+        read, write = os.pipe()
+        self.addCleanup(os.close, write)
+        messages = []
+
+        def emit(line):
+            messages.append(line)
+            if line.startswith('HAEJO_SESSION_READY'):
+                os.write(write, (json.dumps({'steps': [step]}) + '\n').encode())
+
+        with (os.fdopen(read) as stream, redirect_stdout(io.StringIO()),
+              patch.object(cli, '_indicator_for', return_value=nullcontext()),
+              patch('haejo.menu_approval.enabled', return_value=False)):
+            code = run_session(['com.apple.calculator', '--helper', '--guide', '--steps', '--then', 'com.apple.calculator'],
+                               make_driver=lambda flags: Reader(), run_flow=cli._run_flow, stdin=stream, emit=emit)
+        self.assertEqual(0, code, messages)
+        self.assertIn('HAEJO_SESSION_NEXT com.apple.calculator (2/2)', messages)
+
+    @unittest.skipIf(sys.platform == 'win32', 'signed macOS guided chain')
     def test_guided_chain_keeps_nonzero_and_no_flow_codes_without_resume(self):
         step = {'steps': [{'action': 'read'}]}
         guide = ['com.example.a', '--helper', '--guide', '--steps', '--then', 'com.example.b']
