@@ -763,12 +763,12 @@ def _run_flow(flow, argv, walked: bool = False, *, _driver=None, _confirm=None, 
                   f"  detail: {last}")
         else:
             print(f"failed: {last}")
-            # Auto-repair may still continue this run; it gives the advice itself.
-            if _on_stop is not None:
-                _on_stop(result)
-            else:
-                from .failure_guidance import next_step
-                print(next_step(result, earlier=_earlier_input))
+        # Auto-repair may still continue this run; it gives the advice itself.
+        if _on_stop is not None:
+            _on_stop(result)
+        else:
+            from .failure_guidance import next_step
+            print(next_step(result, earlier=_earlier_input))
     return 0 if result.ok else 1
 
 

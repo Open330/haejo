@@ -1460,20 +1460,33 @@ private func flowErrorMessage(_ code: String, _ detail: String = "") -> String {
 /// What the page shows after a run that did not finish.
 struct FlowFailure: Equatable {
     static let prefix = "다음에 할 일: "
-    /// `failure_guidance._RETRY["not_started"]` is the only advice with these words.
-    static let safeWords = "다시 실행해도 돼요"
-    let message: String
-    /// The run's own evidence says no input was sent. Anything else, including
-    /// output without the guidance line, needs a look at the app first.
+    /// The same sentence as `failure_guidance._RETRY["not_started"]`.
+    static let safeWords = "아직 보낸 입력이 없으니, 확인한 뒤 다시 실행해도 돼요."
+    static let earlierWords = "이번에는 보낸 입력이 없지만, 앞선 실행에서 입력을 보냈을 수 있어요. 다시 실행하기 전에 앱의 지금 상태를 먼저 확인하세요."
+    var name: String
+    let target: String
+    let appName: String
+    let title: String
+    let advice: String
+    let guided: Bool
+    /// The run's own evidence says no input was sent, and no earlier run left
+    /// one unchecked. Anything else needs a look at the app first.
     let safeToRepeat: Bool
     let log: String
+    var message: String { name + " " + title + (advice.isEmpty ? "" : "\n" + advice) }
 
-    init(name: String, code: Int32, output: String) {
+    /// `afterUnchecked`: an earlier run of this flow may have sent input, and
+    /// this run's own evidence knows nothing about it.
+    init(flow: FlowSummary, code: Int32, output: String, afterUnchecked: Bool) {
+        name = flow.name; target = flow.target; appName = flow.appName
         let lines = output.split(whereSeparator:\.isNewline).map { $0.trimmingCharacters(in:.whitespaces) }.filter { !$0.isEmpty }
         let guidance = lines.filter { $0.hasPrefix(FlowFailure.prefix) }
-        safeToRepeat = !guidance.isEmpty && guidance.allSatisfy { $0.contains(FlowFailure.safeWords) }
-        let rest = guidance.last ?? String(lines.suffix(3).joined(separator:"\n").prefix(600))
-        message = "\(name) 실패 (종료 코드 \(code))" + (rest.isEmpty ? "" : "\n" + rest)
+        guided = !guidance.isEmpty
+        safeToRepeat = !afterUnchecked && guided && guidance.allSatisfy { $0.contains(FlowFailure.safeWords) }
+        let said = guidance.last ?? String(lines.suffix(3).joined(separator:"\n").prefix(600))
+        advice = afterUnchecked ? said.replacingOccurrences(of:FlowFailure.safeWords, with:FlowFailure.earlierWords) : said
+        // The CLI says `unverified` when the change may well have happened.
+        title = lines.contains { $0.hasPrefix("unverified — ") } ? "결과를 확인하지 못함" : "실패 (종료 코드 \(code))"
         log = lines.joined(separator:"\n")
     }
 }
@@ -1505,8 +1518,9 @@ final class FlowLibraryPage: NSObject, NSTableViewDataSource, NSTableViewDelegat
     let openApp = NSButton(title:"", target:nil, action:nil)
     private(set) var failure: FlowFailure?
     private var failedApp: URL?
-    /// The last run of this flow may have sent input: Return must not repeat it.
-    private(set) var checkFirst = false
+    /// Flows whose last run may have sent input, by name. Only a finished run
+    /// clears one: picking another flow, searching or saving does not.
+    private(set) var unchecked: [String: FlowFailure] = [:]
     private var pending = 0
     var busy: Bool { pending > 0 }
     private(set) var running = false
@@ -1578,21 +1592,28 @@ final class FlowLibraryPage: NSObject, NSTableViewDataSource, NSTableViewDelegat
 
     /// Every line under the list goes through here, so a failure's buttons
     /// never stay next to a later message.
-    private func say(_ text: String, failure: FlowFailure? = nil, app: URL? = nil, appName: String = "") {
+    private func say(_ text: String, failure: FlowFailure? = nil) {
+        let app = failure.flatMap { FlowLibraryPage.application($0.target) }
         self.failure = failure; failedApp = app
         status.stringValue = text
         // Guidance is short and must be read whole; raw output is cut.
-        status.maximumNumberOfLines = failure?.message.contains(FlowFailure.prefix) == true ? 0 : 4
+        status.maximumNumberOfLines = failure?.guided == true ? 0 : 4
         status.textColor = failure == nil ? .secondaryLabelColor : .labelColor
         failureRow.isHidden = failure == nil
         openApp.isHidden = app == nil
-        openApp.title = appName + " 열어 확인"
+        if let failure, let app {
+            // The page's own name for the app; a raw bundle id becomes the app's.
+            openApp.title = (failure.appName != failure.target ? failure.appName : app.deletingPathExtension().lastPathComponent) + " 열어 확인"
+        }
         updateDefaultButton()
     }
 
     private func updateDefaultButton() {
-        runButton?.keyEquivalent = checkFirst ? "" : "\r"
-        openApp.keyEquivalent = checkFirst && failedApp != nil ? "\r" : ""
+        // While the message is about another flow, Return does neither.
+        let aboutThis = failure == nil || failure?.name == current?.name
+        let check = current.map { unchecked[$0.name] != nil } ?? false
+        runButton?.keyEquivalent = aboutThis && !check ? "\r" : ""
+        openApp.keyEquivalent = aboutThis && check && failedApp != nil ? "\r" : ""
     }
 
     /// Flow targets are bundle ids or app names; a parameterized one has no app.
@@ -1680,7 +1701,7 @@ final class FlowLibraryPage: NSObject, NSTableViewDataSource, NSTableViewDelegat
             table.selectRowIndexes(IndexSet(integer:i), byExtendingSelection:false); load(filtered[i].name)
         } else if let first = filtered.first {
             table.selectRowIndexes(IndexSet(integer:0), byExtendingSelection:false); load(first.name)
-        } else { current = nil; checkFirst = false; if failure != nil { say("") }; showDetail(nil) }
+        } else { current = nil; if failure != nil { say("") }; showDetail(nil) }
     }
 
     func load(_ name: String) {
@@ -1694,8 +1715,10 @@ final class FlowLibraryPage: NSObject, NSTableViewDataSource, NSTableViewDelegat
         if current == flow { return }
         // The message stays: a run that ended after another flow was picked
         // is reported here, and names its flow.
-        if current?.name != flow.name { checkFirst = false; updateDefaultButton() }
+        let switched = current?.name != flow.name
         current = flow; showDetail(flow)
+        if switched, status.stringValue.isEmpty, let left = unchecked[flow.name] { say(left.message, failure:left) }
+        updateDefaultButton()
     }
 
     func controlTextDidChange(_ obj: Notification) { if (obj.object as? NSSearchField) === search { applyFilter() } }
@@ -1722,7 +1745,7 @@ final class FlowLibraryPage: NSObject, NSTableViewDataSource, NSTableViewDelegat
     func tableViewSelectionDidChange(_ notification: Notification) {
         guard filtered.indices.contains(table.selectedRow) else { return }
         let name = filtered[table.selectedRow].name
-        if current?.name != name { checkFirst = false; say(""); load(name) }
+        if current?.name != name { say(""); load(name) }
     }
 
     // MARK: detail
@@ -1867,27 +1890,25 @@ final class FlowLibraryPage: NSObject, NSTableViewDataSource, NSTableViewDelegat
     private func start(_ args: [String]) {
         guard let flow = current else { return }
         let name = flow.name
-        running = true; checkFirst = false; updateButtons(); say("\(name) 실행 중… 메뉴바의 Haejo에서 중단할 수 있어요.")
+        running = true; updateButtons(); say("\(name) 실행 중… 메뉴바의 Haejo에서 중단할 수 있어요.")
         queue.async { [weak self] in
             guard let self else { return }
             let outcome = Result { try self.runner(args) }
             DispatchQueue.main.async {
                 self.running = false; self.updateButtons()
                 switch outcome {
-                case .failure: self.say(flowErrorMessage("runtime_unavailable"))
+                case .failure:
+                    self.say(flowErrorMessage("runtime_unavailable") + (self.unchecked[name] == nil ? "" : "\n" + FlowFailure.earlierWords))
                 case .success(let (code, data)):
                     // The end of the output says how the run finished.
                     let text = String(decoding:data.suffix(65536), as:UTF8.self)
                     if code != 0 {
-                        let failure = FlowFailure(name:name, code:code, output:text)
-                        // Another flow may be selected by now; its Return key is its own.
-                        self.checkFirst = self.current?.name == name && !failure.safeToRepeat
-                        let app = FlowLibraryPage.application(flow.target)
-                        // The page's own name for the app; a raw bundle id becomes the app's.
-                        let shown = flow.appName != flow.target ? flow.appName : app.map { $0.deletingPathExtension().lastPathComponent } ?? ""
-                        self.say(failure.message, failure:failure, app:app, appName:shown)
+                        let failure = FlowFailure(flow:flow, code:code, output:text, afterUnchecked:self.unchecked[name] != nil)
+                        if !failure.safeToRepeat { self.unchecked[name] = failure }
+                        self.say(failure.message, failure:failure)
                         return
                     }
+                    self.unchecked[name] = nil
                     let tail = text.split(separator:"\n").map { $0.trimmingCharacters(in:.whitespaces) }.filter { !$0.isEmpty }.suffix(3).joined(separator:"\n")
                     self.say("\(name) 완료" + (tail.isEmpty ? "" : "\n" + String(tail.prefix(600))))
                 }
@@ -1939,6 +1960,7 @@ final class FlowLibraryPage: NSObject, NSTableViewDataSource, NSTableViewDelegat
         guard !new.isEmpty, new != old else { return }
         perform(["rename", old, new]) { [weak self] result in
             guard let self, let object = result["flow"] as? [String: Any], let flow = FlowSummary(object) else { return }
+            if var left = self.unchecked.removeValue(forKey:old) { left.name = flow.name; self.unchecked[flow.name] = left }
             self.say("이름을 \(flow.name)(으)로 바꿨어요.")
             self.current = flow; self.showDetail(flow); self.reloadListOnly()
         }
@@ -1958,6 +1980,7 @@ final class FlowLibraryPage: NSObject, NSTableViewDataSource, NSTableViewDelegat
     func remove(_ name: String) {
         perform(["rm", name]) { [weak self] _ in
             guard let self else { return }
+            self.unchecked[name] = nil
             self.say("\(name)을(를) 삭제했어요.")
             self.current = nil; self.reloadListOnly()
         }

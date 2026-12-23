@@ -24,17 +24,17 @@ _WORDS = {
         "tmux 안에서 실행 중이라면, tmux 밖 터미널에서 실행하거나 "
         "`reattach-to-user-namespace uv run haejo ...` 로 실행하세요."),
     "no_window_content": ("앱 창이 보이지 않아요.",
-                          "앱 창이 열려 있는지, 화면이 잠겨 있지 않은지 확인하세요."),
+                          "앱 창이 열려 있는지, 최소화되지 않았는지, 화면이 잠겨 있지 않은지 확인하세요."),
     "empty_tree": ("앱 화면을 읽을 수 없어요.", "앱 창을 한 번 클릭하세요."),
-    "target_missing": ("화면에서 눌러야 할 항목을 찾지 못했어요.",
-                       "그 항목이 보이는 화면인지 확인하세요. 화면이 맞다면 Flow가 찾는 이름을 고쳐야 해요."),
+    "target_missing": ("화면에서 필요한 항목을 찾지 못했어요.",
+                       "그 항목이 보이는 화면인지 확인하세요. 화면이 맞다면 Flow가 찾는 이름을 고쳐야 할 수 있어요."),
     "target_ambiguous": ("같은 이름의 항목이 여러 개라 무엇을 눌러야 할지 모르겠어요.",
                          "Flow에서 그 항목을 하나로 좁혀 지정해야 해요."),
     "precondition_failed": ("눌러야 할 항목이 지금은 비활성 상태예요.",
                             "빠진 입력이나 열려 있는 대화상자가 없는지 확인하세요."),
     "postcondition_timeout": ("동작은 했는데 결과가 화면에 나타나지 않았어요.", ""),
     "expect_not_met": ("결과가 예상과 달라요.", ""),
-    "stale_observation": ("화면이 도중에 바뀌었어요.", ""),
+    "stale_observation": ("화면이 도중에 바뀌었을 수 있어서 멈췄어요.", ""),
     "target_changed": ("누르려던 항목이 도중에 바뀌었어요.", ""),
     "target_seen_in_front": ("그 앱이 맨 앞에 나와 있어서 입력을 멈췄어요.",
                              "앱을 쓰고 있다면 먼저 마치세요."),
@@ -42,6 +42,18 @@ _WORDS = {
     "gated": ("승인이나 직접 조작이 필요한 단계에서 멈췄어요.", ""),
     "action_failed": ("동작을 실행하는 중 오류가 났어요.", ""),
     "driver_exception": ("동작을 실행하는 중 오류가 났어요.", ""),
+    "wait_timeout": ("기다린 내용이 시간 안에 화면에 나타나지 않았어요.", "기다리는 화면이 열려 있는지 확인하세요."),
+    "window_list_unavailable": ("앱이 창 목록을 알려 주지 않았어요.",
+                                "계속되면 저장하지 않은 작업을 확인한 뒤 앱을 종료했다가 다시 여세요."),
+    "application_process_unavailable": ("macOS가 그 앱의 실행 정보를 알려 주지 않았어요.",
+                                        "저장하지 않은 작업을 확인한 뒤 앱을 종료했다가 다시 여세요."),
+    "target_busy": ("다른 작업이 그 앱을 쓰고 있었어요.", "그 작업이 끝났는지 확인하세요."),
+    "input_busy": ("다른 작업이 입력을 쓰고 있었어요.", "그 작업이 끝났는지 확인하세요."),
+    "indicator_unavailable": ("조작 중이라는 화면 표시를 켜지 못했어요.",
+                              "메뉴바에 Haejo 표시가 보이는지, 시스템 설정에서 화면 기록 권한이 켜져 있는지 확인하세요."),
+    "observation_unavailable": ("앱 화면을 읽지 못했어요.", "앱 창이 열려 있는지 확인하세요."),
+    "contract_invalidated": ("Flow에 적힌 내용이 지금 화면과 맞지 않아 멈췄어요.", "Flow를 고쳐야 할 수 있어요."),
+    "commit_unverified": ("변경이 끝났는지 확인하지 못했어요.", ""),
 }
 
 # A read or a wait did not "do" anything, so the words above would mislead.
@@ -122,4 +134,10 @@ def next_step(result, *, earlier=False):
     row = result.log[-1] if result.log else {}
     code, _ = _code_and_detail(row)
     cause, todo = _words(row, code)
+    if row.get("target_terminated"):
+        cause, todo = "동작을 보낸 뒤 앱이 종료됐어요.", ""
+    if not cause:
+        # Codes are fixed identifiers; anything else could be app text.
+        named = isinstance(code, str) and re.fullmatch("[a-z][a-z0-9_]{0,63}", code)
+        cause = "실행이 중간에 멈췄어요" + (f"(오류 코드: {code})." if named else ".")
     return "다음에 할 일: " + " ".join(filter(None, (cause, todo, retry_advice(result, earlier=earlier))))

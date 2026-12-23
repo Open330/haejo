@@ -112,6 +112,36 @@ class FailureGuidanceTests(unittest.TestCase):
     def test_an_unlisted_error_still_says_whether_to_rerun(self):
         for said in self.stop(Refusing(1, error='something_new', effect='not_started')):
             self.assertIn(SENT, said)
+        self.assertIn('오류 코드: something_new', self.stop(Refusing(1, error='something_new', effect='not_started'))[0])
+        line = self.stop(Refusing(1, error='Secret text 12', effect='not_started'))[0]
+        self.assertNotIn('Secret', line)             # only a code may be named
+
+    def test_every_stop_names_a_cause(self):
+        for error in ('wait_timeout', 'window_list_unavailable', 'application_process_unavailable', 'target_busy',
+                      'input_busy', 'indicator_unavailable', 'observation_unavailable', 'contract_invalidated'):
+            with self.subTest(error=error):
+                line = self.stop(Unreadable(error=error))[0]
+                self.assertNotIn('오류 코드', line)
+                self.assertFalse(line.startswith('다음에 할 일: 아직'), line)
+
+    def test_an_unconfirmed_change_or_a_closed_app_does_not_invite_a_rerun(self):
+        from haejo.flow import ReplayResult
+        for row in ({'error': 'commit_unverified', 'effect': 'unknown'},
+                    {'error': 'x', 'target_terminated': True}):
+            result = ReplayResult()
+            result.ok = False
+            result.log = [{'status': 'error', 'step': 0, 'action': 'click', **row}]
+            output = io.StringIO()
+            with (patch.object(cli, '_make_driver', return_value=Calculator()),
+                  patch.object(cli, '_indicator_for', return_value=nullcontext()),
+                  patch('haejo.menu_approval.enabled', return_value=False),
+                  patch('haejo.cli.replay', return_value=result, create=True),
+                  patch('haejo.flow.replay', return_value=result),
+                  redirect_stdout(output), redirect_stderr(io.StringIO())):
+                cli._run_flow(Flow.from_json(json.dumps(calculator_example())), [])
+            with self.subTest(row=row):
+                self.assertNotIn(SAFE, self.advice(output.getvalue()))
+                self.assertNotIn('failed: {', output.getvalue())
 
     FIELD = {'role': 'ScrollArea', 'identifier': 'StandardInputView'}
 
