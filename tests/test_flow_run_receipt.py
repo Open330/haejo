@@ -669,7 +669,8 @@ class OutcomeEvidenceBoundaryTests(unittest.TestCase):
         self.assertEqual('verified', self.outcome(result))
 
     def test_an_input_event_without_a_state_is_not_called_unsent(self):
-        result = ReplayResult(ok=False)
+        result = ReplayResult()
+        result.ok = False
         result.events = [{'action': {'name': 'click'}, 'effects': ['write_ephemeral']}]
         result.log = [{'status': 'error', 'step': 1, 'action': 'click', 'error': 'target_missing'}]
         state = RunOutcomeState()
