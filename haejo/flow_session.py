@@ -191,6 +191,25 @@ def read_session_flow(fd, timeout, emit, *, prepare=None, observe_next=None, fin
             emit('HAEJO_SESSION_READY correct the JSON on this same session; no UI input was sent. The original input deadline still applies.')
 
 
+def _only_reads(flow):
+    steps = every_step(flow.steps)
+    return bool(steps) and all(step.action in ('read', 'wait_until') for step in steps)
+
+
+def _answered_nothing(flow, result):
+    """An `answers` read of a read-only stage finished without any value.
+
+    An optional or empty capture, a check that binds to empty text and a
+    skipped read all succeed; only the finished run can tell."""
+    if not _only_reads(flow):
+        return False
+    reported = {row.get('step') for row in result.log
+                if row.get('status') == 'ok' and 'branch' not in row
+                and (row.get('verified') or row.get('captured') or row.get('result'))}
+    return any(step.action == 'read' and step.answers and index not in reported
+               for index, step in enumerate(flow.steps))
+
+
 def _require_reported_read(flow):
     """Refuse a read-only stage that would hand the next app nothing.
 
@@ -198,7 +217,7 @@ def _require_reported_read(flow):
     check or capture succeeds, prints no value and can never be verified, so
     say so before it runs, while the author can still correct the line."""
     steps = every_step(flow.steps)
-    if not steps or any(step.action not in ('read', 'wait_until') for step in steps):
+    if not _only_reads(flow):
         return
 
     def reports(step):      # an empty `expect` is no check to the engine
@@ -781,11 +800,19 @@ def _run_one_session(args, *, make_driver, run_flow, stdin, emit, discover=True,
                 outcome_receipt.disposition = 'replayed'
         if state is not None:
             result_options['_run_state'] = state
+        unanswered = []
+        if transition_state is not None:
+            # Checked chains take no --document, so this observer is free.
+            result_options['_result_observer'] = lambda replayed: unanswered.append(_answered_nothing(flow, replayed))
         try:
             result = run_flow(flow, flags, _driver=driver, _confirm=no_approver, **result_options)
         finally:
             if track_history:
                 log.run_outcome(state.snapshot())
+        if result == 0 and any(unanswered):
+            transition_state.set('completed_unchecked', 'unknown', 'verification_missing')
+            emit('session_read_returned_nothing: an answers:true read found no value (absent or empty field, or a '
+                 'skipped step), so the next app was not started. This app was only read; no input was sent to it.')
         for readback in observed_state:
             emit(MARKER + json.dumps(readback, separators=(',', ':')))
             if save_path is None and len(flow.steps) == 1:

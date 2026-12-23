@@ -1,4 +1,5 @@
 """`session A --then B`: B's guide and observation follow A's checked result in one command."""
+import errno
 import json
 import os
 import sys
@@ -98,7 +99,9 @@ class SessionThenTests(unittest.TestCase):
                 writer.close()          # an unexpected stage fails instead of waiting
                 return
             stage = pending.pop(0)
-            writer.write((json.dumps({'steps': stage if isinstance(stage, list) else [stage]}) + '\n').encode())
+            if not isinstance(stage, dict) or 'steps' not in stage:
+                stage = {'steps': stage if isinstance(stage, list) else [stage]}
+            writer.write((json.dumps(stage) + '\n').encode())
 
         with (os.fdopen(read) as stream, redirect_stdout(io.StringIO()) as shown,
               patch('haejo.flow_session.flow_input_mode', return_value=nullcontext()),
@@ -149,17 +152,39 @@ class SessionThenTests(unittest.TestCase):
 
     @unittest.skipIf(sys.platform == 'win32', 'signed macOS guided chain')
     def test_a_refused_read_is_numbered_as_the_author_wrote_it(self):
-        from haejo.flow import Flow
-        from haejo.flow_session import _require_reported_read
-        flow = Flow.from_json(json.dumps({'schema': 2, 'name': 't', 'target': 'com.example.a', 'params': {'n': '123'},
-                                          'steps': [{**self.READ, 'for_each': '{{n}}'}]}))
-        with self.assertRaises(ValueError) as refused:
-            _require_reported_read(flow)
-        self.assertEqual('steps[0]', refused.exception.field)
+        # The loop expands to three steps before the refused one.
+        flow = {'schema': 2, 'name': 't', 'target': 'com.apple.calculator', 'params': {'n': '123'},
+                'steps': [{**self.CAPTURE, 'for_each': '{{n}}'}, self.READ]}
+        code, messages, calls, _ = self.run_real_chain([flow])
+        self.assertEqual((2, []), (code, calls), messages)
+        self.assertTrue(any('steps[1]: This read returns no value' in m for m in messages), messages)
+
+    @unittest.skipIf(sys.platform == 'win32', 'signed macOS guided chain')
+    def test_an_answer_that_turns_out_empty_stops_the_chain(self):
+        wait = {'action': 'wait_until', 'until': {'contains': 'StandardInputView'}, 'timeout_s': 5, 'poll_s': 1}
+        absent = {'name': 'x', 'field': {'identifier': 'Nowhere'}, 'attribute': 'Value', 'optional': True}
+        optional = {**self.READ, 'captures': [absent]}
+        skipped = {**self.CAPTURE, 'skip_if': {'field': self.READ_FIELD, 'equals': '0'}}
+        checked = {**self.READ, 'postcondition': {'field': self.READ_FIELD, 'equals': '0'}}
+        bound = {'schema': 2, 'name': 't', 'target': 'com.apple.calculator', 'params': {'v': ''},
+                 'steps': [wait, {**self.READ, 'expect': '{{v}}'}]}
+        for stage in ([wait, optional], [checked, optional], [checked, skipped], bound):
+            with self.subTest(stage=stage):
+                code, messages, _, _ = self.run_real_chain([stage, self.CAPTURE])
+                self.assertEqual(1, code, messages)
+                self.assertFalse(any('HAEJO_SESSION_NEXT' in m for m in messages))
+                self.assertTrue(any(m.startswith('session_read_returned_nothing') for m in messages), messages)
+        # One value is enough, and an optional capture that finds one is an answer.
+        both = {**self.READ, 'captures': [absent, *self.CAPTURE['captures']]}
+        found = {**self.READ, 'captures': [{**self.CAPTURE['captures'][0], 'optional': True}]}
+        for stage in ([wait, both], [wait, found]):
+            code, messages, _, _ = self.run_real_chain([stage, self.CAPTURE])
+            self.assertEqual(0, code, messages)
 
     def test_an_input_deadline_is_not_described_as_a_file_problem(self):
         from haejo.flow_errors import feedback
         self.assertIn('input deadline', feedback(TimeoutError('PRIVATE')))
+        self.assertIn('file:', feedback(OSError(errno.ETIMEDOUT, 'PRIVATE')))
         self.assertIn('file:', feedback(PermissionError('PRIVATE')))
 
     @unittest.skipIf(sys.platform == 'win32', 'signed macOS guided chain')
