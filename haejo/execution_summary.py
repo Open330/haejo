@@ -30,9 +30,9 @@ _PRE_DISPATCH_ERRORS = {'target_missing', 'target_ambiguous', 'runtime_value_mis
 def _evidence(log, events):
     dispatched = False
     uncertain = False
+    # Every event is an action the engine sent. `effects` is only the recipe's
+    # claim about it, so a click declared ["read"] still counts as dispatched.
     for event in events:
-        if event.get('effects') == ['read']:
-            continue
         state = event.get('state')
         dispatched |= state in ('dispatched', 'confirmed', 'state_verified')
         uncertain |= state == 'unknown'

@@ -81,6 +81,19 @@ class FlowRunReceiptTests(unittest.TestCase):
         self.assertEqual('4081', app.value)
         self.receipt('completed_unchecked', 'dispatched', 'verification_missing')
 
+    def test_a_sent_click_declared_read_is_never_not_started(self):
+        # Nothing checks a declared effect against the control: only the sent
+        # event tells whether a retry could repeat the input.
+        self.example['safety_defaults']['effects'] = ['read']
+        self.example['steps'] = [
+            {'action': 'click', 'selector': {'identifier': 'One'}, 'postcondition': {'equals': '1'}},
+            {'action': 'click', 'selector': {'identifier': 'Missing'}, 'postcondition': {'equals': '9'}}]
+        self.seed(self.example)
+        app = Calculator()
+        self.assertEqual(1, self.run_cli(app)[0])
+        self.assertEqual((1, '1'), (len(app.calls), app.value))
+        self.receipt('dispatched_unknown', 'dispatched', 'dispatch_uncertain', 1)
+
     def test_trailing_wait_does_not_verify_an_unchecked_edit(self):
         result = ReplayResult()
         result.events.append({'state': 'dispatched', 'effects': ['write_persistent'],
