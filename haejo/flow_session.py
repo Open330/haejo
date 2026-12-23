@@ -191,6 +191,24 @@ def read_session_flow(fd, timeout, emit, *, prepare=None, observe_next=None, fin
             emit('HAEJO_SESSION_READY correct the JSON on this same session; no UI input was sent. The original input deadline still applies.')
 
 
+def _require_reported_read(flow):
+    """Refuse a read-only stage that would hand the next app nothing.
+
+    `answers` only marks which checked value is the answer. A read without a
+    check or capture succeeds, prints no value and can never be verified, so
+    say so before it runs, while the author can still correct the line."""
+    steps = every_step(flow.steps)
+    if (not steps or any(step.action != 'read' for step in steps)
+            or any(step.captures or step.postcondition is not None or step.expect is not None
+                   or step.until is not None for step in steps)):
+        return
+    from .flow_errors import FlowFieldError
+    raise FlowFieldError('session_read_reports_nothing', 'steps[' + str(len(steps) - 1) + ']',
+                         'This read returns no value, so the next app would not start; answers:true alone reports nothing. '
+                         'To return the value add "captures":[{"name":"result","field":{"identifier":"<observed field>"},'
+                         '"attribute":"Value"}], or add a postcondition with equals to check it.')
+
+
 def prepare_session_flow(flow, target, window=None):
     from .flow_errors import FlowFieldError
     if flow.target != target:
@@ -393,9 +411,13 @@ def _run_session(args, *, make_driver, run_flow, stdin, emit, outcome_receipt=No
                 return False
         return True
 
-    def stop(index, segment, completed, *, inspect=False):
+    def stop(index, segment, completed, *, inspect=False, unsent=False):
         later = segments[index + 1:]
         emit('HAEJO_SESSION_STOPPED later apps not started: ' + ', '.join(seg[0] for seg in later))
+        if unsent:
+            emit('session_then: this app\'s Flow did not run and no UI input was sent. '
+                 'Correct the problem above, then start again from ' + segment[0] + '.')
+            return
         if inspect:
             emit('session_then: inspect the receiving state before continuing. Do not resend an uncertain stage.')
             return
@@ -454,7 +476,9 @@ def _run_session(args, *, make_driver, run_flow, stdin, emit, outcome_receipt=No
                 return 1
             if result != 0:
                 if has_later:
-                    stop(index, segment, bool(saved), inspect=checked_transition)
+                    stop(index, segment, bool(saved), inspect=checked_transition,
+                         unsent=(checked_transition
+                                 and transition_state.snapshot().get('reason') == 'invalid_flow'))
                 return result
             if has_later and not end_app():
                 emit('session_then: the previous app\'s window pin could not be released')
@@ -684,8 +708,14 @@ def _run_one_session(args, *, make_driver, run_flow, stdin, emit, discover=True,
                     if note:emit(note)
                 offered_saved_flows = show_observation(include_saved_flows=ordinary_guide)
                 timing['input_ready_seconds'] = time.monotonic() - started
+
+                def prepare(parsed):
+                    prepared = prepare_session_flow(parsed, target, window_id)
+                    if transition_state is not None:
+                        _require_reported_read(prepared[0])
+                    return prepared
                 flow, template = read_session_flow(stdin.fileno(), timeout, emit,
-                                                   prepare=lambda parsed: prepare_session_flow(parsed, target, window_id),
+                                                   prepare=prepare,
                                                    observe_next=additional_observation,
                                                    find_observation=additional_observation,
                                                    observation_region=show_region if '--overview' in args else None,
@@ -699,6 +729,8 @@ def _run_one_session(args, *, make_driver, run_flow, stdin, emit, discover=True,
             from .flow_errors import feedback
             record_failure('session_input_timeout' if isinstance(exc, TimeoutError) else 'session_invalid_flow', 'load')
             emit('session_invalid_flow: ' + feedback(exc))
+            if transition_state is not None:
+                transition_state.set('not_started', 'not_started', 'invalid_flow')
             return 2
         if flow is None:
             from .task import note_saved_flow_handoff

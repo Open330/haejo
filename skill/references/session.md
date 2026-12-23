@@ -68,6 +68,11 @@ stage needs. A printed answer or exit 0 alone does not allow that transition.
 A check that already held before an input step proves nothing about that input.
 When a run sent no input, a read's own check or nonempty capture is its result.
 
+A read-only stage must check or capture what it read. `answers: true` only marks
+a checked value as the answer, so a read with neither is refused before it runs
+with `session_invalid_flow`. Correct the line on the same session, for example
+with `"captures":[{"name":"result","field":{"identifier":"<observed field>"},"attribute":"Value"}]`.
+
 If a guarded stage exits 0 without verification, the chain exits 1. A guarded
 stage that returns a nonzero code keeps that code. `HAEJO_SESSION_STOPPED` names
 later apps that were left untouched. Inspect the receiving state before deciding

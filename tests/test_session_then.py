@@ -55,7 +55,7 @@ class SessionThenTests(unittest.TestCase):
 
     @unittest.skipIf(sys.platform == 'win32', 'signed macOS guided chain')
     def test_guided_chain_stops_at_fresh_unwitnessed_boundary(self):
-        step = {'steps': [{'action': 'read'}]}
+        step = {'steps': [{'action': 'read', 'expect': 'ready'}]}
         guide = ['com.example.a', '--helper', '--guide', '--steps', '--then', 'com.example.b']
         with patch('haejo.flow_session.read_flow_line', wraps=read_flow_line) as read:
             code, messages, ran, drivers = self.run_chain(
@@ -67,48 +67,79 @@ class SessionThenTests(unittest.TestCase):
         self.assertTrue(messages[-1].startswith('session_then: inspect the receiving state'))
         drivers[0].close.assert_called_once()
 
-    @unittest.skipIf(sys.platform == 'win32', 'signed macOS guided chain')
-    def test_guided_chain_continues_after_a_real_read_only_stage(self):
-        # The real replay, not a stand-in that sets `verified`: read a value in
-        # one app, then use it in the next.
+    def run_real_chain(self, steps, *, tty=False):
+        """The real replay, not a stand-in that sets `verified`; one step per READY."""
         from contextlib import nullcontext, redirect_stdout
         import io
         from haejo import cli
         from tests.test_flow_safety_defaults import Calculator
+        calls = []
 
         class Reader(Calculator):
             capabilities, _window_scope = (), None
 
             def act(self, obs_id, target, action, **kwargs):
+                calls.append(action['name'])
                 return {'type': 'acted'} if action['name'] == 'read' else super().act(obs_id, target, action, **kwargs)
 
             def close(self):
                 pass
 
-        field = {'role': 'ScrollArea', 'identifier': 'StandardInputView'}
-        step = {'action': 'read', 'selector': field, 'captures': [{'name': 'v', 'field': field, 'attribute': 'Value'}],
-                'safety': {'effects': ['read'], 'reversibility': 'reversible',
-                           'resource': {'object_type': 'value', 'scope': 'item'}}}
         read, write = os.pipe()
         self.addCleanup(os.close, write)
-        messages = []
+        messages, pending = [], list(steps)
 
         def emit(line):
             messages.append(line)
-            if line.startswith('HAEJO_SESSION_READY'):
-                os.write(write, (json.dumps({'steps': [step]}) + '\n').encode())
+            if line.startswith('HAEJO_SESSION_READY') and pending:
+                os.write(write, (json.dumps({'steps': [pending.pop(0)]}) + '\n').encode())
 
-        with (os.fdopen(read) as stream, redirect_stdout(io.StringIO()),
+        with (os.fdopen(read) as stream, redirect_stdout(io.StringIO()) as shown,
+              patch('haejo.flow_session.flow_input_mode', return_value=nullcontext()),
+              patch('haejo.flow_session.os.isatty', return_value=tty),
               patch.object(cli, '_indicator_for', return_value=nullcontext()),
               patch('haejo.menu_approval.enabled', return_value=False)):
             code = run_session(['com.apple.calculator', '--helper', '--guide', '--steps', '--then', 'com.apple.calculator'],
                                make_driver=lambda flags: Reader(), run_flow=cli._run_flow, stdin=stream, emit=emit)
+        return code, messages, calls, shown.getvalue()
+
+    READ_FIELD = {'role': 'ScrollArea', 'identifier': 'StandardInputView'}
+    READ = {'action': 'read', 'selector': READ_FIELD, 'answers': True,
+            'safety': {'effects': ['read'], 'reversibility': 'reversible',
+                       'resource': {'object_type': 'value', 'scope': 'item'}}}
+    CAPTURE = {**READ, 'captures': [{'name': 'result', 'field': READ_FIELD, 'attribute': 'Value'}]}
+
+    @unittest.skipIf(sys.platform == 'win32', 'signed macOS guided chain')
+    def test_guided_chain_continues_after_a_real_read_only_stage(self):
+        code, messages, _, _ = self.run_real_chain([self.CAPTURE, self.CAPTURE])
         self.assertEqual(0, code, messages)
         self.assertIn('HAEJO_SESSION_NEXT com.apple.calculator (2/2)', messages)
 
     @unittest.skipIf(sys.platform == 'win32', 'signed macOS guided chain')
+    def test_answers_only_read_is_explained_and_corrected_on_the_same_session(self):
+        code, messages, calls, shown = self.run_real_chain([self.READ, self.CAPTURE, self.CAPTURE], tty=True)
+        self.assertEqual((0, ['read', 'read']), (code, calls), messages)
+        hint = next(m for m in messages if m.startswith('session_invalid_flow'))
+        self.assertIn('steps[0]: This read returns no value', hint)
+        self.assertIn('"captures":[{"name":"result"', hint)
+        self.assertIn('HAEJO_SESSION_NEXT com.apple.calculator (2/2)', messages)
+        self.assertIn('결과: 0', shown)
+
+    @unittest.skipIf(sys.platform == 'win32', 'signed macOS guided chain')
+    def test_answers_only_read_from_a_pipe_says_nothing_was_sent(self):
+        code, messages, calls, _ = self.run_real_chain([self.READ])
+        self.assertEqual((2, []), (code, calls))
+        self.assertIn('no UI input was sent', messages[-1])
+        self.assertFalse(any('Do not resend' in m for m in messages))
+
+    @unittest.skipIf(sys.platform == 'win32', 'signed macOS guided chain')
+    def test_answers_only_read_in_the_last_app_keeps_running(self):
+        code, messages, calls, _ = self.run_real_chain([self.CAPTURE, self.READ])
+        self.assertEqual((0, ['read', 'read']), (code, calls), messages)
+
+    @unittest.skipIf(sys.platform == 'win32', 'signed macOS guided chain')
     def test_guided_chain_keeps_nonzero_and_no_flow_codes_without_resume(self):
-        step = {'steps': [{'action': 'read'}]}
+        step = {'steps': [{'action': 'read', 'expect': 'ready'}]}
         guide = ['com.example.a', '--helper', '--guide', '--steps', '--then', 'com.example.b']
         for payload, result, expected_code, expected_runs in (
             (step, 3, 3, ['com.example.a']), (step, None, 1, ['com.example.a']),
@@ -139,7 +170,7 @@ class SessionThenTests(unittest.TestCase):
 
     @unittest.skipIf(sys.platform == 'win32', 'signed macOS guided chain')
     def test_checked_guided_chain_releases_previous_scope_before_pinning_the_destination(self):
-        step = {'steps': [{'action': 'read'}]}
+        step = {'steps': [{'action': 'read', 'expect': 'ready'}]}
         order = []
 
         def prepare(d):
