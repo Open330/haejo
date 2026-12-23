@@ -763,6 +763,8 @@ def _run_flow(flow, argv, walked: bool = False, *, _driver=None, _confirm=None, 
                   f"  detail: {last}")
         else:
             print(f"failed: {last}")
+            from .failure_guidance import next_step
+            print(next_step(result))
     return 0 if result.ok else 1
 
 

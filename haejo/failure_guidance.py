@@ -1,0 +1,86 @@
+"""What a person can do after a stopped run, in fixed words.
+
+Two separate questions: what to look at (from the error code) and whether
+running again could repeat an input (from the run's own evidence, never from
+the code: the same `stale_observation` is harmless on the first step and a
+second message on the third).
+"""
+
+import re
+
+from .execution_summary import RunOutcomeState
+
+# code: (what happened, what to do about it)
+_WORDS = {
+    "target_not_found": ("그 앱을 찾지 못했어요.",
+                         "앱이 켜져 있는지, 이름이 맞는지 확인하세요."),
+    "screen_locked": ("화면이 잠겨 있어요.", "화면 잠금을 푸세요."),
+    "gui_session_unavailable": (
+        "지금은 화면에 접근할 수 없어요.",
+        "tmux 안에서 실행 중이라면, tmux 밖 터미널에서 실행하거나 "
+        "`reattach-to-user-namespace uv run haejo ...` 로 실행하세요."),
+    "no_window_content": ("앱 창이 보이지 않아요.",
+                          "앱 창이 열려 있는지, 화면이 잠겨 있지 않은지 확인하세요."),
+    "empty_tree": ("앱 화면을 읽을 수 없어요.", "앱 창을 한 번 클릭하세요."),
+    "target_missing": ("화면에서 눌러야 할 항목을 찾지 못했어요.",
+                       "그 항목이 보이는 화면인지 확인하세요. 화면이 맞다면 Flow가 찾는 이름을 고쳐야 해요."),
+    "target_ambiguous": ("같은 이름의 항목이 여러 개라 무엇을 눌러야 할지 모르겠어요.",
+                         "Flow에서 그 항목을 하나로 좁혀 지정해야 해요."),
+    "precondition_failed": ("눌러야 할 항목이 지금은 비활성 상태예요.",
+                            "빠진 입력이나 열려 있는 대화상자가 없는지 확인하세요."),
+    "postcondition_timeout": ("동작은 했는데 결과가 화면에 나타나지 않았어요.", ""),
+    "expect_not_met": ("결과가 예상과 달라요.", ""),
+    "stale_observation": ("화면이 도중에 바뀌었어요.", ""),
+    "target_changed": ("누르려던 항목이 도중에 바뀌었어요.", ""),
+    "target_seen_in_front": ("그 앱이 맨 앞에 나와 있어서 입력을 멈췄어요.",
+                             "앱을 쓰고 있다면 먼저 마치세요."),
+    "aborted_by_user": ("중지 요청을 받아 멈췄어요.", ""),
+    "gated": ("승인이나 직접 조작이 필요한 단계에서 멈췄어요.", ""),
+    "action_failed": ("동작을 실행하는 중 오류가 났어요.", ""),
+    "driver_exception": ("동작을 실행하는 중 오류가 났어요.", ""),
+}
+
+_RETRY = {
+    "not_started": "아직 보낸 입력이 없으니, 확인한 뒤 다시 실행해도 돼요.",
+    "dispatched": "이미 보낸 입력이 있어요. 처음부터 다시 실행하면 같은 입력이 반복될 수 있으니, "
+                  "앱의 지금 상태를 먼저 확인하세요.",
+    "unknown": "입력이 전달됐는지 확실하지 않아요. 다시 실행하기 전에 앱의 지금 상태를 먼저 확인하세요.",
+}
+
+
+def _code_and_detail(row):
+    """The innermost code and text; an initial observe nests both in `detail`."""
+    code, detail = row.get("error"), row.get("detail")
+    if row.get("status") == "gated":
+        code = "gated"
+    if isinstance(detail, dict):
+        if detail.get("reason") == "screen_locked":
+            code = "screen_locked"
+        code = code or detail.get("error")
+        detail = detail.get("detail")
+    return code if isinstance(code, str) else None, detail if isinstance(detail, str) else ""
+
+
+def explain(row):
+    """(what happened, what to do); either may be empty."""
+    code, detail = _code_and_detail(row)
+    cause, todo = _WORDS.get(code, ("", ""))
+    # A Korean detail names the element or lists the open apps, so it says more
+    # than the fixed line. An English one is a driver's internal message.
+    if re.search("[가-힣]", detail):
+        cause = detail if detail.endswith((".", "요", ")")) else detail + "."
+    return cause, todo
+
+
+def retry_advice(result):
+    state = RunOutcomeState()
+    state.observe(result)
+    return _RETRY.get(state.snapshot()["effect"], _RETRY["unknown"])
+
+
+def next_step(result):
+    """The line printed under `failed: {...}`; fixed words only."""
+    row = result.log[-1] if result.log else {}
+    code, _ = _code_and_detail(row)
+    cause, todo = _WORDS.get(code, ("", ""))
+    return "다음에 할 일: " + " ".join(filter(None, (cause, todo, retry_advice(result))))
