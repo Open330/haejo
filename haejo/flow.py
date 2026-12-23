@@ -3088,7 +3088,7 @@ def replay(driver: Driver, flow: Flow, approvals: dict[int, bool] | None = None,
                     return res
             if step.require_enabled and element_flag(target_line,'disabled'):
                 res.record(status="error", step=i, action=step.action,
-                           error="precondition_failed",
+                           error="precondition_failed", effect="not_started",
                            detail=f"target disabled: {target_line.strip()}")
                 return res
 

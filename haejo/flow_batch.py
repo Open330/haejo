@@ -231,6 +231,8 @@ def run_batch(args, *, make_driver, run_flow, stdin, emit, load_recipe=None):
                         if previous is not None:previous(result)
                     if state is not None:
                         options['_run_state'] = state
+                    if number>1:
+                        options['_earlier_input'] = True
                     return run_flow(*positional,**dict(options,_result_observer=observe_result))
                 def summary():
                     result,offset=replayed[-1] if replayed else (None,0)
@@ -240,7 +242,8 @@ def run_batch(args, *, make_driver, run_flow, stdin, emit, load_recipe=None):
                         code=checked_run_flow(bound,flags,_driver=driver,_confirm=None if menu_enabled() else (lambda description:approved))
                     else:
                         code,learned=auto_repair.run(recipe,record['params'],flags,
-                            driver=driver,run_flow=checked_run_flow,emit=emit)
+                            driver=driver,run_flow=checked_run_flow,emit=emit,
+                            **({'earlier_input':True} if number>1 else {}))
                         if code==0:recipe=learned
                 except Exception:
                     # Transport/unknown completion is not a retry instruction.

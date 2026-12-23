@@ -488,7 +488,7 @@ def _run_session(args, *, make_driver, run_flow, stdin, emit, outcome_receipt=No
             # its values from app to app and keeps authoring its own Flows.
             try:
                 result = _run_one_session(segment, make_driver=kept_driver, run_flow=run_flow, stdin=stdin, emit=watch,
-                                          discover=False, transition_state=transition_state)
+                                          discover=False, transition_state=transition_state, earlier_input=index > 0)
             except (Exception, KeyboardInterrupt):
                 if checked_transition:
                     try:
@@ -549,7 +549,7 @@ def _emit_saved_flows(target, emit):
 
 
 def _run_one_session(args, *, make_driver, run_flow, stdin, emit, discover=True, outcome_receipt=None,
-                     transition_state=None):
+                     transition_state=None, earlier_input=False):
     args = list(args)
     # Windows has no signed helper: the session drives UI Automation in this
     # process, so --helper is refused there and required on macOS.
@@ -800,6 +800,8 @@ def _run_one_session(args, *, make_driver, run_flow, stdin, emit, discover=True,
                 outcome_receipt.disposition = 'replayed'
         if state is not None:
             result_options['_run_state'] = state
+        if earlier_input:
+            result_options['_earlier_input'] = True
         unanswered = []
         if transition_state is not None:
             # Checked chains take no --document, so this observer is free.

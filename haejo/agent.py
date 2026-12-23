@@ -1164,8 +1164,11 @@ class Agent:
 
         gated = next((e for e in res.log if e.get("status") == "gated"), None)
         if gated:
-            step = flow.steps[gated["step"]]
-            what = step.intent_text or step.action
+            if "branch" in gated:       # numbered within its branch
+                what = "조건별 작업"
+            else:
+                step = flow.steps[gated["step"]]
+                what = step.intent_text or step.action
             if gated["gate"] == "handoff_request":
                 return Turn("needs_handoff",
                             f"이 단계는 직접 해주셔야 해요: {what}. 끝나시면 이어서 할게요.",
@@ -1176,7 +1179,11 @@ class Agent:
 
         err = next((e for e in res.log if e.get("status") == "error"), last)
         step_i = err.get("step")
-        where = flow.steps[step_i].intent_text if isinstance(step_i, int) else "시작"
+        # Inside a branch the number counts the branch's steps, not the Flow's.
+        if "branch" in err:
+            where = "조건별 작업"
+        else:
+            where = flow.steps[step_i].intent_text if isinstance(step_i, int) else "시작"
         from .failure_guidance import retry_advice
         extra = ""
         if err.get("error") == "postcondition_timeout" and "observed" in err:

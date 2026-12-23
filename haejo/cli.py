@@ -476,7 +476,7 @@ def _emit_pin_diagnostic(reason):
     if line is not None:print(line)
 
 
-def _run_flow(flow, argv, walked: bool = False, *, _driver=None, _confirm=None, _on_result=None, _result_observer=None, _result_presenter=None, _auto_params=None, _replay_seed=None, _replay_secrets=(), _replay_sensitive_names=frozenset(), _run_receipt=None, _run_state=None):
+def _run_flow(flow, argv, walked: bool = False, *, _driver=None, _confirm=None, _on_result=None, _result_observer=None, _result_presenter=None, _auto_params=None, _replay_seed=None, _replay_secrets=(), _replay_sensitive_names=frozenset(), _run_receipt=None, _run_state=None, _earlier_input=False, _on_stop=None):
     """All direct replay commands use the same consent and trace path.
 
     And the same judgment as `haejo do`: a recipe promoted from a walk may ask
@@ -763,8 +763,12 @@ def _run_flow(flow, argv, walked: bool = False, *, _driver=None, _confirm=None, 
                   f"  detail: {last}")
         else:
             print(f"failed: {last}")
-            from .failure_guidance import next_step
-            print(next_step(result))
+            # Auto-repair may still continue this run; it gives the advice itself.
+            if _on_stop is not None:
+                _on_stop(result)
+            else:
+                from .failure_guidance import next_step
+                print(next_step(result, earlier=_earlier_input))
     return 0 if result.ok else 1
 
 

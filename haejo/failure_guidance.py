@@ -4,6 +4,10 @@ Two separate questions: what to look at (from the error code) and whether
 running again could repeat an input (from the run's own evidence, never from
 the code: the same `stale_observation` is harmless on the first step and a
 second message on the third).
+
+A run can be one part of a longer command (a batch row, a `--then` stage, the
+rest of a repaired Flow). Its own evidence then says nothing about the parts
+before it, so the caller passes `earlier=True`.
 """
 
 import re
@@ -40,7 +44,18 @@ _WORDS = {
     "driver_exception": ("동작을 실행하는 중 오류가 났어요.", ""),
 }
 
+# A read or a wait did not "do" anything, so the words above would mislead.
+_READ_WORDS = {
+    "postcondition_timeout": ("기다린 내용이 화면에 나타나지 않았어요.", "읽으려는 화면이 열려 있는지 확인하세요."),
+    "expect_not_met": ("화면에서 읽은 내용이 예상과 달라요.", "읽으려는 화면이 열려 있는지 확인하세요."),
+    "capture_failed": ("읽으려는 값을 화면에서 찾지 못했어요.", "읽으려는 화면이 열려 있는지 확인하세요."),
+}
+
+_READS = ("read", "wait_until")
+
 _RETRY = {
+    "earlier": "여기서는 보낸 입력이 없지만, 앞에서 이미 입력을 보냈을 수 있어요. 처음부터 다시 실행하지 말고, "
+               "앱의 지금 상태를 확인한 뒤 멈춘 곳부터 이어서 하세요.",
     "not_started": "아직 보낸 입력이 없으니, 확인한 뒤 다시 실행해도 돼요.",
     "dispatched": "이미 보낸 입력이 있어요. 처음부터 다시 실행하면 같은 입력이 반복될 수 있으니, "
                   "앱의 지금 상태를 먼저 확인하세요.",
@@ -61,10 +76,16 @@ def _code_and_detail(row):
     return code if isinstance(code, str) else None, detail if isinstance(detail, str) else ""
 
 
+def _words(row, code):
+    if row.get("action") in _READS and code in _READ_WORDS:
+        return _READ_WORDS[code]
+    return _WORDS.get(code, ("", ""))
+
+
 def explain(row):
     """(what happened, what to do); either may be empty."""
     code, detail = _code_and_detail(row)
-    cause, todo = _WORDS.get(code, ("", ""))
+    cause, todo = _words(row, code)
     # A Korean detail names the element or lists the open apps, so it says more
     # than the fixed line. An English one is a driver's internal message.
     if re.search("[가-힣]", detail):
@@ -72,15 +93,33 @@ def explain(row):
     return cause, todo
 
 
-def retry_advice(result):
+def _only_read(result):
+    """Every step reached was a read or a wait, and no other action was tried.
+
+    Any other row or event (a recovery, a walked branch) leaves this False."""
+    steps = [row for row in result.log if row.get("step") is not None]
+    return (bool(steps) and all(row.get("action") in _READS and not row.get("target_terminated")
+                                and row.get("walked") is None for row in steps)
+            and all(event.get("action", {}).get("name") == "read" for event in result.events))
+
+
+def retry_advice(result, *, earlier=False):
     state = RunOutcomeState()
     state.observe(result)
-    return _RETRY.get(state.snapshot()["effect"], _RETRY["unknown"])
+    outcome = state.snapshot()
+    effect = outcome["effect"]
+    # `unknown` with a step index means well-formed evidence that was not
+    # enough for a receipt; a run that only read has nothing to repeat.
+    if effect == "unknown" and "step_index" in outcome and _only_read(result):
+        effect = "not_started"
+    if effect == "not_started" and earlier:
+        effect = "earlier"
+    return _RETRY.get(effect, _RETRY["unknown"])
 
 
-def next_step(result):
+def next_step(result, *, earlier=False):
     """The line printed under `failed: {...}`; fixed words only."""
     row = result.log[-1] if result.log else {}
     code, _ = _code_and_detail(row)
-    cause, todo = _WORDS.get(code, ("", ""))
-    return "다음에 할 일: " + " ".join(filter(None, (cause, todo, retry_advice(result))))
+    cause, todo = _words(row, code)
+    return "다음에 할 일: " + " ".join(filter(None, (cause, todo, retry_advice(result, earlier=earlier))))

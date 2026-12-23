@@ -70,11 +70,21 @@ class AutoRepair:
     def _stop(self,emit,reason):
         emit('HAEJO_AUTO_REPAIR_STOP '+reason)
 
-    def run(self,recipe,params,flags,*,driver,run_flow,emit):
+    def run(self,recipe,params,flags,*,driver,run_flow,emit,earlier_input=False):
         """Returns code and learned template; release private snapshots on exit."""
-        states=[]
+        states=[];stops=[]
+        def run_segment(*args,**options):
+            # Only the segment that ends the run may advise: one that gets
+            # repaired continues, and a resumed one follows earlier inputs.
+            stops.append(None)
+            def hold(result):stops[-1]=result
+            return run_flow(*args,**{**options,'_on_stop':hold})
         try:
-            return self._run(recipe,params,flags,driver=driver,run_flow=run_flow,emit=emit,_states=states)
+            code,learned=self._run(recipe,params,flags,driver=driver,run_flow=run_segment,emit=emit,_states=states)
+            if code!=0 and stops and stops[-1] is not None:
+                from .failure_guidance import next_step
+                emit(next_step(stops[-1],earlier=earlier_input or len(stops)>1))
+            return code,learned
         finally:
             for result,state in states:
                 state.clear()
