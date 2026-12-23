@@ -65,6 +65,9 @@ Only then does the next app's `HAEJO_SESSION_NEXT`, observation and
 same session. Use the prior result only if its check covers the value the next
 stage needs. A printed answer or exit 0 alone does not allow that transition.
 
+A check that already held before an input step proves nothing about that input.
+When a run sent no input, a read's own check or nonempty capture is its result.
+
 If a guarded stage exits 0 without verification, the chain exits 1. A guarded
 stage that returns a nonzero code keeps that code. `HAEJO_SESSION_STOPPED` names
 later apps that were left untouched. Inspect the receiving state before deciding

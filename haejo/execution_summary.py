@@ -48,6 +48,8 @@ def _evidence(log, events):
         if effect is None and isinstance(detail, dict):
             effect = detail.get('effect')
         dispatched |= effect in ('acted', 'dispatched') or row.get('target_terminated') is True
+        # A branch the agent walked itself acts outside these events.
+        uncertain |= row.get('walked') is not None
         uncertain |= (row.get('status') == 'unverified' or effect == 'unknown'
                       or row.get('event_state') == 'unknown')
     return dispatched, uncertain
@@ -71,10 +73,11 @@ def _host_receipt(index, action, events, row_events):
             and named.get('name') == action and bool(effects) and effects != ['read'])
 
 
-def _verified(log, events, *, has_input, row_events=None):
+def _verified(log, events, *, has_input, row_events=None, held_before=None):
     # A checked early action cannot certify a later unchecked edit. Read-only
     # and already-satisfied trailing steps can leave the last effect intact.
     row_events = row_events if isinstance(row_events, dict) else {}
+    held_before = held_before if isinstance(held_before, set) else set()
     for index in range(len(log) - 1, -1, -1):
         row = log[index]
         if row.get('status') not in ('ok', 'passed'):
@@ -94,12 +97,13 @@ def _verified(log, events, *, has_input, row_events=None):
         if action == 'authenticate' and isinstance(credential, dict):
             return credential.get('ok') is True
         verified = row.get('verified')
-        if isinstance(verified, str) and verified and verified not in ('already_true', '[redacted]'):
+        if index not in held_before and isinstance(verified, str) and verified and verified not in ('already_true', '[redacted]'):
             return True
         if action == 'read' and not has_input and (
-                verified or row.get('captured') is not None or row.get('result') is not None):
+                verified or row.get('captured') or row.get('result')):
             # Nothing was sent, so what this read checked or returned is the
             # result. Its check is always true beforehand (`already_true`).
+            # An empty capture alone can be a screen that is still loading.
             return True
         if action != 'read':
             # The terminal action can have an independent host receipt even
@@ -223,7 +227,8 @@ class RunOutcomeState:
         dispatched, uncertain = _evidence(log, events)
         if result.ok is True and log and log[-1].get('status') == 'done':
             if _verified(log, events, has_input=dispatched or uncertain,
-                         row_events=getattr(result, 'row_events', None)):
+                         row_events=getattr(result, 'row_events', None),
+                         held_before=getattr(result, 'held_before', None)):
                 self.set('verified', 'verified', 'verification_observed')
             else:
                 effect = 'dispatched' if dispatched else 'unknown'

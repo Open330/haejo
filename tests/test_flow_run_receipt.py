@@ -123,6 +123,55 @@ class FlowRunReceiptTests(unittest.TestCase):
                 self.assertEqual('completed_unchecked', outcome({'verified': None, **row}, clicked=True))
         self.assertEqual('completed_unchecked', outcome({'verified': None}))
 
+    def test_real_replay_never_verifies_input_from_what_was_already_there(self):
+        from haejo.flow import Flow, replay
+        shown = {'role': 'ScrollArea', 'identifier': 'StandardInputView'}
+        contract = {'reversibility': 'reversible', 'resource': {'object_type': 'value', 'scope': 'item'}}
+
+        class App(Calculator):
+            tree_tail = '\n  9 CheckBox  Identifier: agree, Value: true'
+
+            @property
+            def tree(self):
+                return super().tree + self.tree_tail
+
+            def act(self, obs_id, target, action, **kwargs):
+                return {'type': 'acted'} if action['name'] == 'read' else super().act(obs_id, target, action, **kwargs)
+
+        def read(**fields):
+            return {'action': 'read', 'selector': shown, 'safety': {**contract, 'effects': ['read']}, **fields}
+
+        def click(**fields):
+            return {'action': 'click', 'selector': {'identifier': 'One'},
+                    'safety': {**contract, 'effects': ['write_ephemeral']}, **fields}
+
+        def capture(field, **fields):
+            return [{'name': 'v', 'field': field, **fields}]
+
+        rows = {'role': 'Row', 'ancestor': 'Calculator'}
+        cases = {
+            'visible expect on the click': ([click(expect='StandardInputView')], 'completed_unchecked'),
+            'visible expect on a later read': ([click(), read(expect='StandardInputView')], 'completed_unchecked'),
+            'redaction of a value inside already_true': (
+                [click(postcondition={'contains': 'Calculator'}),
+                 read(captures=capture({'identifier': 'agree'}, sensitive=True))], 'completed_unchecked'),
+            'new expect on the click': ([click(expect='Value: 1')], 'verified'),
+            'visible expect on a read alone': ([read(expect='StandardInputView')], 'verified'),
+            'empty list without a check': (
+                [read(captures=capture(rows, many=True, empty_ok=True))], 'completed_unchecked'),
+            'empty list with a check': (
+                [read(captures=capture(rows, many=True, empty_ok=True),
+                      postcondition={'contains': 'Calculator'})], 'verified'),
+        }
+        for name, (steps, expected) in cases.items():
+            with self.subTest(name):
+                result = replay(App(), Flow.from_json(json.dumps(
+                    {'schema': 4, 'name': 'x', 'target': 'com.apple.calculator', 'steps': steps})))
+                self.assertTrue(result.ok, result.log)
+                state = RunOutcomeState()
+                state.observe(result)
+                self.assertEqual(expected, state.snapshot()['outcome'], result.log)
+
     def test_trailing_wait_does_not_verify_an_unchecked_edit(self):
         result = ReplayResult()
         result.events.append({'state': 'dispatched', 'effects': ['write_persistent'],
