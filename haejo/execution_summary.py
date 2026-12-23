@@ -38,7 +38,7 @@ def _evidence(log, events):
             continue
         state = event.get('state')
         dispatched |= state in ('dispatched', 'confirmed', 'state_verified')
-        uncertain |= state == 'unknown'
+        uncertain |= state is None or state == 'unknown'
     for row in log:
         credential = row.get('credential_result')
         if isinstance(credential, dict):

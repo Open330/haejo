@@ -73,6 +73,8 @@ or capture what it read. `answers: true` only marks a checked value as the
 answer, so an `answers` read with neither, or a stage with no check at all, is
 refused before it runs with `session_invalid_flow`. On a terminal, correct the
 line on the same session (piped input ends there), for example with `"captures":[{"name":"result","field":{"identifier":"<observed field>"},"attribute":"Value"}]`.
+If such a read runs but finds no value (an absent optional field, empty text, or
+a step skipped by `skip_if`), the chain stops with `session_read_returned_nothing`.
 
 If a guarded stage exits 0 without verification, the chain exits 1. A guarded
 stage that returns a nonzero code keeps that code. `HAEJO_SESSION_STOPPED` names

@@ -65,7 +65,8 @@ def feedback(exc):
         return f'{exc.field}: {exc.hint}'
     if isinstance(exc, json.JSONDecodeError):
         return f'JSON line {exc.lineno}, column {exc.colno}: use valid JSON, with double-quoted keys and no trailing commas.'
-    if isinstance(exc, TimeoutError):       # an OSError subclass, but no file is involved
+    # Also an OSError; one with an errno (ETIMEDOUT) is a slow volume, not our deadline.
+    if isinstance(exc, TimeoutError) and exc.errno is None:
         return 'input: no valid Flow arrived before the input deadline (--idle-timeout). Send the Flow sooner or allow more time.'
     if isinstance(exc, OSError):
         return 'file: could not read/write this path; check its parent directory and access.'
