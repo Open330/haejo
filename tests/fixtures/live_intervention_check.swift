@@ -499,6 +499,25 @@ let tokenB = String(repeating: "b2", count: 16)
         c.close()
     }
 
+    // A tap, then a real hold inside the double-click interval: the second
+    // press listens too, once, and its release finishes it.
+    do {
+        let hold = LiveHoldControl(title: "누르고 말하기", symbol: nil)
+        hold.frame = NSRect(x: 0, y: 0, width: 120, height: 30)
+        var log: [String] = []
+        hold.onPress = { log.append("press") }; hold.onRelease = { log.append("release") }
+        hold.mouseDown(with: press(.leftMouseDown, on: hold)); hold.mouseUp(with: press(.leftMouseUp, on: hold))
+        hold.mouseDown(with: press(.leftMouseDown, on: hold, clicks: 2))
+        check(hold.isPressed && log == ["press", "release", "press"], "second quick hold listens: \(log)")
+        hold.mouseDown(with: press(.leftMouseDown, on: hold, clicks: 3))
+        check(log == ["press", "release", "press"], "a press already held never starts again: \(log)")
+        hold.mouseUp(with: press(.leftMouseUp, on: hold, clicks: 2))
+        check(!hold.isPressed && log == ["press", "release", "press", "release"], "second hold finishes once: \(log)")
+        hold.isEnabled = false
+        hold.mouseDown(with: press(.leftMouseDown, on: hold, clicks: 2))
+        check(!hold.isPressed && log.count == 4, "disabled hold still refuses")
+    }
+
     // A pointer press takes over from a held space; the space's release
     // no longer finishes it, the pointer's does.
     do {

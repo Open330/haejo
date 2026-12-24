@@ -2725,7 +2725,8 @@ final class LiveHoldControl: LivePointerControl {
     override func viewDidHide() { super.viewDidHide(); cancelPress() }
     override func viewWillMove(toWindow newWindow: NSWindow?) { super.viewWillMove(toWindow: newWindow); cancelPress() }
     override func mouseDown(with event: NSEvent) {
-        guard isEnabled, event.clickCount == 1, !isHiddenOrHasHiddenAncestor else { return }
+        // A quick second press counts too: it only listens, it never approves.
+        guard isEnabled, !isPressed, !isHiddenOrHasHiddenAncestor else { return }
         isPressed = true
         onPress?()
     }
