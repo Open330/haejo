@@ -897,7 +897,8 @@ _PRIVATE_WORDS: Final = tuple(_skeleton(word) for word in (
     # the English and short forms of 인증번호/보안코드 above, and one-time codes
     '인증코드', 'verificationcode', 'securitycode', 'onetimecode', 'onetimepassword', 'onetimepasscode',
     '일회용코드'))      # "일회용 비밀번호", "일회용 인증번호" already hold a word above
-_PRIVATE_SHORT = re.compile(r'(?<![a-z])(?:pin|otp|cvc|cvv|ssn)(?![a-z])')
+# "비번" is short for 비밀번호; "장비번호" (an equipment number) only contains it.
+_PRIVATE_SHORT = re.compile(r'(?<![a-z])(?:pin|otp|cvc|cvv|ssn)(?![a-z])|비번(?!호)')
 
 
 def _kind_member(item: _Item, kind: str) -> bool:
