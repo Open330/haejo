@@ -15,6 +15,7 @@ import sys
 import tempfile
 
 from build_drag_preview import VOLUME_NAME, app_manifest, private_parent, verify_app
+from build_standalone_preview import require_audio_policy
 
 GATES = (
     'fresh_install', 'real_app_tasks', 'failure_recovery', 'upgrade_rollback',
@@ -64,6 +65,16 @@ def evidence_gates(evidence, image_sha256):
     return result
 
 
+def public_build_without_live(app):
+    """A public app never records audio and never names an internal channel."""
+    try:
+        require_audio_policy(app, False)
+    except RuntimeError:
+        return False
+    # Only build_live_preview.py writes this key; no public build has a channel.
+    return 'HaejoDistributionChannel' not in plistlib.loads((app/'Contents/Info.plist').read_bytes())
+
+
 def inspect(app, image, evidence=None):
     app = app.resolve(strict=True)
     image = image.resolve(strict=True)
@@ -96,6 +107,7 @@ def inspect(app, image, evidence=None):
         verify_app(packaged)
         checks['packaged_signature'] = True
         checks['packaged_app_matches'] = app_manifest(packaged) == before
+        checks['public_build_without_live'] = public_build_without_live(packaged)
         stage = 'inspect_volume'
         volume_info = command(['/usr/sbin/diskutil', 'info', '-plist', str(volume)])
         volume_info.check_returncode()

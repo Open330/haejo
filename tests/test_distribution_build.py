@@ -16,6 +16,14 @@ from build_distribution import release_version,committed_sources,require_timesta
 import build_standalone_preview as preview
 import build_distribution as distribution
 
+
+def current_tag():
+    """The public tag this checkout's pyproject.toml belongs to."""
+    import re, tomllib
+    version=tomllib.loads((ROOT/'pyproject.toml').read_text())['project']['version']
+    return 'v'+re.sub(r'rc([0-9]+)$',r'-rc.\1',version)
+
+
 class DistributionBuildTests(unittest.TestCase):
     def test_release_tags_are_closed(self):
         self.assertEqual(('0.1.0','15'),release_version('v0.1.0-preview.15'))
@@ -24,6 +32,41 @@ class DistributionBuildTests(unittest.TestCase):
         for tag in ('main','../v0.1.0','v0.1.0-preview.0','v0.1.0-preview.01','v0.1.0; echo bad',
                     'v1.0.0-rc.0','v1.0.0-rc.01','v1.0.0-beta.1','v1.0.0-rc.4; echo bad'):
             with self.subTest(tag=tag),self.assertRaises(ValueError):release_version(tag)
+    def test_public_tag_must_be_the_version_in_pyproject(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            def accepts(project,tag):
+                (root/'pyproject.toml').write_text(f'[project]\nname = "x"\nversion = "{project}"\n')
+                with mock.patch.object(distribution,'ROOT',root), \
+                     mock.patch.dict(os.environ,{},clear=False), \
+                     mock.patch.object(distribution,'committed_sources',side_effect=EOFError('build started')) as sources:
+                    os.environ.pop('HAEJO_ENABLE_LIVE',None)
+                    try:distribution.build('unused.app','unused',tag)
+                    except EOFError:return True
+                    except ValueError:
+                        sources.assert_not_called()
+                        return False
+            for project,tag in (('1.0.8','v1.0.8'),('1.0.9rc3','v1.0.9-rc.3'),('1.0.9rc12','v1.0.9-rc.12')):
+                self.assertTrue(accepts(project,tag),(project,tag))
+            for project,tag in (('1.0.9rc3','v1.0.9-rc.4'),('1.0.9rc3','v1.0.9'),('1.0.9','v1.0.9-rc.3'),
+                                ('1.0.9rc3','v1.0.8'),('1.0.10rc3','v1.0.9-rc.3'),
+                                # A preview without Live would carry the Live preview's name.
+                                ('1.0.9rc3','v1.0.9-preview.11'),('1.0.9','v1.0.9-preview.3')):
+                self.assertFalse(accepts(project,tag),(project,tag))
+
+    def test_wrong_tag_cli_exits_before_the_report_exists(self):
+        with tempfile.TemporaryDirectory() as folder:
+            env={key:item for key,item in os.environ.items() if key!='HAEJO_ENABLE_LIVE'}
+            for tag in ('v1.0.9-preview.11','v0.0.1'):
+                result=subprocess.run([sys.executable,'-B',str(ROOT/'setup/build_distribution.py'),
+                                       '--output',str(Path(folder)/'Haejo.app'),'--identity','unused',
+                                       '--tag',tag,'--report',str(Path(folder)/'report.json'),
+                                       '--baseline',str(Path(folder)/'missing')],
+                                      env=env,capture_output=True,text=True,timeout=60,cwd=folder)
+                self.assertEqual(2,result.returncode,result.stderr)
+                self.assertIn('build_live_preview.py' if 'preview' in tag else 'pyproject.toml',result.stderr)
+            self.assertEqual([],list(Path(folder).iterdir()))
+
     def test_dirty_or_untracked_sources_cannot_claim_a_commit(self):
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder)
@@ -129,7 +172,7 @@ class DistributionInventoryTests(unittest.TestCase):
              mock.patch.object(distribution.preview,'build') as builder, \
              mock.patch.object(distribution.subprocess,'run') as run:
             with self.assertRaisesRegex(RuntimeError,'extras'):
-                distribution.build('unused.app','unused','v0.1.0-preview.19')
+                distribution.build('unused.app','unused',current_tag())
             builder.assert_not_called();run.assert_not_called()
         with tempfile.TemporaryDirectory() as folder:
             python=Path(folder)/'.venv/bin/python';python.parent.mkdir(parents=True);python.touch()
@@ -146,7 +189,7 @@ class DistributionInventoryTests(unittest.TestCase):
                  mock.patch.object(distribution.preview,'build') as builder, \
                  mock.patch.object(distribution.subprocess,'run') as run:
                 with self.assertRaises(error):
-                    distribution.build('unused.app','unused','v0.1.0-preview.19')
+                    distribution.build('unused.app','unused',current_tag())
                 for step in (sources,environment,builder,run):step.assert_not_called()
         self.assertFalse(distribution.require_no_live({'HAEJO_ENABLE_LIVE':'0'}))
         self.assertFalse(distribution.require_no_live({}))
@@ -174,7 +217,7 @@ class DistributionInventoryTests(unittest.TestCase):
              mock.patch.object(distribution,'app_inventory',return_value=packaged), \
              mock.patch.object(distribution.subprocess,'run') as run:
             with self.assertRaisesRegex(RuntimeError,'playwright'):
-                distribution.build('unused.app','unused','v0.1.0-preview.19')
+                distribution.build('unused.app','unused',current_tag())
             builder.assert_called_once()
             self.assertEqual(2,run.call_count)
             self.assertTrue(all(call.args[0][0]=='bash' for call in run.call_args_list))
@@ -277,7 +320,7 @@ class DistributionInventoryTests(unittest.TestCase):
                  mock.patch.object(distribution.preview,'build',return_value={}) as builder, \
                  mock.patch.object(distribution.subprocess,'run') as run:
                 with self.assertRaisesRegex(RuntimeError,'packaged distributions|native_paths'):
-                    distribution.build('unused.app','unused','v0.1.0-preview.19')
+                    distribution.build('unused.app','unused',current_tag())
                 builder.assert_called_once()
                 self.assertEqual(2,run.call_count)
                 self.assertTrue(all(call.args[0][0]=='bash' for call in run.call_args_list))
@@ -287,6 +330,7 @@ class DistributionInventoryTests(unittest.TestCase):
             root=Path(folder);output=root/'result.app'
             (root/'haejo').mkdir();(root/'haejo/__init__.py').write_text('x = 1\n')
             for name in ('README.md','README.ko.md'):(root/name).write_text('guide')
+            (root/'pyproject.toml').write_text('[project]\nversion = "1.0.0rc4"\n')
             before={'schema':1,'workspace_commit':'a'*40,'files':{},'digest':'b'*64}
             built={}
             def fake_build(app,identity,live):
@@ -403,6 +447,6 @@ class DistributionInventoryTests(unittest.TestCase):
                  mock.patch.object(distribution,'app_inventory',return_value=current), \
                  mock.patch.object(distribution.subprocess,'run') as run:
                 with self.assertRaisesRegex(RuntimeError,missing):
-                    distribution.build('unused.app','fixture','v0.1.0-preview.19')
+                    distribution.build('unused.app','fixture',current_tag())
                 self.assertEqual(2,run.call_count)
                 self.assertTrue(all(call.args[0][0]=='bash' for call in run.call_args_list))

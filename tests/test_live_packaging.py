@@ -199,8 +199,7 @@ class SourceManifestTests(unittest.TestCase):
         self.assertIn("name.startswith(('haejo/','helper/','launcher/','setup/'", distribution)
         self.assertIn("'SigningPolicy.swift'", distribution)
 
-    @unittest.skipUnless(sys.platform == 'darwin' and shutil.which('swiftc')
-                         and all((ROOT/name).is_file() for name in LIVE), 'Live sources and swiftc required')
+    @unittest.skipUnless(sys.platform == 'darwin' and shutil.which('swiftc'), 'swiftc on macOS required')
     def test_actual_setup_compiles_in_both_modes_without_host_paths(self):
         for live in (False, True):
             with self.subTest(live=live), tempfile.TemporaryDirectory() as folder:
@@ -274,7 +273,6 @@ class AudioPolicyTests(unittest.TestCase):
             app = app_fixture(folder, helper_info={'NSMicrophoneUsageDescription': builder.MICROPHONE_PURPOSE})
             builder.require_audio_policy(app, True, signature_reader(ENABLED))
 
-    @unittest.skipUnless((ROOT/'setup/LiveSpeech.swift').is_file(), 'LiveSpeech.swift not present')
     def test_speech_stays_on_device_without_speech_recognition_authorization(self):
         # SpeechAnalyzer runs locally and needs no speech-recognition purpose
         # string; adding SFSpeechRecognizer (server or authorization) would.

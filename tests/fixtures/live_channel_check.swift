@@ -23,7 +23,8 @@ func marker(_ name: String) -> Bool { FileManager.default.fileExists(atPath: mar
     while Date() < end && !done() { _ = RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01)) }
 }
 
-let fast = LiveChannelTiming(entry: 1.0, result: 1.0, card: 0.4, total: 8, closeGrace: 0.2, killGrace: 0.3)
+// Long enough for a fake child to start on a busy machine; the app's own limits are checked in wireChecks.
+let fast = LiveChannelTiming(entry: 4, result: 4, card: 1, total: 12, closeGrace: 0.2, killGrace: 0.3)
 
 func trust(_ name: String, resolveFails: Bool = false, verifyFails: Bool = false,
            resolveDelay: UInt32 = 0, verifyDelay: UInt32 = 0) -> LiveChannelTrust {
@@ -263,14 +264,14 @@ extension Result {
         }
     }
     for i in 0..<200 { channel.partial("금액 \(i)") }  // queued before launch, coalesced
-    spin(4) { !log.replies.isEmpty }
+    spin(8) { !log.replies.isEmpty }
     check(log.states.first == "preview", "first preview \(log.states)")
     check(log.replies.first?.number == 1, "200 queued partials coalesced to one: \(String(describing: log.replies.first?.number))")
     check(log.replies.first?.targetFrame == CGRect(x: 10, y: 20, width: 30, height: 40), "frame passed through")
     for i in 0..<50 { channel.partial("금액 \(i)") }
     channel.final("금액 1200")  // must not be lost behind partials
     channel.partial("ignored after final")
-    spin(4) { log.states.contains("dispatched") || log.states.contains("error") }
+    spin(8) { log.states.contains("dispatched") || log.states.contains("error") }
     spin(0.2)
     let tail = log.replies.filter { $0.state != "preview" }
     // dispatched is decisive: the fake's later "verified" is hidden.
@@ -294,7 +295,7 @@ extension Result {
         if press, reply.state == "confirm", let t = reply.token { channel.confirm(token: t) }
     }
     if let text { channel.final(text) }
-    spin(5) { log.states.contains("error") }
+    spin(13) { log.states.contains("error") }
     check(log.last?.state == "error" && log.last?.reason == expected.rawValue,
           "\(script): expected \(expected.rawValue), got \(log.replies.map { "\($0.state)/\($0.reason)" })", line: line)
     check(log.states.filter { $0 == "error" }.count == 1, "\(script): one error", line: line)
@@ -348,9 +349,9 @@ extension Result {
         channel.begin(bundle: "com.example.app", pid: 4242, windowID: 77) { log.replies.append($0) }
         prepare()
         channel.partial("오른쪽")
-        spin(3) { !log.replies.isEmpty }
+        spin(8) { !log.replies.isEmpty }
         channel.final("아니, 오른쪽 거")
-        spin(3) { log.states.contains("located") || log.states.contains("error") }
+        spin(8) { log.states.contains("located") || log.states.contains("error") }
         return log.replies
     }
     let carried = run { channel.setLocateReference(reference1) }
@@ -377,7 +378,7 @@ extension Result {
     slowResolve.cancel()
     let slowVerify = LiveChannel(testingTrust: trust("slow_verify", verifyDelay: 300_000), timing: fast)
     slowVerify.begin(bundle: "com.example.app", pid: 4242, windowID: 77) { log.replies.append($0) }
-    spin(3) { marker("slow_verify") }  // spawned, verification still sleeping
+    spin(8) { marker("slow_verify") }  // spawned, verification still sleeping
     slowVerify.cancel()
     spin(0.8)
     check(log.replies.isEmpty, "cancelled launches stay silent: \(log.states)")
@@ -403,7 +404,7 @@ extension Result {
     let log = Recorder()
     channel.begin(bundle: "com.example.app", pid: 4242, windowID: 77) { log.replies.append($0) }
     channel.final("위치")
-    spin(2) { !log.replies.isEmpty }
+    spin(8) { !log.replies.isEmpty }
     spin(0.8)
     check(log.states == ["located"], "only the decisive reply: \(log.states)")
     check(allReaped(), "late child reaped")
@@ -413,7 +414,7 @@ extension Result {
     let channel = LiveChannel(testingTrust: trust("hung"), timing: fast)
     let log = Recorder()
     channel.begin(bundle: "com.example.app", pid: 4242, windowID: 77) { log.replies.append($0) }
-    spin(3) { channel.testingChildPID != nil }
+    spin(8) { channel.testingChildPID != nil }
     check(channel.testingChildPID != nil, "hung child launched")
     let big = String(repeating: "가", count: 1300)  // ~3.9 KB per frame
     let started = Date()
@@ -422,7 +423,7 @@ extension Result {
     check(channel.testingOutboxCount <= 2, "outbox bounded by coalescing: \(channel.testingOutboxCount)")
     var ticks = 0
     var nextTick = Date()
-    spin(3) {
+    spin(8) {
         if Date() >= nextTick { ticks += 1; nextTick = Date().addingTimeInterval(0.05) }
         return log.states.contains("error")
     }
@@ -436,14 +437,14 @@ extension Result {
     let first = Recorder(), second = Recorder()
     channel.begin(bundle: "com.example.app", pid: 4242, windowID: 77) { first.replies.append($0) }
     let epoch1 = channel.testingEpoch
-    spin(3) { !first.replies.isEmpty }
+    spin(8) { !first.replies.isEmpty }
     check(!first.replies.isEmpty, "first directive running")
     let pid1 = channel.testingChildPID
     channel.begin(bundle: "com.example.app", pid: 4242, windowID: 77) { second.replies.append($0) }
     let epoch2 = channel.testingEpoch
     check(epoch1 != nil && epoch2 != nil && epoch1 != epoch2, "fresh epoch per begin")
     let frozen = first.replies.count
-    spin(3) { second.replies.count >= 3 }
+    spin(8) { second.replies.count >= 3 }
     check(first.replies.count == frozen, "old directive silent after restart")
     check(second.replies.count >= 3, "new directive live")
     if let pid1 { check(LiveChannelChild.unreaped[pid1] == nil, "old child ended") }

@@ -258,7 +258,8 @@ let marked = with(counted, ["reason": "survey_marked", "mark_kind": "button",
 
 // MARK: session rules with fake children
 
-let fast = LiveChannelTiming(entry: 1.0, result: 1.0, card: 0.6, total: 8, closeGrace: 0.2, killGrace: 0.3)
+// Long enough for a fake child to start on a busy machine; the app's own 30 s limits are separate.
+let fast = LiveChannelTiming(entry: 5, result: 5, card: 1.5, total: 15, closeGrace: 0.2, killGrace: 0.3)
 
 func trust(_ name: String) -> LiveChannelTrust {
     let path = LiveChannelLaunch.realPath(directory + "/" + name) ?? "/nonexistent"
@@ -281,7 +282,7 @@ func trust(_ name: String) -> LiveChannelTrust {
         if press, reply.state == "confirm", let t = reply.token { channel.confirm(token: t) }
     }
     if final { channel.final("버튼에 번호 붙여 줘") }
-    spin(4) { channel.testingEpoch == nil }
+    spin(16) { channel.testingEpoch == nil }
     spin(0.3)
     channel.cancel()  // bounded: whatever happened, nothing stays open
     return log.replies

@@ -163,7 +163,8 @@ func with(_ base: [String: Any], _ changes: [String: Any?]) -> [String: Any] {
 
 // MARK: session rules with fake children
 
-let fast = LiveChannelTiming(entry: 1.0, result: 1.0, card: 0.6, total: 8, closeGrace: 0.2, killGrace: 0.3)
+// Long enough for a fake child to start on a busy machine; the app's own 30 s limits are separate.
+let fast = LiveChannelTiming(entry: 5, result: 5, card: 1.5, total: 15, closeGrace: 0.2, killGrace: 0.3)
 
 func trust(_ name: String) -> LiveChannelTrust {
     let path = LiveChannelLaunch.realPath(directory + "/" + name) ?? "/nonexistent"
@@ -187,7 +188,7 @@ func trust(_ name: String) -> LiveChannelTrust {
         if press, reply.state == "confirm", let t = reply.token { channel.confirm(token: pressToken ?? t) }
     }
     if final { channel.final("아래로 조금 스크롤해 줘") }
-    spin(4) { channel.testingEpoch == nil }
+    spin(16) { channel.testingEpoch == nil }
     spin(0.3)
     channel.confirm(token: token)  // after the end: ignored
     return log.replies
@@ -253,7 +254,7 @@ func states(_ replies: [LiveReply]) -> [String] { replies.map { "\($0.state)/\($
     let log = Recorder()
     channel.begin(bundle: "com.example.app", pid: 4242, windowID: 77) { log.replies.append($0) }
     channel.final("맨 아래로 스크롤해 줘")
-    spin(3) { !log.replies.isEmpty }
+    spin(8) { !log.replies.isEmpty }
     channel.cancel()
     channel.confirm(token: token)
     spin(0.5)

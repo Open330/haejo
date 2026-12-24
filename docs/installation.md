@@ -347,7 +347,9 @@ python setup/build_distribution.py --output /private/tmp/Haejo.app \
 
 This rebuilds the helper, launcher and GUI, pins their source commit and manifest,
 and applies secure timestamp signatures to the bundled native runtime. It refuses
-uncommitted sources or a source change during packaging. The command does not
+uncommitted sources or a source change during packaging, a tag that differs from
+the version in `pyproject.toml` (`1.0.8` is `v1.0.8`, `1.0.9rc3` is `v1.0.9-rc.3`),
+and preview tags, which belong to `setup/build_live_preview.py`. The command does not
 notarize, install or publish: notarize the app and installer, validate their
 stapled tickets and Gatekeeper assessment, and deploy the same verified archive.
 

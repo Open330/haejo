@@ -467,11 +467,8 @@ class ClassifierShapeTests(unittest.TestCase):
                          (None, 'submit_forbidden'))
         self.assertIsNotNone(select(expense_form(), CodedIntent('submit', row=1)))
 
-    def test_real_classifier_when_present(self):
-        try:
-            from haejo.live_intent import classify
-        except ImportError:
-            self.skipTest('live_intent not available')
+    def test_real_classifier(self):
+        from haejo.live_intent import classify
         self.assertEqual(select(expense_form(), classify('2번째 줄 금액 5000원으로 바꿔줘')).identifier,
                          'haejo-live-b-amount')
         bold = select(toolbar(), Intent('locate', 'Bold'))
@@ -603,10 +600,7 @@ class DecoyAndBoundsTests(unittest.TestCase):
 
 class RealClassifierPhraseTests(unittest.TestCase):
     def setUp(self):
-        try:
-            from haejo.live_intent import classify
-        except ImportError:
-            self.skipTest('live_intent not available')
+        from haejo.live_intent import classify
         self.classify = classify
 
     def test_here_and_this_questions(self):

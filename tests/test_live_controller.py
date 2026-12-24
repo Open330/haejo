@@ -376,9 +376,7 @@ class LiveControllerIntegrationTypecheck(unittest.TestCase):
         if live:
             sources += ['setup/LiveSpeech.swift', 'setup/LiveOverlay.swift', 'setup/LiveChannel.swift',
                         'setup/LiveController.swift']
-        missing = [name for name in sources if not (ROOT / name).exists()]
-        if missing:
-            self.skipTest('not yet present: ' + ', '.join(missing))
+        self.assertEqual([], [name for name in sources if not (ROOT / name).exists()], 'shipped source missing')
         with tempfile.TemporaryDirectory() as folder:
             result = subprocess.run([SWIFTC, '-typecheck', *flags, *sources], cwd=ROOT, capture_output=True,
                                     text=True, timeout=600, env={'PATH': '/usr/bin:/bin', 'TMPDIR': folder,

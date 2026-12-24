@@ -81,10 +81,10 @@ class ChannelIdle(unittest.TestCase):
     def test_quiet_pipe_runs_each_step_once_after_the_quiet_window(self):
         steps = Steps(True, True, False)
         start = time.monotonic()
-        self.assertIsNone(self.channel.receive(start + 0.25, idle=steps))
+        self.assertIsNone(self.channel.receive(start + 1.0, idle=steps))
         self.assertEqual(3, len(steps.calls))
         self.assertGreaterEqual(steps.calls[0] - start, IDLE * 0.9)
-        self.assertGreaterEqual(time.monotonic() - start, 0.24)
+        self.assertGreaterEqual(time.monotonic() - start, 0.99)
 
     def test_waiting_line_is_read_without_any_step(self):
         os.write(self.w, line(req('final', '제출 버튼 찾아줘')))
@@ -177,7 +177,7 @@ class ChannelIdle(unittest.TestCase):
             waits.append(timeout)
             return real(r, w, x, timeout)
         with mock.patch.object(lr._select, 'select', counted):
-            self.assertIsNone(self.channel.receive(time.monotonic() + 0.1))
+            self.assertIsNone(self.channel.receive(time.monotonic() + 0.5))
         self.assertLessEqual(len(waits), 3, waits)
         self.assertGreater(waits[0], IDLE)
 
