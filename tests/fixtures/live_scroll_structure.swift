@@ -762,7 +762,8 @@ do {
     func pending(_ w: World) -> Bool {
         HaejoLiveWebContent.pending(window: 0) { node in
             w.reads += 1
-            if w.failRole.contains(node) { return nil }
+            if w.failRole.contains(node) || w.reads >= w.stopAfterReads { return nil }
+            if w.failKids.contains(node) { return HaejoLiveScroll.StructureRead(role: w.role[node], children: .failed) }
             return HaejoLiveScroll.StructureRead(role: w.role[node], children: w.kids[node].map { .list($0) } ?? .leaf)
         }
     }
@@ -781,6 +782,16 @@ do {
     web["start_page"] = pending(e.w)
     let f = tabs(); let fArea = page(f.w, f.tabs, content: 3, bar: true); f.w.failRole = [fArea]
     web["unreadable_while_given"] = pending(f.w)
+    // A page that is there, but one of the nodes above it does not answer.
+    for (name, node) in [("unread_window", 0), ("unread_split", 1), ("unread_tabs", 2)] {
+        let up = tabs(); _ = page(up.w, up.tabs, content: 3, bar: true); up.w.failRole = [node]
+        web[name] = pending(up.w)
+    }
+    let listless = tabs(); _ = page(listless.w, listless.tabs, content: 3, bar: true); listless.w.failKids = [listless.tabs]
+    web["unread_tab_children"] = pending(listless.w)
+    let late = tabs(); _ = page(late.w, late.tabs, content: 3, bar: true); late.w.stopAfterReads = 1
+    web["late_reads"] = pending(late.w)
+    web["late_reads_count"] = late.w.reads
     let g = World(); g.add("AXGroup", parent: g.add("AXWindow", parent: nil))
     web["other_shape"] = pending(g)
     // A page group that holds several things: not the bare path to a page.
@@ -789,8 +800,8 @@ do {
     web["group_with_several"] = pending(h.w)
 
     func wait(readyAfter: Int, stopAt: Int = .max) -> [String: Any] {
-        var t = 0.0, asked = 0
-        let ready = HaejoLiveWebContent.ready(pending: { asked += 1; return asked <= readyAfter }, now: { t },
+        var t = 0.0, asked = 0, left = HaejoLiveWebContent.waitSeconds
+        let ready = HaejoLiveWebContent.ready(left: &left, pending: { _ in asked += 1; return asked <= readyAfter }, now: { t },
                                               stopped: { asked >= stopAt }, pause: { t += HaejoLiveWebContent.pollSeconds })
         return ["ready": ready, "asked": asked, "waited": t]
     }
@@ -798,6 +809,16 @@ do {
     web["wait_measured"] = wait(readyAfter: 29)
     web["wait_never"] = wait(readyAfter: .max)
     web["wait_stopped"] = wait(readyAfter: .max, stopAt: 3)
+    do {
+        var t = 0.0, left = HaejoLiveWebContent.waitSeconds, there = false
+        func look() -> Bool {
+            HaejoLiveWebContent.ready(left: &left, pending: { deadline in !there || t >= deadline }, now: { t },
+                                      stopped: { false }, pause: { t += HaejoLiveWebContent.pollSeconds })
+        }
+        let first = look(), second = look()
+        there = true
+        web["wait_shared"] = ["ready": [first, second, look()], "waited": t, "left": left]
+    }
     put("web_content", web)
 }
 

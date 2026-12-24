@@ -495,7 +495,7 @@ class LiveScrollHelperWiring(unittest.TestCase):
                       'HaejoLiveOcclusion.observe(', 'HaejoLivePointer.sample('):
             self.assertLess(branch, observe.index(later), later)
         scroll = observe[branch:observe.index('guard ensureVisibleControl(', branch)]
-        self.assertIn('switch liveScrollSnapshot(target: target, scope: scope, epoch: request.epoch) {', scroll)
+        self.assertIn('switch liveScrollSnapshot(target: target, scope: scope, epoch: request.epoch, connection: connection) {', scroll)
         self.assertIn('case .refused(let code): return HaejoLive.refusal(code)', scroll)
         self.assertIn('connection.snapshot = snapshot\n            return snapshot.reply(target: target)', scroll)
         self.assertEqual(2, scroll.count('return '), 'both cases return')
@@ -536,7 +536,7 @@ class LiveScrollHelperWiring(unittest.TestCase):
             'guard nativeProcessStartIdentity(scope.pid) == scope.start, nativeWindowID(scope.window) == scope.id else {',
             'if abortState.isStopped { return .refused("aborted_by_user") }',
             'guard ensureVisibleControl(forPID: scope.pid, windowless: true) else {',
-            'let pageReady = livePageReady(scope)',
+            'let pageReady = livePageReady(scope, connection)',
             'guard let frame = liveWindowFrame(scope.window)',
             'let frontPID = nativeFrontmostProcessPID() ?? 0',
             'let structure = HaejoLiveScroll.collect(window: scope.window, pid: scope.pid,',

@@ -746,6 +746,8 @@ final class HaejoLiveConnection {
     private var boundAt: Double?
     private var sawOrdinaryInput = false
     /// Set only by a live observation on this connection.
+    /// What is left of this directive's wait for a page (HaejoLiveWebContent).
+    var pageWait = HaejoLiveWebContent.waitSeconds
     var snapshot: HaejoLiveSnapshot?
     let epochs: HaejoLiveEpochs
     let clock: () -> Double
@@ -3049,7 +3051,10 @@ enum HaejoLiveScroll {
 /// AXWindow > AXSplitGroup > AXTabGroup > AXGroup … > AXScrollArea > AXWebArea.
 /// Any other shape (the start page, another app) is not judged here: ready.
 enum HaejoLiveWebContent {
+    /// One directive's whole wait, all its looks together (previews too).
     static let waitSeconds: Double = 2.5
+    /// What a look may still take to ask once when that is spent.
+    static let askSeconds: Double = 0.25
     static let pollSeconds: Double = 0.05
     /// Children looked at under one node; the page is among the first.
     static let breadth = 32
@@ -3058,16 +3063,26 @@ enum HaejoLiveWebContent {
 
     typealias Read<Node> = (Node) -> HaejoLiveScroll.StructureRead<Node>?
 
-    /// true: a page is there whose content is not. A failed read under the
-    /// tab group is one too (it changes while the page is being given).
+    /// true: a page is there whose content is not. So is any failed read on
+    /// the way: it proves no other shape (`read` gives nil once stopped or
+    /// out of time, which ends this at once).
     static func pending<Node>(window: Node, read: Read<Node>) -> Bool {
-        func kids(_ node: Node, _ role: String) -> [Node] {
-            guard let found = read(node), found.role == role, case .list(let list) = found.children else { return [] }
-            return Array(list.prefix(breadth))
+        /// nil: not read. Another role, or no children: nothing to follow.
+        func kids(_ node: Node, _ role: String) -> [Node]? {
+            guard let found = read(node) else { return nil }
+            guard found.role == role else { return [] }
+            switch found.children {
+            case .failed: return nil
+            case .leaf: return []
+            case .list(let list): return Array(list.prefix(breadth))
+            }
         }
-        for split in kids(window, "AXWindow") {
-            for tabs in kids(split, "AXSplitGroup") {
-                for node in kids(tabs, "AXTabGroup") {
+        guard let splits = kids(window, "AXWindow") else { return true }
+        for split in splits {
+            guard let groups = kids(split, "AXSplitGroup") else { return true }
+            for tabs in groups {
+                guard let pages = kids(tabs, "AXTabGroup") else { return true }
+                for node in pages {
                     guard let found = read(node) else { return true }
                     if found.role == "AXGroup", empty(found, read: read, depth: 0) { return true }
                 }
@@ -3094,12 +3109,14 @@ enum HaejoLiveWebContent {
     }
 
     /// Reads until the page is there (true), or a stop or the time (false).
-    /// The first read is what makes Safari start.
-    static func ready(pending: () -> Bool, now: () -> Double, stopped: () -> Bool,
+    /// The first read is what makes Safari start. `left` is the directive's
+    /// remaining wait; `pending` gets the deadline its reads must keep.
+    static func ready(left: inout Double, pending: (Double) -> Bool, now: () -> Double, stopped: () -> Bool,
                       pause: () -> Void) -> Bool {
-        let end = now() + waitSeconds
+        let start = now(), end = start + max(left, askSeconds)
+        defer { left = max(left - (now() - start), 0) }
         while !stopped() {
-            if !pending() { return true }
+            if !pending(end) { return true }
             guard now() < end else { return false }
             pause()
         }
