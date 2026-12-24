@@ -96,22 +96,54 @@ import haejo as _runtime_package
 if getattr(_runtime_package, "__haejo_runtime__", False) is not True:
     raise ImportError("Haejo runtime namespace conflict; install haejo-runtime in an isolated environment")
 
+import sys
+
+
+def _utf8_streams():
+    """Windows pipes and files default to the ANSI code page (cp949 on Korean
+    Windows): a window title holding an emoji raised UnicodeEncodeError, and
+    agents read the JSON in an encoding they did not expect. Haejo's streams
+    are UTF-8 everywhere; a console already is."""
+    if sys.platform != "win32":
+        return
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        encoding = (getattr(stream, "encoding", None) or "").lower().replace("-", "").replace("_", "")
+        if encoding != "utf8" and hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8")
+            except (ValueError, OSError):
+                pass
+
+
+def _live(arguments):
+    """main()'s `live` branch: an exit code, or None for any other command.
+    Haejo Live is reached only through the signed launcher's live handoff:
+    no task binding, flags, help or other command paths."""
+    if arguments[:1] != ['live']:
+        return None
+    from .live_runtime import cli_main as live_main
+    return live_main(arguments[1:])
+
+
+if __name__ == "__main__":
+    # The launcher starts Live as `python -I -B -m haejo.cli live …`. Take
+    # main()'s live branch before the agent and Flow imports below: Live never
+    # uses them, and its driver comes from haejo._driver_factory, as every
+    # command's does. Any other command falls through to main() unchanged.
+    _utf8_streams()
+    _live_code = _live(sys.argv[1:])
+    if _live_code is not None:
+        sys.exit(_live_code)
+
 import json
 import re
-import sys
 import threading
 from contextlib import ExitStack, contextmanager
-from contextvars import ContextVar
 
 from .agent import Agent
 from .store import FlowStore
 from .helper import HelperUnavailable, HelperLeaseRefused
-
-_execution_journal = ContextVar('haejo_execution_journal', default=None)
-
-
-class _JournalUnavailable(Exception):
-    pass
+from ._driver_factory import _execution_journal, _JournalUnavailable, _make_driver, _with_journal
 
 
 def _journal_from(argv):
@@ -137,46 +169,6 @@ def _journal_from(argv):
             rest.append(token)
         i += 1
     return directory, rest
-
-
-
-
-def _make_driver(argv):
-    """--helper uses the signed Swift helper (which holds the permissions);
-    otherwise the in-process Python driver. Same L2 protocol either way."""
-    if sys.platform == "win32":
-        # UI Automation needs no OS permission grant, so there is no signed
-        # helper to hold one; --helper cannot be honoured and is refused.
-        if "--helper" in argv:
-            raise SystemExit("--helper is macOS-only; on Windows run without it")
-        from .windows_driver import WindowsDriver
-        driver = WindowsDriver()
-    elif "--helper" in argv:
-        # Fail closed: --helper asks to run with the permission boundary in
-        # place, so falling back to the in-process driver would run the task
-        # with exactly the privileges the flag exists to avoid.
-        from .helper import InheritedHelperDriver
-        driver = InheritedHelperDriver()
-    else:
-        from .driver import Driver
-        driver = Driver()
-    return _with_journal(driver)
-
-
-def _with_journal(driver):
-    from .access_log import current, AccessLoggingDriver
-    log = current.get()
-    if log is not None and not isinstance(driver, AccessLoggingDriver):
-        driver = AccessLoggingDriver(driver, log)
-    scope = _execution_journal.get()
-    if scope is None:
-        return driver
-    from .dispatch_journal import DurableDispatchDriver
-    directory, stack = scope
-    try:
-        return stack.enter_context(DurableDispatchDriver(driver, directory))
-    except (OSError, ValueError):
-        raise _JournalUnavailable from None
 
 
 def _confirmer(argv):
@@ -2357,27 +2349,14 @@ def _task_binding(arguments):
         return None, list(arguments), 2
 
 
-def _utf8_streams():
-    """Windows pipes and files default to the ANSI code page (cp949 on Korean
-    Windows): a window title holding an emoji raised UnicodeEncodeError, and
-    agents read the JSON in an encoding they did not expect. Haejo's streams
-    are UTF-8 everywhere; a console already is."""
-    if sys.platform != "win32":
-        return
-    for stream in (sys.stdin, sys.stdout, sys.stderr):
-        encoding = (getattr(stream, "encoding", None) or "").lower().replace("-", "").replace("_", "")
-        if encoding != "utf8" and hasattr(stream, "reconfigure"):
-            try:
-                stream.reconfigure(encoding="utf-8")
-            except (ValueError, OSError):
-                pass
-
-
 def main(argv=None):
     _utf8_streams()
+    arguments = list(sys.argv[1:] if argv is None else argv)
+    code = _live(arguments)
+    if code is not None:
+        return code
     from .access_log import current, AccessLog, COMMANDS
     from . import task as tasks
-    arguments = list(sys.argv[1:] if argv is None else argv)
     if arguments[:1] == ['run'] and _strict_run_requested(arguments[1:]):
         if not _valid_strict_run_arguments(arguments[1:]):
             return _invalid_strict_run_arguments(arguments[1:])

@@ -234,6 +234,24 @@ struct ObservationNodeSnapshot {
     }
 }
 
+/// For a strict (live) walk: this node's own read cannot show what is under
+/// it. A missing batch, or a role that is absent, empty, "unsupported", "no
+/// value", unreadable or not text, proves nothing (it cannot rule out missing
+/// targets). With a real role, AXChildren "unsupported"/"no value" is an
+/// ordinary leaf; a transport failure or the wrong type is not. Uses the
+/// batch already read, nothing more.
+func observationStrictReadFailed(_ snapshot: ObservationNodeSnapshot?) -> Bool {
+    guard let snapshot, let role = snapshot.values[kAXRoleAttribute as String] as? String,
+          !role.isEmpty else { return true }
+    guard let children = snapshot.values[kAXChildrenAttribute as String] else { return true }
+    if CFGetTypeID(children as CFTypeRef) == AXValueGetTypeID(), AXValueGetType(children as! AXValue) == .axError {
+        var error = AXError.success
+        return !(AXValueGetValue(children as! AXValue, .axError, &error)
+                 && [AXError.attributeUnsupported, .noValue].contains(error))
+    }
+    return !(children is [AXUIElement])
+}
+
 /// A reveal is descriptive data, never a substring search or an AX action.
 func validRevealRequest(_ raw: Any) -> [String]? {
     guard let labels = raw as? [String], (1...8).contains(labels.count),
@@ -331,8 +349,15 @@ func walk(_ el: AXUIElement, depth: Int, out: inout [String],
           truncated: inout Bool, nodeLimit: Int = maxTreeNodes,
           deferred: ((AXUIElement, Int) -> Void)? = nil,
           metrics: ObservationReadMetrics? = nil, reveal: ObservationRevealScan? = nil,
+          stopped: (() -> Bool)? = nil,
+          strictRead: ((ObservationNodeSnapshot?) -> Bool)? = nil,
           selectedByParent: Bool = false) {
-    if depth > 25 { reveal?.complete = false; return }
+    // stopped (live only, injected and latched by the caller): asked before
+    // every node. Once true, nothing more is read, shown or deferred, and the
+    // walk is truncated, never complete.
+    if let stopped, stopped() { truncated = true; reveal?.complete = false; return }
+    // strictRead (live only): what this walk cannot see makes it truncated.
+    if depth > 25 { reveal?.complete = false; if strictRead != nil { truncated = true }; return }
     if visited >= min(maxTreeNodes, nodeLimit) {
         reveal?.complete = false
         if let deferred { deferred(el, depth) } else { truncated = true }
@@ -350,6 +375,7 @@ func walk(_ el: AXUIElement, depth: Int, out: inout [String],
     let snapshot = ObservationNodeSnapshot(el)
     metrics?.packetNanos += DispatchTime.now().uptimeNanoseconds &- packetStart
     if snapshot == nil { metrics?.packetFallbacks += 1 }
+    if let strictRead, strictRead(snapshot) { truncated = true }
     let role = snapshot.map { $0.string(kAXRoleAttribute as String) ?? "?" }
         ?? str(el, kAXRoleAttribute as String) ?? "?"
     let quoteValues = role == kAXWindowRole as String || role == "AXWebArea" || role == "AXLink"
@@ -396,10 +422,17 @@ func walk(_ el: AXUIElement, depth: Int, out: inout [String],
         let selected = selectedByParent || (snapshot.map { ($0.value(kAXSelectedAttribute as String) as? Bool) == true }
             ?? ((attr(el, kAXSelectedAttribute as String) as? Bool) == true))
         let short = role.hasPrefix("AX") ? String(role.dropFirst(2)) : role
-        metrics?.secondaryActionReads += 1
-        let actionStart = DispatchTime.now().uptimeNanoseconds
-        let extra = secondaryActionsOf(el)
-        metrics?.secondaryActionNanos += DispatchTime.now().uptimeNanoseconds &- actionStart
+        // A strict (live) walk never asks: live reads each element's actions
+        // itself, for its few candidates only, and never shows this tree, so
+        // the per-element IPC round trip was spent on a hint nobody saw.
+        // Not counted either, since nothing was read.
+        var extra: [String] = []
+        if strictRead == nil {
+            metrics?.secondaryActionReads += 1
+            let actionStart = DispatchTime.now().uptimeNanoseconds
+            extra = secondaryActionsOf(el)
+            metrics?.secondaryActionNanos += DispatchTime.now().uptimeNanoseconds &- actionStart
+        }
         // "  Secondary Actions: …" when there is no label before it, so the
         // role token never carries a comma ("Cell," matched nothing).
         let actions = extra.isEmpty ? ""
@@ -412,41 +445,56 @@ func walk(_ el: AXUIElement, depth: Int, out: inout [String],
     let children = snapshot.map { ($0.value(kAXChildrenAttribute as String) as? [AXUIElement]) ?? [] }
         ?? (attr(el, kAXChildrenAttribute as String) as? [AXUIElement]) ?? []
     let chosen = role == "AXList" ? (attr(el, "AXSelectedChildren") as? [AXUIElement]) ?? [] : []
-    for child in children.prefix(maxChildrenPerNode) {
+    // Strict (live) walks only: a wider per-parent cap, so a broad real group
+    // (Safari's tab bar with ~90 tabs) is read whole instead of always being
+    // incomplete. The node budget, depth limit and deferral are unchanged, so
+    // the most a walk can read is too; a list at or under the ordinary cap
+    // reads exactly what it did. Past this cap the walk is truncated and the
+    // omission recorded as before; nothing is skipped silently. Kept local:
+    // sliced legacy walks compile this body with fixed stubs.
+    let strictChildrenPerNode = 160
+    let childLimit = strictRead == nil ? maxChildrenPerNode : max(maxChildrenPerNode, strictChildrenPerNode)
+    for child in children.prefix(childLimit) {
+        if let stopped, stopped() { truncated = true; return }
         walk(child, depth: depth + 1, out: &out, elements: &elements,
              visited: &visited, truncated: &truncated, nodeLimit: nodeLimit, deferred: deferred, metrics: metrics, reveal: reveal,
-             selectedByParent: selectedByParent || chosen.contains(child))
+             stopped: stopped, strictRead: strictRead, selectedByParent: selectedByParent || chosen.contains(child))
     }
-    if children.count > maxChildrenPerNode {
+    // A stop during the last child: no omission bookkeeping, no window
+    // control reads, no more lines.
+    if let stopped, stopped() { truncated = true; return }
+    if children.count > childLimit {
         truncated = true
         // Remember exactly what was skipped, so an explicit continuation can
         // read it later. O(1) here; nothing beyond the cap is read now.
-        observationOmission?(.children(parent: el, start: maxChildrenPerNode, count: children.count,
-                                       firstSkipped: children[maxChildrenPerNode], depth: depth + 1))
+        observationOmission?(.children(parent: el, start: childLimit, count: children.count,
+                                       firstSkipped: children[childLimit], depth: depth + 1))
         var revealed = 0
         if let reveal {
-            for child in children.dropFirst(maxChildrenPerNode) {
+            for child in children.dropFirst(childLimit) {
                 guard visited < min(maxTreeNodes, nodeLimit) else { reveal.complete = false; break }
                 guard reveal.available else { break }
                 if reveal.matches(child) {
                     let before = visited
                     walk(child, depth: depth + 1, out: &out, elements: &elements,
                          visited: &visited, truncated: &truncated, nodeLimit: nodeLimit,
-                         deferred: deferred, metrics: metrics, reveal: reveal,
+                         deferred: deferred, metrics: metrics, reveal: reveal, stopped: stopped, strictRead: strictRead,
                          selectedByParent: selectedByParent || chosen.contains(child))
                     if visited > before { revealed += 1; reveal.revealed += 1 }
                 }
             }
         }
         out.append(String(repeating: "  ", count: depth + 1)
-                   + "… (\(children.count - maxChildrenPerNode)개 더 있음"
+                   + "… (\(children.count - childLimit)개 더 있음"
                    + (revealed > 0 ? "; 찾는 항목 \(revealed)개 표시" : "") + ")")
     }
     if role == kAXWindowRole as String {
         for key in ["AXCloseButton","AXMinimizeButton","AXZoomButton"] {
+            if let stopped, stopped() { truncated = true; return }
             if let control=windowControlElement(el,key), !elements.contains(control) {
                 walk(control,depth:depth+1,out:&out,elements:&elements,visited:&visited,
-                     truncated:&truncated,nodeLimit:nodeLimit,deferred:deferred,metrics:metrics,reveal:reveal)
+                     truncated:&truncated,nodeLimit:nodeLimit,deferred:deferred,metrics:metrics,reveal:reveal,
+                     stopped:stopped,strictRead:strictRead)
             }
         }
     }
@@ -1315,7 +1363,8 @@ func observeContinuation(_ target: String, cursor: String, documentToken: String
     return reply
 }
 
-func observe(_ target: String, requireWindow: Bool = true, documentToken: String? = nil, windowIdentity: Bool = false, reveal: [String]? = nil) -> [String: Any] {
+func observe(_ target: String, requireWindow: Bool = true, documentToken: String? = nil, windowIdentity: Bool = false, reveal: [String]? = nil,
+             strictTraversal: Bool = false) -> [String: Any] {
     guard let p = pid(forBundle: target) else {
         let gui = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
         if gui.isEmpty {
@@ -1403,6 +1452,15 @@ func observe(_ target: String, requireWindow: Bool = true, documentToken: String
     }
     let indicatorMs = milliseconds(since: indicatorStart)
     let walkStart = DispatchTime.now().uptimeNanoseconds
+    // Live only: a depth cutoff or an unreadable node truncates the tree.
+    let strictRead: ((ObservationNodeSnapshot?) -> Bool)? = strictTraversal ? observationStrictReadFailed : nil
+    // Live only: a stop or the caller's exit, asked between nodes and latched
+    // for this observation, so once stopped no further check, read or line.
+    var stopLatched = false
+    let stopped: (() -> Bool)? = strictTraversal ? {
+        if !stopLatched { stopLatched = liveReadStopped() }
+        return stopLatched
+    } : nil
     var lines: [String] = []
     var elements: [AXUIElement] = []
     var visited = 0
@@ -1443,7 +1501,8 @@ func observe(_ target: String, requireWindow: Bool = true, documentToken: String
             ? max(share, (maxTreeNodes - visited) / 2) : share
         walk(w, depth: 0, out: &block, elements: &elements,
              visited: &visited, truncated: &windowTruncated,
-             nodeLimit: visited + windowBudget, deferred: { pending.append(($0, $1)) },metrics:metrics,reveal:revealScan)
+             nodeLimit: visited + windowBudget, deferred: { pending.append(($0, $1)) },metrics:metrics,reveal:revealScan,
+             stopped: stopped, strictRead: strictRead)
         blocks.append(block); frontiers.append(pending); partial.append(windowTruncated)
     }
     // Leftover budget resumes the front window first.
@@ -1459,7 +1518,8 @@ func observe(_ target: String, requireWindow: Bool = true, documentToken: String
         for (node, depth) in pending {
             walk(node, depth: depth, out: &block, elements: &elements,
                  visited: &visited, truncated: &windowTruncated,
-                 deferred: { unfinished.append(($0, $1)) },metrics:metrics,reveal:revealScan)
+                 deferred: { unfinished.append(($0, $1)) },metrics:metrics,reveal:revealScan,
+                 stopped: stopped, strictRead: strictRead)
         }
         blocks[position] = block; frontiers[position] = unfinished; partial[position] = windowTruncated
     }
@@ -1468,7 +1528,7 @@ func observe(_ target: String, requireWindow: Bool = true, documentToken: String
         // Mark the frontmost window, exactly as the Python driver does. The two
         // must produce the same tree for the same app, or a recipe that scopes
         // to the front window silently matches nothing under one of them.
-        if !block.isEmpty,
+        if !block.isEmpty, stopped?() != true,
            (attr(w, "AXMain") as? Bool) == true || (attr(w, "AXFocused") as? Bool) == true {
             block[0] += " [focused]"
         }
@@ -1478,6 +1538,8 @@ func observe(_ target: String, requireWindow: Bool = true, documentToken: String
         }
         lines.append(contentsOf: block)
     }
+    // A stop after the last node still leaves the tree incomplete.
+    if let stopped, stopped() { truncated = true }
     let obsID = "s" + UUID().uuidString.prefix(8)
     if let documentToken {
         do {
@@ -1517,12 +1579,19 @@ func observe(_ target: String, requireWindow: Bool = true, documentToken: String
     // Reading only; nothing here opens a menu. A closed popup reports
     // no options because it HAS none until it is opened.
     let selectsStart = DispatchTime.now().uptimeNanoseconds
-    let selectLines = lines.joined(separator: "\n").split(separator: "\n").compactMap { line -> Int? in
-        let words = line.split(separator: " ", maxSplits: 2)
-        guard words.count >= 2, ["PopUpButton", "ComboBox"].contains(String(words[1])) else { return nil }
-        return Int(words[0])
+    // Live (strict) keeps only obs_id, truncated and the cursor of this reply
+    // and has no select operation, so it does not read popup and menu state
+    // it would throw away. The key is absent there, never an empty claim.
+    // Pending select options stay bound to the ordinary observation that
+    // showed them; a later select against this obs_id is refused.
+    if !strictTraversal {
+        let selectLines = lines.joined(separator: "\n").split(separator: "\n").compactMap { line -> Int? in
+            let words = line.split(separator: " ", maxSplits: 2)
+            guard words.count >= 2, ["PopUpButton", "ComboBox"].contains(String(words[1])) else { return nil }
+            return Int(words[0])
+        }
+        reply["custom_selects"] = customSelects(p, elements, obsID: obsID, candidates: selectLines)
     }
-    reply["custom_selects"] = customSelects(p, elements, obsID: obsID, candidates: selectLines)
     reply["observation_timing_ms"] = ["window_listing":listingMs, "indicator":indicatorMs, "walk":walkMs,
         "packets":Int(metrics.packetNanos / 1_000_000),
         "secondary_actions":Int(metrics.secondaryActionNanos / 1_000_000),
@@ -3501,7 +3570,8 @@ func pasteCredential(_ element:AXUIElement,pid:pid_t,value:String,origin:String?
 func act(_ obsID: String, _ target: String, _ action: [String: Any],
          expect: [String: Any]? = nil, clickDeadline: Double? = nil, coordinateAuthorized: Bool = false,
          savePanelToken: String? = nil, windowInputAuthorized: Bool = false,
-         submitAuthorized: Bool = false, credentialOrigin:String? = nil, sensitiveInputAuthorized:Bool = false) -> [String: Any] {
+         submitAuthorized: Bool = false, credentialOrigin:String? = nil, sensitiveInputAuthorized:Bool = false,
+         liveDispatch: ((AXUIElement?, pid_t) -> [String: Any])? = nil) -> [String: Any] {
     if let method=action["input_method"] {
         guard action["name"] as? String=="set_value",method as? String=="paste",
               sensitiveInputAuthorized || credentialOrigin != nil,action["element_index"] != nil,action["point"]==nil else {
@@ -3552,6 +3622,12 @@ func act(_ obsID: String, _ target: String, _ action: [String: Any],
         return ["type": "error", "error": "target_mismatch",
                 "effect": "not_started",
                 "detail": "obs_id was taken on \(latestTargetName)"]
+    }
+    // A Live build's own menu app (its approval panel) takes no input from
+    // any Haejo action, enforcing or not. Other targets: no lookup at all.
+    if let refusal = HaejoLiveOwnUI.refusal(name: action["name"] as? String ?? "", target: target, pid: p,
+                                            bundleOf: haejoTargetBundle, build: haejoTargetBuild) {
+        return refusal
     }
     do { try validateDocumentObservation(target) }
     catch { return ["type":"error", "error":"document_snapshot_unavailable", "effect":"not_started"] }
@@ -3637,6 +3713,17 @@ func act(_ obsID: String, _ target: String, _ action: [String: Any],
     }
     // A card's wait is not input time.
     waitedForCard()
+
+    // Haejo Live: past every gate above, its one AX write or AXPress and
+    // nothing else — no web route, key, pointer or fallback.
+    if let liveDispatch {
+        guard credentialOrigin == nil, !sensitiveInputAuthorized, !submitAuthorized, !coordinateAuthorized,
+              !windowInputAuthorized, savePanelToken == nil,
+              ["set_value", "click"].contains(name) || HaejoLiveScroll.isOrdinaryProjection(action) else {
+            return ["type":"error", "error":"live_action_not_allowed", "effect":"not_started"]
+        }
+        return liveDispatch(element(), p)
+    }
 
     if let origin=credentialOrigin {
         guard ["set_value","click","read"].contains(name), let selected=element(),
@@ -6451,6 +6538,12 @@ let helperCapabilities: [String] = [
     "evidence.document_window_status", "evidence.document_text", "evidence.document_text.path_selector",
     "evidence.document_text.window_selector", "evidence.document_mode", "evidence.save_panel.commit_selector", "observe.document_token", "evidence.save_panel",
     "action.click.save_panel_guard", "evidence.document_rtf_export", "evidence.document_attachment_metadata",
+    // Haejo Live v1 (LiveDirective.swift): launcher-bound epoch, live block on
+    // observations, at most one AX amount write or fixture AXPress.
+    "live.v1",
+    // Haejo Live R3: a private scroll observation and one bound vertical
+    // scroll-bar write (HaejoLiveScroll); ordinary live is unchanged.
+    "live.scroll_v1",
 ] + experimentalForegroundCapabilities
 
 
@@ -7809,6 +7902,11 @@ func readMenuState(_ msg: [String: Any]) -> [String: Any] {
 
 func handle(_ msg: [String: Any]) -> [String: Any] {
     let kind = msg["type"] as? String
+    // Haejo Live: a request `serve` admitted as live carries its typed context
+    // here; one whose context is missing, foreign or not observe/act is refused
+    // before anything else, never served as an ordinary observe or act.
+    let (liveRoute, liveContext) = HaejoLiveContext.route(msg, inFlight: HaejoLiveInFlight.shared.current)
+    if case .refused(let code) = liveRoute { return HaejoLive.refusal(code) }
     // Semantic AX reads/edits/presses may run across apps. Pointer, menu and
     // keyboard routes share one bounded dispatch resource across workers.
     let inputLease = HaejoScopeLease()
@@ -7929,6 +8027,7 @@ func handle(_ msg: [String: Any]) -> [String: Any] {
     case "menu_state", "menu_items":
         return readMenuState(msg)
     case "observe":
+        if let context = liveContext { return liveObserve(msg, context.connection, context.request) }
         if let raw = msg["reveal"], validRevealRequest(raw) == nil {
             return ["type":"error", "error":"invalid_reveal", "effect":"not_started"]
         }
@@ -7955,6 +8054,7 @@ func handle(_ msg: [String: Any]) -> [String: Any] {
         // Any action retires the observation's continuation: what was
         // omitted described the screen before this action.
         latestContinuation = nil
+        if let context = liveContext { return liveAct(msg, context.connection, context.request) }
         var sensitiveInputAuthorized=false
         if let raw=msg["sensitive_input_authorized"] {
             guard let value=raw as? NSNumber, CFGetTypeID(value)==CFBooleanGetTypeID(), value.boolValue,
@@ -8084,6 +8184,639 @@ func handle(_ msg: [String: Any]) -> [String: Any] {
     default:
         return ["type": "error", "error": "unknown_message"]
     }
+}
+
+// MARK: - Haejo Live (LiveDirective.swift holds the rules)
+
+// An admitted live request reaches `handle` as a typed in-process marker in
+// the message itself (`HaejoLiveContext`), cross-checked against the process's
+// in-flight record (`HaejoLiveInFlight`); see `serve`.
+
+/// The pinned window and every window in front of it, front to back, as the
+/// window server lists them, for `HaejoLiveCover` (which reads six keys of
+/// each row, never a name). A list, not a capture: no image, no permission
+/// beyond the helper's. nil when the window server gives none.
+func liveCoverRows(_ id: CGWindowID) -> [[String: Any]]? {
+    CGWindowListCopyWindowInfo([.optionOnScreenAboveWindow, .optionIncludingWindow], id) as? [[String: Any]]
+}
+
+/// R4: the facts behind HaejoLiveCover's passive Dock rule, read fresh and
+/// only when a Live cover verdict found a row in front: the system version,
+/// the front process, the Dock process (bundle id, bundle and executable
+/// paths, the kernel's path for its pid, running, active) and each
+/// display's frame and work area, cross-checked against the window server's
+/// display bounds. No name, title or image. nil when anything is unreadable.
+func liveDockPlatform() -> HaejoLiveCover.Platform? {
+    func read() -> HaejoLiveCover.Platform? {
+        let screens = NSScreen.screens
+        guard let primary = screens.first, screens.count <= HaejoLiveCover.maxDisplays else { return nil }
+        let top = primary.frame.maxY
+        var displays: [HaejoLiveCover.Display] = []
+        for screen in screens {
+            guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
+            else { return nil }
+            let frame = HaejoLiveCover.topLeft(screen.frame, primaryTop: top)
+            guard CGDisplayBounds(CGDirectDisplayID(number.uint32Value)) == frame else { return nil }
+            displays.append(HaejoLiveCover.Display(frame: frame,
+                                                   work: HaejoLiveCover.topLeft(screen.visibleFrame, primaryTop: top)))
+        }
+        let apps = NSRunningApplication.runningApplications(withBundleIdentifier: HaejoLiveCover.dockBundle)
+        var dock = HaejoLiveCover.Dock(processes: apps.count)
+        if apps.count == 1, let app = apps.first {
+            let dockPID = app.processIdentifier
+            dock.pid = dockPID > 0 ? dockPID : nil
+            dock.bundleID = app.bundleIdentifier
+            dock.bundlePath = app.bundleURL.flatMap { $0.isFileURL ? $0.path : nil }
+            dock.executablePath = app.executableURL.flatMap { $0.isFileURL ? $0.path : nil }
+            dock.processPath = liveProcessPath(dockPID)
+            dock.terminated = app.isTerminated
+            dock.active = app.isActive
+        }
+        return HaejoLiveCover.Platform(major: ProcessInfo.processInfo.operatingSystemVersion.majorVersion,
+                                       frontPID: nativeFrontmostProcessPID(), dock: dock, displays: displays)
+    }
+    return Thread.isMainThread ? read() : DispatchQueue.main.sync(execute: read)
+}
+
+/// The kernel's path of a process's image; nil when it cannot be read.
+func liveProcessPath(_ pid: pid_t) -> String? {
+    guard pid > 0 else { return nil }
+    var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
+    guard proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 else { return nil }
+    return String(cString: buffer)
+}
+
+/// R4: what the whole screen shows on top at a point (one system-wide hit,
+/// as the locate-only pointer asks) is the pinned window `windowID` of
+/// `pid` itself or an element in it. Another owner: false. No pinned scope
+/// matching, no answer, or an unreadable window: nil. Reads only.
+func liveScreenShowsPinned(_ windowID: CGWindowID, _ pid: pid_t, _ point: CGPoint) -> Bool? {
+    guard let scope = ParallelWindowState.shared.current, scope.pid == pid, scope.id == windowID,
+          nativeWindowID(scope.window) == windowID else { return nil }
+    guard let hit = HaejoLivePointer.systemHit(point), let owner = HaejoLivePointer.owner(hit) else { return nil }
+    guard owner == pid else { return false }
+    if CFEqual(hit, scope.window) { return true }
+    guard let window = HaejoLiveReader.bounded(hit, { attr(hit, kAXWindowAttribute as String) }),
+          CFGetTypeID(window) == AXUIElementGetTypeID() else { return nil }
+    return CFEqual(window, scope.window)
+}
+
+func liveWindowFrame(_ window: AXUIElement) -> CGRect? {
+    guard let p = attr(window, kAXPositionAttribute as String), CFGetTypeID(p) == AXValueGetTypeID(),
+          let s = attr(window, kAXSizeAttribute as String), CFGetTypeID(s) == AXValueGetTypeID() else { return nil }
+    var origin = CGPoint.zero, size = CGSize.zero
+    guard AXValueGetValue(p as! AXValue, .cgPoint, &origin), AXValueGetValue(s as! AXValue, .cgSize, &size) else { return nil }
+    let frame = CGRect(origin: origin, size: size)
+    return HaejoLive.validFrame(frame) ? frame : nil
+}
+
+/// A stop or the caller's exit cuts a live read short.
+func liveReadStopped() -> Bool { abortState.isStopped || NativeApproval.callerGone() }
+
+/// The page an element sits on, from its whole path to the application
+/// through the pinned window (HaejoLiveAncestry.context): native, one
+/// top-level web area with its address and visible area as read, a nested
+/// frame, or unknown. Every read ends by `deadline`; a read that fails, is
+/// late or is cut short by a stop is unknown, never "native".
+func liveWebContext(_ facts: inout HaejoLiveFacts, _ element: AXUIElement, window: AXUIElement, deadline: Double) {
+    HaejoLiveAncestry.context(&facts, from: element, reader: HaejoLiveReader.ancestry(window: window),
+                              now: { ProcessInfo.processInfo.systemUptime }, deadline: deadline, stopped: liveReadStopped)
+}
+
+/// Facts for the recheck: the same reads the observation made, all by
+/// `deadline`. Late, stopped or unreadable: nil, so nothing is bound.
+func liveFreshFacts(_ element: AXUIElement, window: AXUIElement, deadline: Double) -> HaejoLiveFacts? {
+    guard !liveReadStopped(),
+          let timeout = HaejoLiveAncestry.budget(now: ProcessInfo.processInfo.systemUptime, deadline: deadline),
+          var facts = HaejoLiveReader.facts(element, timeout: timeout) else { return nil }
+    if facts.candidate { liveWebContext(&facts, element, window: window, deadline: deadline) }
+    guard !liveReadStopped(), ProcessInfo.processInfo.systemUptime <= deadline else { return nil }
+    return facts
+}
+
+/// The pinned window on screen now (window server ids and flags only).
+func liveWindowOnScreen(_ pid: pid_t, _ id: CGWindowID) -> Bool { serverWindows(pid)[id] == true }
+
+/// The pinned window is the app's focused window (its main window when the
+/// focused one cannot be read). Read from the target app only.
+func liveWindowFront(_ pid: pid_t, _ window: AXUIElement) -> Bool {
+    let app = AXUIElementCreateApplication(pid)
+    return HaejoLiveReader.bounded(app) {
+        for name in [kAXFocusedWindowAttribute, kAXMainWindowAttribute] as [String] {
+            var value: CFTypeRef?
+            let read = AXUIElementCopyAttributeValue(app, name as CFString, &value)
+            if read == .success, let value, CFGetTypeID(value) == AXUIElementGetTypeID() {
+                return CFEqual(value, window)
+            }
+            // Only an unreadable focused window falls back to the main window.
+            if read == .success { return false }
+        }
+        return false
+    }
+}
+
+/// The validated target process's bundle id (HaejoLiveOwnUI asks only when
+/// the target could name Haejo's menu app).
+func haejoTargetBundle(_ pid: pid_t) -> String? {
+    NSRunningApplication(processIdentifier: pid)?.bundleIdentifier
+}
+
+/// Whether that running menu app is a Live build, from its own Info.plist.
+/// Unreadable: unknown, which refuses.
+func haejoTargetBuild(_ pid: pid_t) -> HaejoLiveOwnUI.Build {
+    guard let url = NSRunningApplication(processIdentifier: pid)?.bundleURL, url.isFileURL else { return .unknown }
+    let info = NSDictionary(contentsOf: url.appendingPathComponent("Contents/Info.plist")) as? [String: Any]
+    return HaejoLiveOwnUI.build(info: info)
+}
+
+/// Now: the pinned app is the front app and its pinned window is in front.
+func liveForeground(_ pid: pid_t, _ window: AXUIElement) -> Bool {
+    nativeFrontmostProcessPID() == pid && liveWindowFront(pid, window)
+}
+
+/// A strict observation of the pinned window, answered with its `live` block
+/// only: no tree, titles, window metadata, cursors or diagnostics. A failed
+/// or mismatched observation is a static code, never the raw reply.
+func liveObserve(_ msg: [String: Any], _ connection: HaejoLiveConnection, _ request: HaejoLiveRequest) -> [String: Any] {
+    // Whatever was bound before this look no longer is.
+    connection.snapshot = nil
+    let target = msg["target"] as? String ?? ""
+    if let raw = msg["window_identity"], CFGetTypeID(raw as CFTypeRef) != CFBooleanGetTypeID() {
+        return HaejoLive.refusal("invalid_window_identity_request")
+    }
+    // Same bundle, process instance and window as when the epoch was bound,
+    // also after release_targets dropped and re-took the leases.
+    guard let scope = ParallelWindowState.shared.current, scope.pid == request.pid,
+          connection.windowID == Int(scope.id), pid(forBundle: target) == scope.pid else {
+        return HaejoLive.refusal("live_scope_unavailable")
+    }
+    guard connection.pin(start: scope.start) else {
+        connection.invalidate()
+        return HaejoLive.refusal("live_scope_changed")
+    }
+    // The private scroll observation: its own structural walk of the pinned
+    // window and judgement only, never the ordinary walk, item facts,
+    // pointer or occlusion pass. Ordinary live never enters.
+    if request.scroll {
+        switch liveScrollSnapshot(target: target, scope: scope, epoch: request.epoch) {
+        case .refused(let code): return HaejoLive.refusal(code)
+        case .read(let snapshot):
+            connection.snapshot = snapshot
+            return snapshot.reply(target: target)
+        }
+    }
+    // Strict: a depth cutoff or an unreadable node makes the tree truncated.
+    let reply = observe(target, requireWindow: true, strictTraversal: true)
+    guard reply["type"] as? String == "observation" else {
+        return HaejoLive.refusal(HaejoLive.staticCode(reply["error"]) ?? "live_observe_failed")
+    }
+    guard let obsID = reply["obs_id"] as? String, obsID.utf8.count <= HaejoLive.maxObsIDBytes,
+          obsID == latestObsID, latestTargetPID == scope.pid else {
+        return HaejoLive.refusal("live_observation_mismatch")
+    }
+    guard let frame = liveWindowFrame(scope.window), HaejoLive.wireRect(frame) != nil else {
+        return HaejoLive.refusal("live_window_frame_unavailable")
+    }
+    var complete = reply["truncated"] as? Bool == false && reply["next_observation_cursor"] == nil
+    let frontBefore = nativeFrontmostProcessPID() ?? 0
+    // Bounded: one batched read per element, extra reads for a few
+    // candidates only, and a deadline after which the snapshot is partial.
+    let deadline = ProcessInfo.processInfo.systemUptime + HaejoLive.readSeconds
+    var facts: [(index: Int, facts: HaejoLiveFacts)] = []
+    facts.reserveCapacity(latestElements.count)
+    var candidates = 0
+    for (index, element) in latestElements.enumerated() {
+        guard !abortState.isStopped, !NativeApproval.callerGone(),
+              let timeout = HaejoLiveAncestry.budget(now: ProcessInfo.processInfo.systemUptime, deadline: deadline) else {
+            complete = false; break
+        }
+        guard var read = HaejoLiveReader.facts(element, detail: candidates < HaejoLive.maxCandidates, timeout: timeout) else {
+            complete = false; continue
+        }
+        if read.candidate {
+            candidates += 1
+            if candidates <= HaejoLive.maxCandidates {
+                liveWebContext(&read, element, window: scope.window, deadline: deadline)
+            } else { complete = false }
+        }
+        facts.append((index, read))
+    }
+    // What the app shows on top: every candidate at nine points (a verdict
+    // for each, `.unknown` when out of budget), then in the time left each
+    // ordinary control's scroll areas and centre. Hit tests go to the target
+    // app only and read; nothing is set or pressed.
+    HaejoLiveOcclusion.observe(&facts, node: { latestElements[$0] }, window: frame, pid: scope.pid,
+                               probe: HaejoLiveReader.hitProbe(pid: scope.pid, window: scope.window),
+                               now: { ProcessInfo.processInfo.systemUptime }, deadline: deadline,
+                               stopped: liveReadStopped)
+    // The front, the window's place and visibility as they are after the
+    // slow reads; a change during them makes the snapshot uncertain.
+    let front = nativeFrontmostProcessPID() ?? 0
+    let windowFront = front == scope.pid && liveWindowFront(scope.pid, scope.window)
+    let onScreen = liveWindowOnScreen(scope.pid, scope.id)
+    if latestObsID != obsID || nativeProcessStartIdentity(scope.pid) != scope.start
+        || ParallelWindowState.shared.current?.id != scope.id || nativeWindowID(scope.window) != scope.id
+        || front != frontBefore {
+        complete = false
+    }
+    // Locate-only: inside the window, and what is on top there (asked of the
+    // screen, not the app, so nothing in front is looked through) is the
+    // target app's own element in that window. Another or unknown owner is
+    // refused before any read. Absent on any doubt; never logged, never bound.
+    var pointer: CGPoint? = nil
+    if onScreen {
+        pointer = HaejoLivePointer.sample(window: frame) { point in
+            HaejoLivePointer.topmost(at: point, pid: scope.pid, hit: HaejoLivePointer.systemHit,
+                                     owner: HaejoLivePointer.owner) { hit in
+                guard let owner = attr(hit, kAXWindowAttribute as String),
+                      CFGetTypeID(owner) == AXUIElementGetTypeID() else { return false }
+                return CFEqual(owner, scope.window)
+            }
+        }
+    }
+    // The last read of all (metadata, front, visibility, pointer) must also
+    // end inside the budget; a late one cannot yield a complete snapshot.
+    if ProcessInfo.processInfo.systemUptime > deadline || abortState.isStopped || NativeApproval.callerGone() {
+        complete = false
+    }
+    var snapshot = HaejoLiveSnapshotBuilder.build(
+        epoch: request.epoch, obsID: obsID,
+        scope: HaejoLiveScope(bundle: target, pid: scope.pid, start: scope.start, windowID: scope.id,
+                              windowFrame: frame, frontPID: front, onScreen: onScreen,
+                              windowFront: windowFront),
+        elements: facts, complete: complete)
+    snapshot.pointer = pointer
+    connection.snapshot = snapshot
+    return snapshot.reply(target: target)
+}
+
+/// Give a page's text control DOM focus without activating its app: the
+/// caret, never AXFocused (which brings Safari forward) or AXPress.
+/// The caret goes after the bound value (`length`, rechecked just before; no
+/// read here) under the short live timeout. `halted` is asked directly before
+/// the caret and at every turn of the wait (HaejoLiveFocus.quietly).
+func liveFocusQuietly(_ element: AXUIElement, length: Int, halted: () -> String?) -> Bool {
+    HaejoLiveFocus.quietly(length: length, halted: halted, place: { length in
+        HaejoLiveReader.bounded(element) {
+            var caret = CFRange(location: length, length: 0)
+            guard let value = AXValueCreate(.cfRange, &caret) else { return false }
+            return AXUIElementSetAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, value) == .success
+        }
+    }, focused: { liveFocused(element) }, now: { ProcessInfo.processInfo.systemUptime }, wait: 0.3,
+       pause: { Thread.sleep(forTimeInterval: 0.02) })
+}
+
+/// The element reports DOM focus, read under the short live timeout.
+func liveFocused(_ element: AXUIElement) -> Bool {
+    HaejoLiveReader.bounded(element) { webElementFocused(element) }
+}
+
+/// The app's focused element is exactly `element`, which reports focus;
+/// both reads under the short live timeout.
+func liveFocusIsExact(_ element: AXUIElement, app: AXUIElement) -> Bool {
+    guard liveFocused(element) else { return false }
+    return HaejoLiveReader.bounded(app) {
+        guard let focused = attr(app, kAXFocusedUIElementAttribute as String),
+              CFGetTypeID(focused) == AXUIElementGetTypeID() else { return false }
+        return CFEqual(focused, element)
+    }
+}
+
+/// The directive's single input: the binding checked against the elements as
+/// they read now, then the ordinary gates in `act`, then one AX call.
+func liveAct(_ msg: [String: Any], _ connection: HaejoLiveConnection, _ request: HaejoLiveRequest) -> [String: Any] {
+    if case .scrollVertical? = request.action { return liveScrollAct(msg, connection, request) }
+    guard let action = request.action, let binding = request.binding,
+          let obsID = msg["obs_id"] as? String, let target = msg["target"] as? String else {
+        return HaejoLive.refusal("live_action_not_allowed")
+    }
+    func refused(_ code: String) -> [String: Any] {
+        HaejoLiveDispatch.reply(action, epoch: request.epoch, obsID: obsID, outcome: "not_started", error: code)
+    }
+    // Whatever happens next, this observation is spent.
+    let snapshotNow = connection.snapshot
+    defer { connection.snapshot = nil }
+    guard let snapshot = snapshotNow, snapshot.epoch == request.epoch, snapshot.obsID == obsID,
+          obsID == latestObsID, latestElements.indices.contains(action.index) else {
+        return refused("live_observation_stale")
+    }
+    guard snapshot.complete else { return refused("live_observation_incomplete") }
+    guard let item = snapshot.item(action.index), item.kind == action.kind, item.binding == binding else {
+        return refused("live_binding_mismatch")
+    }
+    let element = latestElements[item.index]
+    guard let pinnedScope = ParallelWindowState.shared.current, pinnedScope.pid == snapshot.scope.pid,
+          pinnedScope.id == snapshot.scope.windowID else { return refused("window_scope_changed") }
+    let pinnedWindow = pinnedScope.window
+    var paired: (index: Int, element: AXUIElement)? = nil
+    if action.kind == .submit {
+        guard let index = item.pairedIndex, latestElements.indices.contains(index) else { return refused("live_binding_mismatch") }
+        paired = (index, latestElements[index])
+    }
+    var clickDeadline: Double? = nil
+    if let raw = msg["click_deadline_uptime"] {
+        guard let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+              number.doubleValue.isFinite, number.doubleValue > 0 else { return refused("invalid_click_deadline") }
+        clickDeadline = number.doubleValue
+    }
+    if msg["expect"] != nil, !(msg["expect"] is [String: Any]) { return refused("live_request_invalid") }
+    // As observed and bound (the binding hashes the frames): the control,
+    // and a submit's paired field, which is an item of the same snapshot.
+    let coverAreas = HaejoLiveCover.controlAreas(kind: action.kind, control: item.facts.frame,
+                                                 paired: paired.flatMap { snapshot.item($0.index)?.facts.frame })
+    let guardrail = HaejoLiveGuard(
+        stopped: { abortState.isStopped },
+        callerGone: { NativeApproval.callerGone() },
+        expired: { connection.expired },
+        // The request deadline the session set (click and lease cap, moved
+        // only by a card's actual wait); the raw click deadline without one.
+        inputDeadlinePassed: {
+            HaejoLiveGuard.inputDeadlinePassed(now: ProcessInfo.processInfo.systemUptime,
+                                               request: ParallelWindowState.shared.requestDeadline, click: clickDeadline)
+        },
+        currentEpoch: { connection.currentEpoch },
+        observationCurrent: {
+            latestObsID == obsID && latestTargetPID == snapshot.scope.pid
+                && latestElements.indices.contains(item.index) && CFEqual(latestElements[item.index], element)
+                && (paired.map { latestElements.indices.contains($0.index) && CFEqual(latestElements[$0.index], $0.element) } ?? true)
+        },
+        scopeCurrent: {
+            guard let scope = ParallelWindowState.shared.current, scope.pid == snapshot.scope.pid,
+                  scope.id == snapshot.scope.windowID, scope.start == snapshot.scope.start,
+                  connection.windowID == Int(scope.id), connection.processStart == scope.start,
+                  CFEqual(scope.window, pinnedWindow),
+                  nativeProcessStartIdentity(scope.pid) == scope.start, nativeWindowID(scope.window) == scope.id,
+                  liveWindowOnScreen(scope.pid, scope.id),
+                  let owner = HaejoLiveReader.bounded(element, { attr(element, kAXWindowAttribute as String) }),
+                  CFGetTypeID(owner) == AXUIElementGetTypeID(),
+                  CFEqual(owner, scope.window) else { return false }
+            return true
+        },
+        // Every live input needs the pinned app in front with its pinned
+        // window, and no window of any process (Haejo's own included) over
+        // the control or, for a submit, its paired field (HaejoLiveCover).
+        foreground: { liveForeground(snapshot.scope.pid, pinnedWindow)
+            && HaejoLiveCover.clear(windowID: snapshot.scope.windowID, pid: snapshot.scope.pid, areas: coverAreas,
+                                    list: { liveCoverRows(snapshot.scope.windowID) }, stopped: liveReadStopped) },
+        freshBinding: {
+            // Eligibility is judged on the screen as it is now, every read
+            // of this recheck inside its own short budget.
+            let deadline = ProcessInfo.processInfo.systemUptime + HaejoLive.recheckSeconds
+            // The pinned window where the observation saw it, read again in
+            // this budget: unreadable, late or moved binds nothing.
+            guard let windowNow = HaejoLiveGuard.window(pinnedWindow, read: { HaejoLiveReader.frame($0, timeout: $1) },
+                                                        observed: snapshot.scope.windowFrame,
+                                                        now: { ProcessInfo.processInfo.systemUptime },
+                                                        deadline: deadline, stopped: liveReadStopped) else { return nil }
+            var now = snapshot.scope
+            now.windowFrame = windowNow
+            now.frontPID = nativeFrontmostProcessPID() ?? 0
+            now.windowFront = now.frontPID == now.pid && liveWindowFront(now.pid, pinnedWindow)
+            now.onScreen = liveWindowOnScreen(now.pid, now.windowID)
+            guard let facts = liveFreshFacts(element, window: pinnedWindow, deadline: deadline) else { return nil }
+            var pair: (index: Int, node: AXUIElement, facts: HaejoLiveFacts)? = nil
+            if let paired {
+                guard let pairedFacts = liveFreshFacts(paired.element, window: pinnedWindow, deadline: deadline) else { return nil }
+                pair = (paired.index, paired.element, pairedFacts)
+            }
+            // Last of the reads: the element, then its pair, still on top at
+            // all nine points in the window as read now; only then hashed.
+            return HaejoLiveOcclusion.binding(epoch: request.epoch, scope: now, index: item.index, node: element,
+                                              facts: facts, pair: pair,
+                                              probe: HaejoLiveReader.hitProbe(pid: now.pid, window: pinnedWindow),
+                                              now: { ProcessInfo.processInfo.systemUptime }, deadline: deadline,
+                                              stopped: liveReadStopped)
+        })
+    func recheck() -> String? { guardrail.problem(epoch: request.epoch, binding: binding) }
+    if let problem = recheck() { return refused(problem) }
+    var ordinary: [String: Any] = ["name": action.name, "element_index": action.index]
+    if case .setAmount(_, let digits) = action { ordinary["value"] = digits }
+    return act(obsID, target, ordinary, expect: msg["expect"] as? [String: Any], clickDeadline: clickDeadline,
+               liveDispatch: { resolved, p in
+        guard let resolved, CFEqual(resolved, element), p == snapshot.scope.pid else { return refused("live_target_changed") }
+        let app = AXUIElementCreateApplication(p)
+        let frontBefore = nativeFrontmostProcessPID()
+        // Cheap, no AX: before the caret, through the focus wait, before the write and the press.
+        let halted = { guardrail.standing(epoch: request.epoch) }
+        // The bound value's length: the recheck right before the focus hashed it again.
+        let caret = (item.facts.value ?? "").utf16.count
+        let io = HaejoLiveIO(
+            recheck: recheck,
+            halted: halted,
+            // From the page evidence the binding was made on, never a fresh walk.
+            needsFocus: HaejoLiveDispatch.needsFocus(item),
+            isFocused: { liveFocused(element) },
+            focusQuietly: { liveFocusQuietly(element, length: caret, halted: halted) },
+            focusIsExact: { liveFocusIsExact(element, app: app) },
+            activated: { nativeFrontmostProcessPID() != frontBefore },
+            write: { AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, $0 as CFString) },
+            read: { HaejoLiveReader.bounded(element) { attr(element, kAXValueAttribute as String) as? String } },
+            press: { AXUIElementPerformAction(element, kAXPressAction as CFString) })
+        return HaejoLiveDispatch.perform(action, epoch: request.epoch, obsID: obsID, io: io)
+    })
+}
+
+/// A scroll observation's outcome in `liveObserve`: a static refusal code,
+/// or the snapshot to keep and send.
+enum LiveScrollObservation {
+    case refused(String)
+    case read(HaejoLiveSnapshot)
+}
+
+/// The scroll path's only writes of the shared observation: a new ID, the
+/// elements an act may address by index, and the process they belong to.
+/// Nothing else (no continuation, document or tree) is carried over.
+@discardableResult
+func liveScrollPublish(pid: pid_t, start: Double?, target: String, elements: [AXUIElement]) -> String {
+    let obsID = "s" + UUID().uuidString.prefix(8)
+    latestObsID = obsID
+    latestElements = elements
+    latestTargetPID = pid
+    latestProcessStart = start
+    latestTargetName = target
+    latestDocumentToken = nil
+    latestContinuation = nil
+    return obsID
+}
+
+/// The private scroll observation of the pinned window (HaejoLiveScroll):
+/// its own structural walk (role and children only, the window's whole
+/// subtree, `HaejoLiveScroll.structureSeconds`), then the one main area's
+/// bounded reads. The elements published are the walk's scroll areas only,
+/// and only when it was read whole; otherwise none. No item, label, pointer
+/// or address leaves; it is never complete, so it can bind nothing but
+/// `scroll_vertical`.
+func liveScrollSnapshot(target: String, scope: ParallelWindowScope, epoch: String) -> LiveScrollObservation {
+    let clock = { ProcessInfo.processInfo.systemUptime }
+    // Before any read: no earlier observation stays usable, whatever happens
+    // next (a new ID nobody holds, no elements, no process).
+    liveScrollPublish(pid: -1, start: nil, target: "", elements: [])
+    guard nativeProcessStartIdentity(scope.pid) == scope.start, nativeWindowID(scope.window) == scope.id else {
+        return .refused("window_scope_changed")
+    }
+    if abortState.isStopped { return .refused("aborted_by_user") }
+    // As every observation: the outline is up before anything is read.
+    guard ensureVisibleControl(forPID: scope.pid, windowless: true) else {
+        return .refused(HaejoLive.staticCode(indicatorRefusal()["error"]) ?? "live_observe_failed")
+    }
+    guard let frame = liveWindowFrame(scope.window), HaejoLive.wireRect(frame) != nil else {
+        return .refused("live_window_frame_unavailable")
+    }
+    let frontPID = nativeFrontmostProcessPID() ?? 0
+    let inFront = frontPID == scope.pid && liveWindowFront(scope.pid, scope.window)
+        && liveWindowOnScreen(scope.pid, scope.id)
+    let structure = HaejoLiveScroll.collect(window: scope.window, pid: scope.pid,
+                                            reader: HaejoLiveScrollAX.structureReader, now: clock,
+                                            deadline: clock() + HaejoLiveScroll.structureSeconds,
+                                            stopped: liveReadStopped)
+    let walked = structure.outcome == .complete
+    // Published only for a whole walk of the scope still pinned: its scroll
+    // areas, nothing else. Otherwise an observation of no process and no
+    // elements, which authorizes nothing, ordinary or live.
+    let stillPinned = ParallelWindowState.shared.current.map {
+        $0.pid == scope.pid && $0.id == scope.id && $0.start == scope.start && CFEqual($0.window, scope.window)
+    } ?? false
+    let usable = walked && stillPinned
+    let obsID = usable
+        ? liveScrollPublish(pid: scope.pid, start: scope.start, target: target, elements: structure.areas)
+        : liveScrollPublish(pid: -1, start: nil, target: "", elements: [])
+    let deadline = clock() + HaejoLive.readSeconds
+    let published = latestElements
+    let read = HaejoLiveScroll.observe(areas: usable ? Array(published.indices) : nil,
+                                       count: published.count, foreground: inFront, node: { published[$0] },
+                                       window: frame, pid: scope.pid,
+                                       reader: HaejoLiveScrollAX.reader(pid: scope.pid, window: scope.window, windowID: scope.id,
+                                                                        rows: { liveCoverRows(scope.id) }), now: clock,
+                                       deadline: deadline, stopped: liveReadStopped)
+    // As they are after the reads: the same walk, process, window and place,
+    // the front unchanged, all inside the budget.
+    let frontAfter = nativeFrontmostProcessPID() ?? 0
+    let windowFront = frontAfter == scope.pid && liveWindowFront(scope.pid, scope.window)
+    let onScreen = liveWindowOnScreen(scope.pid, scope.id)
+    let samePlace = HaejoLiveGuard.window(scope.window, read: { HaejoLiveReader.frame($0, timeout: $1) }, observed: frame,
+                                          now: clock, deadline: deadline, stopped: liveReadStopped) != nil
+    let sameWalk = samePlace && latestObsID == obsID && latestTargetPID == scope.pid
+        && nativeProcessStartIdentity(scope.pid) == scope.start && ParallelWindowState.shared.current?.id == scope.id
+        && nativeWindowID(scope.window) == scope.id && frontAfter == frontPID
+    let status = HaejoLiveScroll.settle(read.status, sameWalk: sameWalk, foreground: windowFront && onScreen,
+                                        inTime: clock() <= deadline && !liveReadStopped())
+    let pinned = HaejoLiveScope(bundle: target, pid: scope.pid, start: scope.start, windowID: scope.id, windowFrame: frame,
+                                frontPID: frontAfter, onScreen: onScreen, windowFront: windowFront)
+    return .read(HaejoLiveScroll.snapshot(epoch: epoch, obsID: obsID, scope: pinned, status: status, facts: read.facts))
+}
+
+/// The directive's one scroll: its binding checked against the area and bar
+/// as they read now, then the ordinary gates in `act` (as an ordinary
+/// scroll of that area, never its code), then one AX write of the bar the
+/// last recheck found, and one read back.
+func liveScrollAct(_ msg: [String: Any], _ connection: HaejoLiveConnection, _ request: HaejoLiveRequest) -> [String: Any] {
+    guard let action = request.action, case .scrollVertical(let index, let to) = action, let binding = request.binding,
+          let obsID = msg["obs_id"] as? String, let target = msg["target"] as? String else {
+        return HaejoLive.refusal("live_action_not_allowed")
+    }
+    func refused(_ code: String) -> [String: Any] {
+        HaejoLiveDispatch.reply(action, epoch: request.epoch, obsID: obsID, outcome: "not_started", error: code)
+    }
+    // Whatever happens next, this observation is spent.
+    let snapshotNow = connection.snapshot
+    defer { connection.snapshot = nil }
+    guard let snapshot = snapshotNow, snapshot.epoch == request.epoch, snapshot.obsID == obsID,
+          obsID == latestObsID, latestElements.indices.contains(index) else {
+        return refused("live_observation_stale")
+    }
+    // Only a scroll observation's ready block, for this very area and binding.
+    guard !snapshot.complete, snapshot.items.isEmpty, let block = snapshot.scroll, block.ready,
+          let seen = block.facts, seen.index == index, block.binding == binding else {
+        return refused("live_binding_mismatch")
+    }
+    guard msg["click_deadline_uptime"] == nil, msg["expect"] == nil else { return refused("live_request_invalid") }
+    guard HaejoLiveScroll.legal(from: seen.position, to: to) else { return refused("live_scroll_target_invalid") }
+    let scrollArea = latestElements[index]
+    guard let pinnedScope = ParallelWindowState.shared.current, pinnedScope.pid == snapshot.scope.pid,
+          pinnedScope.id == snapshot.scope.windowID else { return refused("window_scope_changed") }
+    let pinnedWindow = pinnedScope.window
+    let clock = { ProcessInfo.processInfo.systemUptime }
+    // The bar the latest recheck found: the only element the write may address.
+    var freshBar: AXUIElement? = nil
+    // The area's centre square as observed and bound; the app and screen
+    // hits of the recheck (`examine`) still answer for its centre point.
+    let coverCore = HaejoLiveCover.core(of: seen.areaFrame).map { [$0] }
+    let guardrail = HaejoLiveGuard(
+        stopped: { abortState.isStopped },
+        callerGone: { NativeApproval.callerGone() },
+        expired: { connection.expired },
+        // The request deadline the session set; a scroll act has no click deadline.
+        inputDeadlinePassed: {
+            HaejoLiveGuard.inputDeadlinePassed(now: clock(), request: ParallelWindowState.shared.requestDeadline, click: nil)
+        },
+        currentEpoch: { connection.currentEpoch },
+        observationCurrent: {
+            latestObsID == obsID && latestTargetPID == snapshot.scope.pid
+                && latestElements.indices.contains(index) && CFEqual(latestElements[index], scrollArea)
+        },
+        scopeCurrent: {
+            guard let scope = ParallelWindowState.shared.current, scope.pid == snapshot.scope.pid,
+                  scope.id == snapshot.scope.windowID, scope.start == snapshot.scope.start,
+                  connection.windowID == Int(scope.id), connection.processStart == scope.start,
+                  CFEqual(scope.window, pinnedWindow),
+                  nativeProcessStartIdentity(scope.pid) == scope.start, nativeWindowID(scope.window) == scope.id,
+                  liveWindowOnScreen(scope.pid, scope.id),
+                  let owner = HaejoLiveReader.bounded(scrollArea, { attr(scrollArea, kAXWindowAttribute as String) }),
+                  CFGetTypeID(owner) == AXUIElementGetTypeID(),
+                  CFEqual(owner, scope.window) else { return false }
+            return true
+        },
+        // In front, and no window of any process (Haejo's own included) over
+        // the area's centre square (HaejoLiveCover).
+        foreground: { liveForeground(snapshot.scope.pid, pinnedWindow)
+            && HaejoLiveCover.clear(windowID: snapshot.scope.windowID, pid: snapshot.scope.pid, areas: coverCore,
+                                    list: { liveCoverRows(snapshot.scope.windowID) }, stopped: liveReadStopped) },
+        freshBinding: {
+            freshBar = nil
+            // The area, its path, bar, value, page and what is on top, read
+            // again inside one short budget; only then hashed.
+            let deadline = clock() + HaejoLive.recheckSeconds
+            guard let windowNow = HaejoLiveGuard.window(pinnedWindow, read: { HaejoLiveReader.frame($0, timeout: $1) },
+                                                        observed: snapshot.scope.windowFrame, now: clock,
+                                                        deadline: deadline, stopped: liveReadStopped) else { return nil }
+            var now = snapshot.scope
+            now.windowFrame = windowNow
+            now.frontPID = nativeFrontmostProcessPID() ?? 0
+            now.windowFront = now.frontPID == now.pid && liveWindowFront(now.pid, pinnedWindow)
+            now.onScreen = liveWindowOnScreen(now.pid, now.windowID)
+            guard now.foreground, now.onScreen else { return nil }
+            let read = HaejoLiveScroll.examine(index: index, node: scrollArea, window: windowNow, pid: now.pid,
+                                               reader: HaejoLiveScrollAX.reader(pid: now.pid, window: pinnedWindow,
+                                                                                windowID: now.windowID,
+                                                                                rows: { liveCoverRows(now.windowID) }),
+                                               now: clock,
+                                               deadline: deadline, stopped: liveReadStopped)
+            guard read.status == .ready, let facts = read.facts, let bar = read.bar, facts.position == seen.position,
+                  !liveReadStopped(), clock() <= deadline else { return nil }
+            let fresh = HaejoLiveScroll.binding(epoch: request.epoch, scope: now, facts: facts)
+            // Only a bar that binds exactly as approved may be addressed.
+            freshBar = fresh == binding ? bar : nil
+            return fresh
+        })
+    func recheck() -> String? { guardrail.problem(epoch: request.epoch, binding: binding) }
+    if let problem = recheck() { return refused(problem) }
+    return act(obsID, target, HaejoLiveScroll.ordinary(index: index, from: seen.position, to: to),
+               liveDispatch: { resolved, p in
+        guard let resolved, CFEqual(resolved, scrollArea), p == snapshot.scope.pid else { return refused("live_target_changed") }
+        var written: AXUIElement? = nil
+        let io = HaejoLiveScroll.IO(
+            recheck: recheck,
+            halted: { guardrail.standing(epoch: request.epoch) },
+            write: { position in
+                // The recheck just before set it; without it nothing is sent.
+                guard let bar = freshBar else { return .actionUnsupported }
+                written = bar
+                return AXUIElementSetAttributeValue(bar, kAXValueAttribute as CFString,
+                                                    NSNumber(value: Double(position) / Double(HaejoLiveScroll.span)))
+            },
+            read: { written.flatMap { HaejoLiveScrollAX.readBack($0, area: scrollArea) } })
+        return HaejoLiveScroll.perform(action, from: seen.position, epoch: request.epoch, obsID: obsID, io: io)
+    })
 }
 
 struct DocumentSelectionProblem: Error { let detail: String }
@@ -8795,7 +9528,9 @@ let rendezvousDeadline: TimeInterval = 20
 
 @Sendable func serve(connection fd: Int32) {
     let session = ParallelSession()
-    defer { ParallelWindowState.shared.foregroundOwned = false; ParallelWindowState.shared.current = nil; withExtendedLifetime(session) {} }
+    // Haejo Live state belongs to this connection alone (LiveDirective.swift).
+    let live = HaejoLiveConnection()
+    defer { ParallelWindowState.shared.foregroundOwned = false; ParallelWindowState.shared.current = nil; live.invalidate(); withExtendedLifetime(session) {} }
     let input = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
     var buffer = Data()
     while true {
@@ -8806,7 +9541,7 @@ let rendezvousDeadline: TimeInterval = 20
         while let nl = buffer.firstIndex(of: 0x0A) {
             let line = buffer[buffer.startIndex..<nl]
             buffer = buffer[buffer.index(after: nl)...]
-            guard let msg = (try? JSONSerialization.jsonObject(with: line))
+            guard var msg = (try? JSONSerialization.jsonObject(with: line))
                     as? [String: Any] else { continue }
             let kind = msg["type"] as? String ?? ""
             let actName = kind == "act" ? (msg["action"] as? [String:Any])?["name"] as? String : nil
@@ -8816,7 +9551,20 @@ let rendezvousDeadline: TimeInterval = 20
                 RuntimePublisher.shared.note(.init(phase:"running", action:step, outcome:nil,
                     windowID:ParallelWindowState.shared.current?.id))
             }
-            let reply = session.respond(msg,connection:fd)
+            let reply: [String: Any]
+            switch live.admit(&msg) {
+            case .refused(let code):
+                reply = HaejoLive.refusal(code)
+            case .live(let request):
+                // `admit` refused any client `live*` key, so this marker is ours.
+                let context = HaejoLiveContext(live, request)
+                msg[HaejoLiveContext.key] = context
+                // A scroll act's exact reply loses only the session's timing key.
+                reply = HaejoLiveScroll.wireReply(HaejoLiveInFlight.shared.serving(context) { session.respond(msg,connection:fd) },
+                                                  request: request)
+            case .ordinary:
+                reply = session.respond(msg,connection:fd)
+            }
             if tracked {
                 RuntimePublisher.shared.note(.init(phase:"waiting", action:step,
                     outcome:runtimeOutcome(reply), windowID:ParallelWindowState.shared.current?.id))
@@ -8874,6 +9622,9 @@ func resetPersistentSession(starting: Bool) {
 let nsApp = NSApplication.shared
 nsApp.setActivationPolicy(.accessory)
 watchForAbort()
+// R4: Live cover's passive Dock rule reads (HaejoLiveCover.screened); Live paths only.
+HaejoLiveCover.install(HaejoLiveCover.DockReads(platform: liveDockPlatform, onTop: liveScreenShowsPinned,
+                                                now: { ProcessInfo.processInfo.systemUptime }))
 sweepStaleCaptureDirectories()
 atexit { try? FileManager.default.removeItem(atPath: captureDirectory) }
 

@@ -609,11 +609,11 @@ class FlowPageTests(unittest.TestCase):
             (folder / 'main.swift').write_text(r'''
 import AppKit
 let app=NSApplication.shared; app.setActivationPolicy(.prohibited)
-let W=CommandLine.arguments[1]; var mode="sent", names=["one","two"]
+let W=CommandLine.arguments[1]; var mode="sent", names=["one","two"], locked=false, ran=0
 func file(_ n:String)->String { try! String(contentsOfFile:W+"/"+n, encoding:.utf8) }
-func flow(_ n:String)->[String:Any] { ["name":n,"target":"com.apple.finder","ok":true,"editable":true,"path":W+"/"+n+".json"] }
+func flow(_ n:String)->[String:Any] { ["name":n,"target":"com.apple.finder","ok":true,"editable":true,"path":W+"/"+n+".json","content_sha256":String(repeating:"a",count:64),"readiness":["status":locked ? "blocked" : "available","reason":locked ? "screen_locked" : "target_running","target_state":"running"]] }
 let page=FlowLibraryPage(runner:{ args in
-  if args.first == "replay" { if mode=="throws" { throw NSError(domain:"x",code:1) }; return (mode=="ok" ? 0 : 1, Data((mode=="ok" ? "done" : file(mode)).utf8)) }
+  if args.first == "run" { ran += 1; if mode=="throws" { throw NSError(domain:"x",code:1) }; return (mode=="ok" ? 0 : 1, Data((mode=="ok" ? "done" : file(mode)).utf8)) }
   let object:[String:Any] = args[1]=="show" ? ["ok":true,"flow":flow(args[2])] : args[1]=="set" ? ["ok":true,"flow":flow(args[2])] : args[1]=="rename" ? { names=names.map { $0==args[2] ? args[3] : $0 }; return ["ok":true,"flow":flow(args[3])] }() : ["ok":true,"store":W,"flows":names.map(flow)]
   return (0, try JSONSerialization.data(withJSONObject:object))
 })
@@ -628,12 +628,12 @@ func shown(_ id:String)->Bool { guard let b=button(id) else { return false }; re
 func whole()->Bool { let f=page.status; f.maximumNumberOfLines=0; return f.frame.height+1 >= f.cell!.cellSize(forBounds:NSRect(x:0,y:0,width:f.bounds.width,height:10000)).height }
 
 check(shown("run") && shown("reveal") && shown("rename") && shown("remove"),"buttons fit the smallest window")
-check(button("run")!.keyEquivalent=="\r","run is the default")
+check(button("run")!.keyEquivalent=="","Return never runs a flow")
 for m in ["sent","long"] {
   run(m)
   check(page.status.stringValue.hasSuffix(file("longest")) && !page.status.stringValue.contains("failed:"),"guidance only")
   check(whole(),"guidance is not cut"); check(center.window!.frame.width<=901 && center.window!.contentView!.frame.height<=601,"window did not grow")
-  check(button("run")!.keyEquivalent=="" && button("run")!.isEnabled,"Return does not repeat")
+  check(button("run")!.keyEquivalent=="" && button("run")!.isEnabled,"a click can still run it")
   check(shown("open-app") && button("open-app")!.keyEquivalent=="\r" && button("open-app")!.title.contains("Finder"),"open the app")
   check(shown("failure-log") && page.failure!.log.contains("failed: {"),"record is reachable")
 }
@@ -642,22 +642,26 @@ func pick(_ n:String){ page.table.selectRowIndexes(IndexSet(integer:page.filtere
 func search(_ q:String){ page.search.stringValue=q; page.applyFilter(); pump { !page.busy } }
 func warned(_ what:String,line:Int=#line){ check(page.status.stringValue.hasSuffix(file("longest")) && key("run")=="" && key("open-app")=="\r",what,line:line) }
 page.saveFields(); pump { page.status.stringValue.contains("저장했어요") && !page.busy }
-check(page.failureRow.isHidden && key("run")=="","saving does not arm Return")
+check(page.failureRow.isHidden && key("open-app")=="","a later message takes the failure's buttons away")
 // The warning belongs to the flow: it is there again whenever the flow is.
-pick("two"); check(page.status.stringValue.isEmpty && page.failureRow.isHidden && key("run")=="\r","another flow starts clean")
+pick("two"); check(page.status.stringValue.isEmpty && page.failureRow.isHidden && key("open-app")=="","another flow starts clean")
 pick("one"); warned("back from another flow")
 search("nothing"); check(page.current==nil && page.status.stringValue.isEmpty,"empty search"); search(""); warned("back from an empty search")
-search("two"); check(page.current?.name=="two" && key("run")=="\r","searched another flow"); search(""); pick("one"); warned("back from a search")
+search("two"); check(page.current?.name=="two" && page.status.stringValue.isEmpty,"searched another flow"); search(""); pick("one"); warned("back from a search")
 // A later run that sent nothing does not undo what the earlier one sent.
-run("safe"); check(key("run")=="" && page.status.stringValue.contains("앞선 실행에서") && !page.status.stringValue.contains("다시 실행해도 돼요"),"earlier input is remembered")
-run("throws"); check(key("run")=="" && page.status.stringValue.contains("앞선 실행에서"),"a runner error keeps the warning")
-page.rename("one", to:"uno"); pump { page.status.stringValue.contains("바꿨어요") && !page.busy }; check(key("run")=="","renaming keeps the warning")
+run("safe"); check(key("open-app")=="\r" && page.status.stringValue.contains("앞선 실행에서") && !page.status.stringValue.contains("다시 실행해도 돼요"),"earlier input is remembered")
+run("throws"); check(page.status.stringValue.contains("앞선 실행에서"),"a runner error keeps the warning")
+// The check before a run refuses it: nothing runs, and the warning stays.
+let before=ran; locked=true; run("ok"); locked=false
+check(ran==before && page.status.stringValue.contains("잠겨") && page.status.stringValue.contains("앞선 실행에서"),"a refused run keeps the warning")
+pick("two"); pick("one"); check(page.status.stringValue.contains("앞선 실행에서"),"and it is there on return")
+page.rename("one", to:"uno"); pump { page.status.stringValue.contains("바꿨어요") && !page.busy }; check(page.unchecked["uno"] != nil && page.unchecked["one"]==nil,"renaming keeps the warning")
 page.rename("uno", to:"one"); pump { page.current?.name=="one" && !page.busy }
-run("ok"); check(page.failureRow.isHidden && page.status.stringValue.contains("완료") && key("run")=="\r","success clears the failure")
-run("safe"); check(key("run")=="\r" && key("open-app")=="" && shown("open-app") && page.status.stringValue.contains("다시 실행해도 돼요"),"safe to repeat")
-run("mixed"); check(key("run")=="","one unsafe line is enough"); run("ok")
-run("bare"); check(page.status.stringValue.contains("Traceback") && key("run")=="","no guidance is not safe"); run("ok")
-run("unverified"); check(page.status.stringValue.hasPrefix("one 결과를 확인하지 못함") && key("run")=="","unknown is not called failed"); run("ok")
+run("ok"); check(page.failureRow.isHidden && page.status.stringValue.contains("완료") && page.unchecked.isEmpty,"success clears the failure")
+run("safe"); check(page.unchecked.isEmpty && key("open-app")=="" && shown("open-app") && page.status.stringValue.contains("다시 실행해도 돼요"),"safe to repeat")
+run("mixed"); check(page.unchecked["one"] != nil,"one unsafe line is enough"); run("ok")
+run("bare"); check(page.status.stringValue.contains("Traceback") && page.unchecked["one"] != nil,"no guidance is not safe"); run("ok")
+run("unverified"); check(page.status.stringValue.hasPrefix("one 결과를 확인하지 못함") && page.unchecked["one"] != nil,"unknown is not called failed"); run("ok")
 // A run that ends after another flow was picked: Return acts on neither.
 for m in ["safe","sent"] {
   pick("two"); mode=m; page.runFlow(); pick("one")
@@ -690,8 +694,15 @@ import AppKit
 let app=NSApplication.shared; app.setActivationPolicy(.prohibited)
 let W=CommandLine.arguments[1], python=CommandLine.arguments[2]
 var replays:[[String]]=[]
+let releaseDetail = DispatchSemaphore(value: 0)
+let delayFile = URL(fileURLWithPath: W + "/delay-detail")
 let page=FlowLibraryPage(runner:{ args in
-  if args.first == "replay" { replays.append(args); return (0, Data("  done — 결과: 418\n".utf8)) }
+  if args.first == "run" { replays.append(args); return (0, Data("  done — 결과: 418\n".utf8)) }
+  if args.prefix(3).elementsEqual(["flows", "show", "finder_open_folder"]),
+     FileManager.default.fileExists(atPath: delayFile.path) {
+      try FileManager.default.removeItem(at: delayFile)
+      _ = releaseDetail.wait(timeout: .now() + 5)
+  }
   let p=Process(); p.executableURL=URL(fileURLWithPath:python); p.arguments=["-I",W+"/run.py"]+Array(args.dropFirst())
   let o=Pipe(); p.standardOutput=o; try p.run(); let d=o.fileHandleForReading.readDataToEndOfFile(); p.waitUntilExit(); return (p.terminationStatus,d)
 })
@@ -701,13 +712,65 @@ center.presentFlows()
 pump { page.current != nil && !page.busy }
 assert(page.flows.count==4 && page.flows.last!.name=="broken_one" && !page.flows.last!.ok)
 assert(page.split.subviews[0].frame.width>=240)
+try! Data().write(to: delayFile)
+page.search.stringValue="finder_open_folder"; page.applyFilter()
+page.search.stringValue="no-match"; page.applyFilter()
+releaseDetail.signal()
+pump { !page.busy }
+assert(page.current == nil && page.filtered.isEmpty && page.actionButtons.isEmpty,
+       "An older detail request restored actions after the search became empty")
 page.search.stringValue="save_as"; page.applyFilter(); pump { page.current?.name=="textedit_save_as" && !page.busy }
 assert(page.current!.consequential==1 && page.current!.shadowed)
 page.search.stringValue="calc_arith"; page.applyFilter(); pump { page.current?.name=="calc_arith" && !page.busy }
-page.paramFields["a"]!.stringValue="99"
-assert(page.runArguments(confirmed:false)==["replay","calc_arith","-p","a=99","-p","b=34","-p","op=*","--helper"])
+let rootView = center.window!.contentView!
+center.window!.setContentSize(NSSize(width: 900, height: 600))
+rootView.layoutSubtreeIfNeeded()
+page.split.setPosition(page.split.bounds.width - 300 - page.split.dividerThickness, ofDividerAt: 0)
+rootView.layoutSubtreeIfNeeded()
+page.layoutDetail()
+let detailViewport = (page.split.subviews[1] as! NSScrollView).contentView
+assert(detailViewport.bounds.width <= 301)
+for control in page.actionButtons.map({ $0 as NSControl }) + page.paramFields.values.map({ $0 as NSControl }) {
+    let frame = control.convert(control.bounds, to: detailViewport)
+    assert(frame.minX >= 0 && frame.maxX <= detailViewport.bounds.maxX + 1,
+           "Flow control is clipped at minimum width: \(frame)")
+}
+let runButton = page.actionButtons.first { $0.accessibilityIdentifier() == "haejo.flows.run" }!
+assert(runButton.keyEquivalent.isEmpty, "Return in an editor must not launch a Flow")
+let calculatorRow = page.table.selectedRow
+page.table.deselectAll(nil)
+assert(page.table.selectedRow == -1 && page.current == nil && page.actionButtons.isEmpty,
+       "Deselection left an old Flow actionable")
+assert(page.detail.arrangedSubviews.contains { ($0 as? NSTextField)?.stringValue == "Flow를 선택하세요" })
+page.runFlow()
+assert(!page.running && replays.isEmpty)
+page.table.selectRowIndexes(IndexSet(integer: calculatorRow), byExtendingSelection: false)
+pump { page.current?.name=="calc_arith" && !page.busy }
+let activeInput = page.paramFields["a"]!
+assert(center.window!.makeFirstResponder(activeInput))
+activeInput.currentEditor()!.string = "99"
+assert(page.parameterArguments().contains("a=99"), "Run ignored the active editor")
+assert(page.saveArguments().contains("a=99"), "Save ignored the active editor")
+let digest = page.current!.contentDigest
+assert(digest.count == 64)
+assert(page.runArguments(confirmed:false)==["run",W+"/lib/calc_arith.json","--flow-sha256",digest,"-p","a=99","-p","b=34","-p","op=*","--helper"])
+assert(page.current?.steps.contains(where: { !$0.verification.isEmpty }) == true)
+let reviewSteps = (1...7).map { FlowStepSummary(index: $0, action: "click", label: "검토 \($0)", reason: "변경 \($0)", consequential: true) }
+let reviewAlert = page.confirmation(for: "fixture", steps: reviewSteps)
+let reviewScroll = reviewAlert.accessoryView as! NSScrollView
+let reviewText = reviewScroll.documentView as! NSTextView
+assert(reviewAlert.informativeText.contains("7개") && !reviewText.isEditable)
+assert(reviewText.string.split(separator: "\n").count == 7 && reviewText.string.contains("검토 7"))
+let lockFile = URL(fileURLWithPath:W+"/screen-locked")
+try! Data().write(to:lockFile)
+page.runFlow(); pump { !page.running && page.status.stringValue.contains("잠겨") }
+assert(replays.isEmpty && page.current?.readiness?.status=="blocked")
+assert(page.paramFields["a"]?.stringValue=="99")
+try! FileManager.default.removeItem(at:lockFile)
 page.runFlow(); pump { !page.running && page.status.stringValue.contains("완료") }
 assert(replays.count==1 && page.status.stringValue.contains("418"))
+assert(replays[0].contains("a=99"))
+assert(center.window!.makeFirstResponder(nil))
 page.paramFields["b"]!.stringValue=""; page.runFlow(); assert(page.status.stringValue.contains("b") && replays.count==1)
 page.paramFields["b"]!.stringValue="34"
 page.intentsView.string="계산기로 {{a}} 곱하기 {{b}}\n"

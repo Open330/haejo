@@ -238,7 +238,7 @@ Optional macOS **fast startup** keeps the signed helper warm between commands. E
 
 Detailed guides are primarily Korean, with code examples and some English references.
 
-[Installation](docs/installation.md) · [Windows (experimental)](docs/windows.md) · [Windows app plan](docs/windows-gui-plan.md) · [Flows](docs/recipes.md) · [API](docs/api.md) · [Capabilities](docs/capabilities.md) · [Agent skill](skill/SKILL.md)
+[Installation](docs/installation.md) · [Haejo Live (experimental, only in Live preview builds such as 1.0.9-preview.10; Korean guide)](docs/haejo-live.md) · [Windows (experimental)](docs/windows.md) · [Windows app plan](docs/windows-gui-plan.md) · [Flows](docs/recipes.md) · [API](docs/api.md) · [Capabilities](docs/capabilities.md) · [Agent skill](skill/SKILL.md)
 
 <details>
 <summary>CLI reference</summary>

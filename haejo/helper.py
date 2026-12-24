@@ -746,7 +746,20 @@ class HelperDriver:
 
     def observe(self, target: str, mode: str = "tree_full",
                 require_window: bool = True, *, document_token=None, window_identity=False, reveal=None,
-                continuation=None, _settle_after_action=True):
+                continuation=None, _settle_after_action=True, unhide=True, _live_scroll=False):
+        if unhide not in (True, False):
+            return {'type':'error', 'error':'invalid_observe_request', 'effect':'not_started'}
+        if _live_scroll is not False:
+            # Haejo Live's dedicated scroll look, and nothing else: the one
+            # private flag, on an otherwise plain observe of the pinned window,
+            # only when both the helper and the launcher serve it.
+            from .live_scroll import supported
+            if (_live_scroll is not True or unhide is not False or require_window is not True
+                    or mode != 'tree_full' or document_token is not None or window_identity is not False
+                    or reveal is not None or continuation is not None or _settle_after_action is not True):
+                return {'type':'error', 'error':'invalid_observe_request', 'effect':'not_started'}
+            if not supported(self):
+                return {'type':'error', 'error':'scroll_not_supported', 'effect':'not_started'}
         from .protocol import CONTINUATION_CAPABILITY, REVEAL_CAPABILITY, continuation_problem, reveal_problem
         problem = continuation_problem(continuation, reveal=reveal, window_identity=window_identity)
         if problem:
@@ -778,6 +791,8 @@ class HelperDriver:
         # return the same tree for the same app: a recipe that starts from an
         # app with nothing open must behave identically whichever one runs it.
         message = {"type":"observe", "target":target, "require_window":require_window}
+        if _live_scroll is True:
+            message['live_scroll'] = True
         if window_identity:
             message['window_identity'] = True
         if document_token is not None:
@@ -815,7 +830,8 @@ class HelperDriver:
             # is what tells a person what to do, and none of it needs the
             # helper's permission to find out.
             out = {**out, **_explain_no_window(target)}
-            if out.get("reason") == "app_hidden" and _unhide_target(target):
+            # `unhide=False` (Haejo Live) reports the hidden app and changes nothing.
+            if unhide and out.get("reason") == "app_hidden" and _unhide_target(target):
                 # Same as the in-process driver: a hidden app's windows come
                 # back without it being made frontmost, then look once more.
                 # Without this the `--helper` path still told agents to "click
@@ -854,7 +870,23 @@ class HelperDriver:
         return self._send(message)
 
     def act(self, obs_id, target, action, expect=None, risk_class="none",
-            intent_text="", approved=False, *, save_panel_token=None, submit_authorized=False, credential_origin=None, sensitive_input=False):
+            intent_text="", approved=False, *, save_panel_token=None, submit_authorized=False, credential_origin=None, sensitive_input=False,
+            live_binding=None):
+        if live_binding is not None:
+            # Haejo Live: the one extra field, on the one live action shape,
+            # only after the card was approved. Anything else is refused here
+            # before the launcher ever sees it.
+            from .live_runtime import live_action_problem
+            if live_action_problem(action, live_binding) or risk_class != 'confirm' or approved is not True \
+                    or expect or save_panel_token is not None or submit_authorized is not False \
+                    or credential_origin is not None or sensitive_input is not False:
+                return {'type': 'error', 'error': 'live_action_invalid', 'effect': 'not_started'}
+        if isinstance(action, dict) and action.get('name') == 'scroll_vertical':
+            # A Live scroll is no ordinary action: only with its binding, and
+            # only where both the helper and the launcher serve it.
+            from .live_scroll import supported
+            if live_binding is None or not supported(self):
+                return {'type': 'error', 'error': 'live_action_invalid', 'effect': 'not_started'}
         if action.get('name') == 'attach_files':
             # The step names a registration; the helper is given the pinned
             # paths and digests, and hashes the bytes again before choosing.
@@ -981,6 +1013,8 @@ class HelperDriver:
             msg['window_input_authorized'] = True
         if submit_authorized is True:
             msg['submit_authorized'] = True
+        if live_binding is not None:
+            msg['live_binding'] = live_binding
         if action.get("name") in ("click", "click_point", "drag", "hover", "vroid_drag", "vroid_focus", "prepare_window", "press_key", "window_input"):
             from .model_budget import remaining_model_seconds
             # Capture before computing remaining time; never extend the budget

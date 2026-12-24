@@ -1013,6 +1013,11 @@ SIGNED_HELPER_ONLY = frozenset({
     "action.choose_files",
     # File > Save bound to one file, checked at the press.
     "action.menu.focused_document",
+    # Haejo Live v1: launcher-bound epoch, one AX amount write or fixture press.
+    "live.v1",
+    # Haejo Live R3: a private, launcher-bound scroll observation and one
+    # guarded vertical scroll-bar write; signed helper only, like live.v1.
+    "live.scroll_v1",
     "evidence.document_rtf_export",
     "evidence.save_panel",
     # Window-bound double click (two click pairs on one element); Driver only

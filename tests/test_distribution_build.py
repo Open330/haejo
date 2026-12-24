@@ -137,6 +137,34 @@ class DistributionInventoryTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,'uv sync --frozen --extra native-visual --extra web-bridge'):
                 distribution.require_release_environment(Path(folder),run)
 
+    def test_live_opt_in_or_invalid_switch_stops_before_any_build_step(self):
+        for value,error in (('1',RuntimeError),('true',ValueError),('',ValueError),('2',ValueError)):
+            with self.subTest(value=value), \
+                 mock.patch.dict(os.environ,{'HAEJO_ENABLE_LIVE':value}), \
+                 mock.patch.object(distribution,'committed_sources') as sources, \
+                 mock.patch.object(distribution,'require_release_environment') as environment, \
+                 mock.patch.object(distribution.preview,'build') as builder, \
+                 mock.patch.object(distribution.subprocess,'run') as run:
+                with self.assertRaises(error):
+                    distribution.build('unused.app','unused','v0.1.0-preview.19')
+                for step in (sources,environment,builder,run):step.assert_not_called()
+        self.assertFalse(distribution.require_no_live({'HAEJO_ENABLE_LIVE':'0'}))
+        self.assertFalse(distribution.require_no_live({}))
+
+    def test_live_opt_in_cli_exits_before_the_report_exists(self):
+        with tempfile.TemporaryDirectory() as folder:
+            report=Path(folder)/'report.json'
+            for value in ('1','yes'):
+                env={key:item for key,item in os.environ.items() if key!='HAEJO_ENABLE_LIVE'}
+                env['HAEJO_ENABLE_LIVE']=value
+                result=subprocess.run([sys.executable,'-B',str(ROOT/'setup/build_distribution.py'),
+                                       '--output',str(Path(folder)/'Haejo.app'),'--identity','unused',
+                                       '--tag','v1.0.0','--report',str(report)],
+                                      env=env,capture_output=True,text=True,timeout=60,cwd=folder)
+                self.assertEqual(2,result.returncode,result.stderr)
+                self.assertIn('HAEJO_ENABLE_LIVE',result.stderr)
+            self.assertEqual([],list(Path(folder).iterdir()))
+
     def test_package_deletion_still_fails_before_final_timestamp_signing(self):
         packaged=self.inventory();del packaged['distributions']['playwright']
         with mock.patch.object(distribution,'committed_sources',return_value={}), \
@@ -260,7 +288,9 @@ class DistributionInventoryTests(unittest.TestCase):
             (root/'haejo').mkdir();(root/'haejo/__init__.py').write_text('x = 1\n')
             for name in ('README.md','README.ko.md'):(root/name).write_text('guide')
             before={'schema':1,'workspace_commit':'a'*40,'files':{},'digest':'b'*64}
-            def fake_build(app,identity):
+            built={}
+            def fake_build(app,identity,live):
+                built['live']=live
                 runtime=app/'Contents/Resources/runtime'
                 self.package(runtime/'.venv')
                 self.package(runtime/'.venv','pip','26.2.1')
@@ -273,8 +303,12 @@ class DistributionInventoryTests(unittest.TestCase):
                     path=app/name;path.parent.mkdir(parents=True,exist_ok=True)
                     path.write_bytes(next(iter(preview.MAGICS))+b'\0'*16)
                 (app/'Contents/Info.plist').write_bytes(distribution.plistlib.dumps({}))
+                (runtime/'helper/Haejo Helper.app/Contents/Info.plist').write_bytes(distribution.plistlib.dumps({}))
                 return {'mock_build':True}
+            signed=[]
             def fake_run(args,**kwargs):
+                if args[:2]==['codesign','--force']:
+                    signed.append(args)
                 if args[0]=='codesign':
                     sealed=json.loads((output/'Contents/Resources/first-run-source.json').read_text())
                     self.assertIn('distribution_inventory',sealed)
@@ -293,9 +327,20 @@ class DistributionInventoryTests(unittest.TestCase):
                  mock.patch.object(distribution.preview,'requirement',return_value='fixture'), \
                  mock.patch.object(distribution.subprocess,'run',side_effect=fake_run), \
                  mock.patch.object(distribution,'require_minimum_macos',return_value='27.0') as floor, \
+                 mock.patch.object(distribution.preview,'require_audio_policy',wraps=preview.require_audio_policy) as audio, \
+                 mock.patch.dict(os.environ,{},clear=False), \
                  mock.patch.object(distribution,'require_timestamps',side_effect=lambda paths:timestamps(paths,run=fake_run)):
+                os.environ.pop('HAEJO_ENABLE_LIVE',None)
                 report=distribution.build(output,'fixture','v1.0.0-rc.4')
             floor.assert_called_once_with(output)
+            self.assertEqual(False,built['live'])
+            # The real no-Live audio check ran on the final bundle (fixture signatures hold no entitlements).
+            audio.assert_called_once_with(output,False)
+            self.assertEqual({'live_enabled':False,'audio_input':'absent'},report['audio_policy'])
+            # Public re-signing never grants entitlements, to Haejo.app, helper or launcher.
+            self.assertLessEqual({'HaejoSetup','result.app','haejo','HaejoHelper','Haejo Helper.app'},
+                                 {Path(args[-1]).name for args in signed})
+            self.assertFalse(any('--entitlements' in args for args in signed))
             self.assertEqual('27.0',report['minimum_macos'])
             sealed=json.loads((output/'Contents/Resources/first-run-source.json').read_text())
             info=distribution.plistlib.loads((output/'Contents/Info.plist').read_bytes())

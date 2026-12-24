@@ -198,6 +198,8 @@ func quotedLabelValue(_ text: String) -> String? { nil }
 ''' + walker + '''
 func observation(_ windows: [Int]) -> [String: Any] {
  let reveal: [String]? = nil
+ let strictRead: ((ObservationNodeSnapshot?) -> Bool)? = nil
+ let stopped: (() -> Bool)? = nil
  roots = Set(windows); childReads = []
 ''' + loop + '''
  return ["visited":visited, "elements":elements, "lines":lines,

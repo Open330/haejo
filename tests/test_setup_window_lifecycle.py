@@ -60,6 +60,23 @@ class SetupWindowLifecycleTests(unittest.TestCase):
             }
         }
         known = true; state.accessibility = true; state.screen = false
+        connection = .current
+        readDesktopSession = { .locked }
+        render()
+        assert(permissionTitle.stringValue.contains("허용됨"))
+        assert(badge.stringValue == "화면 잠김 · 작업 대기")
+        assert(firstRunHint.stringValue.contains("잠금") && !startFirstRunButton.isEnabled)
+        readDesktopSession = { .unavailable }
+        render()
+        assert(badge.stringValue == "화면 세션 확인 필요" && !startFirstRunButton.isEnabled)
+        readDesktopSession = { .available }
+        render()
+        assert(badge.stringValue == "기본 작업 준비 완료")
+        assert(DesktopSession(nil) == .unavailable)
+        let console: [String: Any] = ["kCGSSessionOnConsoleKey": true, "kCGSessionLoginDoneKey": true]
+        assert(DesktopSession(console) == .available)
+        assert(DesktopSession(console.merging(["CGSSessionScreenIsLocked": true]) { _, new in new }) == .locked)
+        assert(DesktopSession(console.merging(["CGSSessionScreenIsLocked": 1]) { _, new in new }) == .unavailable)
         permissionDetails = true; render()
         assert(!controlRow.isHidden && !screenRow.isHidden)
         permissionDetails = false
@@ -230,25 +247,54 @@ class SetupWindowLifecycleTests(unittest.TestCase):
         assert(integrated.window === workspace.window)
         let compactSize = NSSize(width:900,height:600)
         workspace.window!.setContentSize(compactSize)
-        for tab: ActivityCenter.SettingsTab in [.permissions, .vault, .general] {
-            workspace.selectSettingsTab(tab)
+        for section: ActivityCenter.SettingsSection in [.permissions, .vault, .general] {
+            workspace.selectSettingsSection(section)
             workspace.window!.contentView!.layoutSubtreeIfNeeded()
             RunLoop.current.run(until: Date().addingTimeInterval(0.04))
             assert(workspace.window!.contentView!.bounds.size == compactSize,
-                   "Switching settings tabs resized the workspace")
+                   "Switching to \(section) resized the workspace to \(workspace.window!.contentView!.bounds.size)")
         }
-        workspace.selectSettingsTab(.permissions)
+        workspace.selectSettingsSection(.permissions)
         workspace.window!.contentView!.layoutSubtreeIfNeeded()
         integrated.scrollView.tile()
         assert(integrated.scrollView.window === workspace.window)
         assert(integrated.scrollView.contentSize.width >= integrated.contentStack.frame.width,
                "Permissions content is clipped horizontally at the minimum window size")
-        workspace.selectSettingsTab(.general)
+        let wideSize = NSSize(width:1060,height:700)
+        workspace.window!.setContentSize(wideSize)
+        let wideContent = workspace.window!.contentView!
+        wideContent.layoutSubtreeIfNeeded()
+        let permissionFrame = integrated.scrollView.convert(integrated.scrollView.bounds, to: wideContent)
+        assert(abs(permissionFrame.midX - (208 + (wideContent.bounds.width - 208) / 2)) < 1,
+               "Permissions column is not centered in the workspace content area")
+        workspace.window!.setContentSize(compactSize)
+        wideContent.layoutSubtreeIfNeeded()
+        integrated.known = true
+        integrated.permissionDetails = true
+        integrated.state.accessibility = true
+        for granted in [false, true] {
+            integrated.state.screen = granted
+            integrated.render()
+            workspace.window!.contentView!.layoutSubtreeIfNeeded()
+            for row in integrated.rows {
+                let icon = row.status.convert(row.status.bounds, to: row)
+                let top = row.isFlipped ? icon.minY - row.bounds.minY : row.bounds.maxY - icon.maxY
+                assert(abs(icon.minX - row.edgeInsets.left) < 1, "Status icon lost its left inset: \(icon)")
+                assert(abs(top - row.edgeInsets.top) < 1, "Status icon lost its top inset: \(icon)")
+                assert(icon.size == NSSize(width: 24, height: 24))
+                let trailing = row.arrangedSubviews.last!
+                let controlRect = trailing.convert(trailing.bounds, to: row)
+                assert(abs(row.bounds.maxX - controlRect.maxX - row.edgeInsets.right) < 1,
+                       "Action area lost its right inset: \(controlRect)")
+            }
+        }
+
+        workspace.selectSettingsSection(.general)
         integrated.watch = PermissionWatch(permission: .screen, started: Date())
         let returnsBeforeNavigation = testReturns
         integrated.endWatch(granted: true)
         assert(testReturns == returnsBeforeNavigation && !workspace.isShowingPermissions,
-               "Finishing a permission watch replaced a different settings tab")
+               "Finishing a permission watch replaced a different settings section")
         integrated.watch = PermissionWatch(permission: .screen, started: Date())
         workspace.window!.performClose(nil)
         assert(integrated.watch == nil, "Closing the workspace did not clear the permission watch")

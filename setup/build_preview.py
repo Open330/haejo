@@ -1,5 +1,13 @@
-"""Build a signed checkout-backed setup app without launching it."""
+"""Build a signed checkout-backed setup app without launching it.
+
+Its identifier stays open330.haejo.app.dev. Haejo Live is left out unless
+HAEJO_ENABLE_LIVE=1. Even then this build only shows the Live menu item
+disabled: the launcher accepts Live sessions only from open330.haejo.app, so
+the dev app gets no microphone entitlement or purpose string. Use
+build_standalone_preview.py with HAEJO_ENABLE_LIVE=1 to exercise Live.
+"""
 import argparse
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -10,7 +18,18 @@ import tempfile
 import shutil
 
 
-def build(output: Path):
+def _shared():
+    """The standalone builder owns the setup source lists and the Live switch."""
+    spec = importlib.util.spec_from_file_location("haejo_setup_build_shared",
+                                                  Path(__file__).resolve().parent / "build_standalone_preview.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def build(output: Path, live: bool = False):
+    shared = _shared()
+    sources = shared.setup_source_paths(live)  # also refuses a non-bool mode
     source = Path(__file__).resolve().parent
     root = source.parent
     for name in (".venv/bin/python", "launcher/haejo", "helper/Haejo Helper.app", "skill/install.sh"):
@@ -35,7 +54,7 @@ def build(output: Path):
         for name in ("haejo-app.icns", "haejo-logo.svg", "haejo-menu-template.svg"):
             shutil.copy2(root / "docs/assets" / name, contents / "Resources" / name)
         executable = contents / "MacOS/HaejoSetup"
-        subprocess.run(["swiftc", str(source / "main.swift"), str(source / "PermissionState.swift"), str(source / "ActivityCenter.swift"), str(source / "ApprovalCenter.swift"), str(root / "RuntimeStatus.swift"),
+        subprocess.run(["swiftc", *shared.setup_swift_flags(live), *(str(root / name) for name in sources),
                         "-o", str(executable)], check=True)
         (contents / "Info.plist").write_bytes(plistlib.dumps({
             "CFBundleDisplayName": "Haejo", "CFBundleName": "Haejo",
@@ -50,11 +69,23 @@ def build(output: Path):
                             "open330.haejo.app.dev", "--options", "runtime",
                             "--timestamp=none", str(target)], check=True)
         subprocess.run(["codesign", "--verify", "--deep", "--strict", str(app)], check=True)
+        # The dev app never records audio, with or without the Live menu.
+        for target in (executable, app):
+            if shared.AUDIO_INPUT in shared.signed_entitlements(target):
+                raise SystemExit("The dev app must not hold audio input")
         shutil.move(str(app), str(output))
     print(f"Built and verified: {output}\nNot launched; requires checkout at {root}")
+    if live:
+        print("Haejo Live menu shown disabled: the launcher accepts only open330.haejo.app, "
+              "and open330.haejo.app.dev has no microphone access")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
-    build(parser.parse_args().output.absolute())
+    arguments = parser.parse_args()
+    try:
+        enabled = _shared().live_mode()
+    except ValueError as error:
+        parser.error(str(error))
+    build(arguments.output.absolute(), enabled)

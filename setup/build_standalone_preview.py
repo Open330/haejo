@@ -3,6 +3,7 @@
 No install, GUI launch, permission request, download or notarization. This copies
 local dependencies; their release licensing/platform compatibility needs a
 separate audit. Output is reserved before work and never replaces an existing app.
+Haejo Live is left out unless HAEJO_ENABLE_LIVE=1 (unset or 0: off; other values refused).
 """
 import argparse
 import configparser
@@ -13,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import plistlib
 import re
 import shutil
 import subprocess
@@ -95,16 +97,116 @@ def require_private_paths_absent(directory, prefixes):
     return scanned
 
 
-def compile_setup(executable, folder):
+# Haejo Live (on-device dictation in the menu app) is an experimental build-time
+# opt-in. Off, HaejoSetup is the ordinary menu app: no Live sources, no
+# HAEJO_LIVE flag, no microphone entitlement or purpose string. The mode is
+# read once (live_mode) and passed down, so one build never mixes the two.
+LIVE_SWITCH = 'HAEJO_ENABLE_LIVE'
+LIVE_SOURCES = ('LiveSpeech.swift', 'LiveOverlay.swift', 'LiveChannel.swift', 'LiveController.swift')
+SETUP_SOURCES = ('main.swift', 'PermissionState.swift', 'ActivityCenter.swift', 'ApprovalCenter.swift')
+SETUP_ROOT_SOURCES = ('RuntimeStatus.swift',)
+# LiveChannel checks the launcher's signature with the shared policy.
+LIVE_ROOT_SOURCES = ('SigningPolicy.swift',)
+LIVE_SWIFT_FLAGS = ('-D', 'HAEJO_LIVE')
+# With Live on, only Haejo.app records the microphone. The launcher and helper
+# never hold audio input in either mode; require_audio_policy checks both.
+LIVE_ENTITLEMENTS = 'setup/LiveAudio.entitlements'
+AUDIO_INPUT = 'com.apple.security.device.audio-input'
+MICROPHONE_PURPOSE = 'Haejo Live에 말로 지시하려면 마이크가 필요합니다. 음성은 이 Mac 안에서 글자로 바꿉니다.'
+
+
+def live_mode(environ=None):
+    """HAEJO_ENABLE_LIVE: unset or '0' is off, '1' is on; anything else is refused."""
+    value = (os.environ if environ is None else environ).get(LIVE_SWITCH)
+    if value is None or value == '0':
+        return False
+    if value == '1':
+        return True
+    raise ValueError(LIVE_SWITCH+' must be unset, 0 or 1')
+
+
+def _mode(live):
+    if type(live) is not bool:
+        raise TypeError('live must be True or False')
+    return live
+
+
+def setup_source_paths(live):
+    """Repository-relative inputs of HaejoSetup, in compile order."""
+    if not _mode(live):
+        return [*('setup/'+name for name in SETUP_SOURCES), *SETUP_ROOT_SOURCES]
+    return [*('setup/'+name for name in (*SETUP_SOURCES, *LIVE_SOURCES)), *SETUP_ROOT_SOURCES, *LIVE_ROOT_SOURCES]
+
+
+def setup_swift_flags(live):
+    return list(LIVE_SWIFT_FLAGS) if _mode(live) else []
+
+
+def live_entitlements(root=None):
+    """The checked-in entitlement file, refused unless it grants audio input only."""
+    path = Path(root or ROOT)/LIVE_ENTITLEMENTS
+    if plistlib.loads(path.read_bytes()) != {AUDIO_INPUT: True}:
+        raise RuntimeError('LiveAudio.entitlements must grant audio input only')
+    return path
+
+
+def signed_entitlements(path, run=None):
+    """Entitlements actually embedded in a signature; {} when there are none."""
+    run = run or subprocess.run
+    result = run(['codesign', '-d', '--entitlements', '-', '--xml', str(path)],
+                 check=True, capture_output=True, timeout=120)
+    data = result.stdout if isinstance(result.stdout, bytes) else (result.stdout or '').encode()
+    start = data.find(b'<?xml')
+    if start < 0:
+        start = data.find(b'<plist')
+    if start < 0:
+        return {}
+    value = plistlib.loads(data[start:])
+    if not isinstance(value, dict):
+        raise RuntimeError('unreadable signed entitlements')
+    return value
+
+
+def require_audio_policy(app, live, run=None):
+    """Live on: Haejo.app alone holds audio input and the Korean purpose string.
+    Live off: no signature or Info.plist in the bundle grants or asks for audio."""
+    app = Path(app)
+    helper = app/'Contents/Resources/runtime/helper/Haejo Helper.app'
+    expected = {AUDIO_INPUT: True} if _mode(live) else {}
+    for owner in (app, app/'Contents/MacOS/HaejoSetup'):
+        if signed_entitlements(owner, run) != expected:
+            raise RuntimeError('Haejo.app must be signed with audio input as its only entitlement' if live
+                               else 'Haejo.app without Live must hold no entitlements')
+    for other in (app/'Contents/Resources/runtime/launcher/haejo', helper, helper/'Contents/MacOS/HaejoHelper'):
+        if AUDIO_INPUT in signed_entitlements(other, run):
+            raise RuntimeError(other.name+' must not hold audio input')
+    info = plistlib.loads((app/'Contents/Info.plist').read_bytes())
+    if live and info.get('NSMicrophoneUsageDescription') != MICROPHONE_PURPOSE:
+        raise RuntimeError('Haejo.app needs its Korean microphone purpose string')
+    if not live and 'NSMicrophoneUsageDescription' in info:
+        raise RuntimeError('Haejo.app without Live must not ask for the microphone')
+    if 'NSSpeechRecognitionUsageDescription' in info:
+        raise RuntimeError('on-device Haejo Live does not request speech recognition')
+    helper_info = plistlib.loads((helper/'Contents/Info.plist').read_bytes())
+    if any(key in helper_info for key in ('NSMicrophoneUsageDescription', 'NSSpeechRecognitionUsageDescription')):
+        raise RuntimeError('Haejo Helper must not ask for the microphone')
+    return {'live_enabled': live, 'audio_input': 'main_app_only' if live else 'absent'}
+
+
+def compile_setup(executable, folder, live=False):
+    """HaejoSetup without Haejo Live unless live=True is passed explicitly."""
     # Swift's prefix-map does not rewrite every #filePath string literal.
     # Relative input names keep those literals independent of the build host.
+    paths = setup_source_paths(live)
     sources = folder/'setup-source'
     sources.mkdir()
-    for name in ('main.swift', 'PermissionState.swift', 'ActivityCenter.swift', 'ApprovalCenter.swift'):
-        shutil.copy2(ROOT/'setup'/name, sources/name)
-    shutil.copy2(ROOT/'RuntimeStatus.swift', sources/'RuntimeStatus.swift')
-    run(['swiftc', '-target', swift_target(), '-file-prefix-map', str(ROOT)+'=/haejo-source',
-         'main.swift', 'PermissionState.swift', 'ActivityCenter.swift', 'ApprovalCenter.swift', 'RuntimeStatus.swift', '-o', str(executable)], cwd=sources)
+    names = []
+    for relative in paths:
+        name = Path(relative).name
+        shutil.copy2(ROOT/relative, sources/name)
+        names.append(name)
+    run(['swiftc', '-target', swift_target(), *setup_swift_flags(live), '-file-prefix-map', str(ROOT)+'=/haejo-source',
+         *names, '-o', str(executable)], cwd=sources)
 
 
 def bundled_import_valid(data, runtime):
@@ -187,10 +289,11 @@ def refresh_distribution_metadata(runtime, work):
     return wheel.name
 
 
-def sign(path, identity, identifier=None, req=None):
+def sign(path, identity, identifier=None, req=None, entitlements=None):
     argv=['codesign','--force','--sign',identity,'--options','runtime','--timestamp=none']
     if identifier:argv+=['--identifier',identifier]
     if req:argv+=['-r=designated => '+req]
+    if entitlements:argv+=['--entitlements',str(entitlements)]
     run([*argv,str(path)])
 
 
@@ -213,24 +316,28 @@ def remove_unshipped(venv):
     return removed
 
 
-def build(output, identity):
+def build(output, identity, live=False):
+    """Haejo Live stays out unless the caller passes live=True (see live_mode)."""
+    _mode(live)
     if platform.system()!='Darwin':raise RuntimeError('macOS required')
     began=time.monotonic()
     def sources():
-        paths=[ROOT/name for name in ('pyproject.toml','README.md','setup/build_standalone_preview.py','setup/main.swift',
-            'setup/PermissionState.swift','setup/ActivityCenter.swift','setup/ApprovalCenter.swift','docs/assets/haejo-app.icns','docs/assets/haejo-logo.svg',
+        names=('pyproject.toml','README.md','setup/build_standalone_preview.py',*setup_source_paths(live),
+            *((LIVE_ENTITLEMENTS,) if live else ()),'docs/assets/haejo-app.icns','docs/assets/haejo-logo.svg',
             'docs/assets/haejo-menu-template.svg','helper/bundle.sh',
             'launcher/haejo.swift','launcher/HelperModeClient.swift','HelperModeProtocol.swift','RuntimeStatus.swift','SigningPolicy.swift','signing.sh','skill/install.sh','skill/SKILL.md',
-            'helper/Haejo Helper.app/Contents/MacOS/HaejoHelper','helper/Haejo Helper.app/Contents/Info.plist')]
+            'helper/Haejo Helper.app/Contents/MacOS/HaejoHelper','helper/Haejo Helper.app/Contents/Info.plist')
+        paths=[ROOT/name for name in dict.fromkeys(names)]
         paths+=sorted((ROOT/'haejo').glob('*.py'))
         return {str(path.relative_to(ROOT)):hashlib.sha256(path.read_bytes()).hexdigest() for path in paths}
     output=Path(output).absolute()
     if output.suffix!='.app' or not output.parent.is_dir():raise ValueError('new .app in existing directory required')
     # mkdir is exclusive even for a dangling symlink; a partial failure remains
     # explicitly reserved, with no executable app copied into it.
+    entitlements=live_entitlements() if live else None
     output.mkdir(mode=0o700)
     before=sources()
-    report={'scope':'local_relocatable_developer_preview','architecture':platform.machine(),
+    report={'scope':'local_relocatable_developer_preview','architecture':platform.machine(),'live_enabled':live,
             'notarized':False,'gui_launched':False,'installed':False,'macos_version':platform.mac_ver()[0]}
     with tempfile.TemporaryDirectory(prefix='haejo-standalone-build-',dir=output.parent) as folder:
         app=Path(folder)/output.name;contents=app/'Contents';resources=contents/'Resources'
@@ -305,20 +412,23 @@ def build(output, identity):
         helper_plist.write_bytes(plistlib.dumps(helper_info))
         sign(helper_app,identity,'open330.haejo.helper',requirement('open330.haejo.helper'))
         run(['codesign','--verify','--deep','--strict','-R='+requirement('open330.haejo.helper'),str(helper_app)])
-        compile_setup(executable, Path(folder))
+        compile_setup(executable, Path(folder), live)
         import plistlib
-        (contents/'Info.plist').write_bytes(plistlib.dumps({
+        info={
             'CFBundleDisplayName':'Haejo','CFBundleName':'Haejo',
             'CFBundleIconFile':'haejo-app.icns',
             'CFBundleExecutable':'HaejoSetup','CFBundleIdentifier':'open330.haejo.app',
             'CFBundlePackageType':'APPL','CFBundleShortVersionString':'1.0.9','CFBundleVersion':'1',
             'LSUIElement':True,
-            'LSMinimumSystemVersion':deployment_target()}))
+            'LSMinimumSystemVersion':deployment_target()}
+        if live:info['NSMicrophoneUsageDescription']=MICROPHONE_PURPOSE
+        (contents/'Info.plist').write_bytes(plistlib.dumps(info))
         (resources/'runtime.json').write_text(json.dumps({'bundledRoot':'runtime'}))
         owner_requirement=requirement('open330.haejo.app')
-        sign(executable,identity,'open330.haejo.app',owner_requirement)
-        sign(app,identity,'open330.haejo.app',owner_requirement)
+        sign(executable,identity,'open330.haejo.app',owner_requirement,entitlements)
+        sign(app,identity,'open330.haejo.app',owner_requirement,entitlements)
         run(['codesign','--verify','--deep','--strict','-R='+owner_requirement,str(app)])
+        report['audio_policy']=require_audio_policy(app,live)
         shutil.copytree(app,output,dirs_exist_ok=True,symlinks=True)
     # Relocation happened after signing. Run no GUI command and write no caches.
     python=output/'Contents/Resources/runtime/.venv/bin/python'
@@ -350,10 +460,14 @@ if __name__=='__main__':
     parser.add_argument('--identity',required=True)
     parser.add_argument('--report',type=Path,required=True)
     args=parser.parse_args()
+    # Read the switch once, before the report or output exists.
+    try:live=live_mode()
+    except ValueError as error:parser.error(str(error))
     fd=os.open(args.report,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
     with os.fdopen(fd,'w') as file:
-        try:report=build(args.output,args.identity)
+        try:report=build(args.output,args.identity,live)
         except Exception as error:
             json.dump({'status':'failed','error_class':type(error).__name__,'scope':'standalone_preview_build','gui_launched':False},file);file.write('\n');raise
         json.dump({'status':'passed',**report},file);file.write('\n')
-    print('Built developer preview; not launched, installed or notarized: '+str(args.output))
+    print('Built developer preview; not launched, installed or notarized: '+str(args.output)
+          +('\nHaejo Live (experimental) is enabled; Haejo.app alone may ask for the microphone' if live else ''))
