@@ -237,6 +237,10 @@ _WHERE = (r'(?:어디야|어디있어|어딨어|어디에있어|어디있지|어
 _SHOW = r'(?:찾아줘|찾아주세요|보여줘|보여주세요)'
 _LOCATE_Q = re.compile(r'(?P<q>.+?)(?:이|가|은|는)?' + _WHERE)
 _FIND = re.compile(r'(?P<q>.+?)(?:을|를|의)?(?:위치|자리)?(?:만|를|을)?' + _SHOW)
+# Words a control may be named with that the filters above also use. A find question is
+# read-only and matches a label exactly, so there they are a name: nowhere else.
+_CAPTION_NAME = re.compile(r'자막|구독|알림설정')
+_NEGATION_NAME = re.compile(r'지않(?:기|음)|금지')
 # Trailing control nouns are dropped so the screen can alias the bare label ("굵게", "제출").
 _LABEL_SUFFIX = re.compile(r'(?:하는|하기|할수있는)?(?:버튼|아이콘|단추)$')
 # The name as said: everything before the question, keeping what ``q`` may have
@@ -679,7 +683,13 @@ def _flow_names(flows):
     return names
 
 
-def _parse_segment(seg, flow_names):
+def _finds(spaced):
+    """One whole read-only find question ("… 어디야 / 찾아줘 / 보여줘"), nothing corrected."""
+    c = _compact(spaced)
+    return bool(_LOCATE_Q.fullmatch(c) or _FIND.fullmatch(c)) and len(_split_corrections(spaced)) == 1
+
+
+def _parse_segment(seg, flow_names, *, finds=False):
     c = _compact(seg)
     if not c:
         return _Frag('empty')
@@ -689,7 +699,7 @@ def _parse_segment(seg, flow_names):
         return _Frag('negative_answer')
     if c in _DEICTIC:
         return _Frag('deictic')
-    if _NEGATION.search(c):
+    if _NEGATION.search(_NEGATION_NAME.sub(' ', c) if finds else c):
         return _Frag('negated')
     if c in _STOP:
         return _Frag('stop')
@@ -950,10 +960,14 @@ def _classify_final(text, flows):
     if not spaced:
         return _hold('empty')
     compact = _compact(spaced)
-    if _CAPTION.search(compact):
+    finds = _finds(spaced)
+    if _CAPTION.search(_CAPTION_NAME.sub(' ', compact) if finds else compact):
         return _hold('caption_artifact')
     if _DASH.search(compact):
-        return _hold('malformed_amount' if re.search(r'[0-9원만천]', compact) else 'unsupported')
+        if re.search(r'[0-9원만천]', compact):
+            return _hold('malformed_amount')
+        if not finds:
+            return _hold('unsupported')
     if _FOREIGN_CURRENCY.search(compact):
         return _hold('malformed_amount')
     scroll = _scroll(text, spaced, compact, quoted=quoted, question=question)
@@ -974,7 +988,7 @@ def _classify_final(text, flows):
     if quoted and _QUOTES.search(_CONTRACTION.sub('', text)) and any(_r3_form(s) for s in segments):
         # '"2번 버튼" 찾아줘', '"두 번째 링크"', 'find the "save" button': the R3 forms never take quotes
         return _hold('quoted', submit_forbidden=guarded)
-    frags = [_parse_segment(s, names) for s in segments]
+    frags = [_parse_segment(s, names, finds=finds and len(segments) == 1) for s in segments]
     if len(frags) == 1:
         if _PAGE_BUTTON.fullmatch(_compact(spaced)):
             return _hold('unsupported', submit_forbidden=guarded)
