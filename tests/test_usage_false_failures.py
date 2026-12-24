@@ -159,6 +159,18 @@ class WindowListTests(unittest.TestCase):
         with patch('haejo.helper.WINDOW_LIST_WAIT_SECONDS', 0.05):
             self.assertEqual('window_list_unavailable', driver.observe('com.example.app')['error'])
 
+    def test_a_refused_app_is_not_asked_about_again(self):
+        driver = self.driver([{'type': 'error', 'error': 'app_control_not_allowed'}])
+        self.assertEqual('app_control_not_allowed', driver.observe('com.example.app')['error'])
+        self.assertEqual(1, len(driver.sent))
+
+    def test_the_permission_check_only_pings(self):
+        for reply, expected in (({'app_control_allowed': True}, True), ({'app_control_allowed': False}, False),
+                                ({}, None), ({'app_control_allowed': 1}, None)):
+            driver = self.driver([{'type': 'pong', **reply}])
+            self.assertIs(expected, driver.app_control_allowed('com.example.app'))
+            self.assertEqual([{'type': 'ping', 'app_control_target': 'com.example.app'}], driver.sent)
+
     def test_a_polling_wait_keeps_its_own_deadline(self):
         driver = self.driver([{'type': 'error', 'error': 'window_list_unavailable'}])
         driver.observe('com.example.app', _settle_after_action=False)

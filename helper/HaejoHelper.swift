@@ -2496,6 +2496,17 @@ func appControlRefused(_ listing: WindowListingDiagnostic) -> Bool {
     return listing.status == "ax_error" && listing.axError == Int(AXError.apiDisabled.rawValue)
 }
 
+/// Whether macOS lets this helper control one app, without asking the person.
+/// An accessibility request would open the Ask First prompt again each time,
+/// even right after "Not Now". Nil when this macOS has no per-app answer.
+/// The key is looked up at run time because older SDKs do not declare it.
+func appControlAllowed(_ bundleID: String) -> Bool? {
+    guard #available(macOS 27.3, *),
+          let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "kAXTrustedCheckOptionTargetBundleIdentifier"),
+          let key = symbol.assumingMemoryBound(to: CFString?.self).pointee else { return nil }
+    return AXIsProcessTrustedWithOptions([key as String: bundleID] as CFDictionary)
+}
+
 func realWindows(of app: AXUIElement) -> [AXUIElement] {
     var diagnostic = WindowListingDiagnostic()
     return realWindows(of: app, diagnostic: &diagnostic)
@@ -7984,6 +7995,9 @@ func handle(_ msg: [String: Any]) -> [String: Any] {
                 "capabilities": helperCapabilities]
         if let start = nativeProcessStartIdentity(getpid()) {
             reply["helper_process"] = ["pid": Int(getpid()), "start_time": start]
+        }
+        if let app = msg["app_control_target"] as? String, let allowed = appControlAllowed(app) {
+            reply["app_control_allowed"] = allowed
         }
         return reply
     case "window_list":

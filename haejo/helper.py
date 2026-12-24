@@ -745,6 +745,14 @@ class HelperDriver:
     def list_targets(self):
         return self._send({"type": "list_targets"})
 
+    def app_control_allowed(self, target: str) -> bool | None:
+        """Whether macOS lets the helper control one app, without asking the person.
+
+        None: this macOS or this helper has no per-app answer.
+        """
+        value = self._send({"type": "ping", "app_control_target": target}).get("app_control_allowed")
+        return value if isinstance(value, bool) else None
+
     def observe(self, target: str, mode: str = "tree_full",
                 require_window: bool = True, *, document_token=None, window_identity=False, reveal=None,
                 continuation=None, _settle_after_action=True, unhide=True, _live_scroll=False):

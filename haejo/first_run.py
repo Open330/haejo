@@ -12,12 +12,21 @@ from .library import textedit_new_document
 TARGET = 'com.apple.TextEdit'
 TEXT = 'Hello, World!\nHaejo로 작성했습니다.'
 # macOS 27.3 asks the person about an app set to Ask First while the request
-# itself has already failed. Reading again is how the answer is noticed.
+# itself has already failed. Another request would ask again even after
+# "Not Now", so the wait uses a check that never asks.
 PERMISSION_WAIT_SECONDS = 60.0
 
 
 def _say(text):
     print(text, file=sys.stderr, flush=True)
+
+
+def _permission(driver):
+    """True, False, or None when the helper cannot say."""
+    try:
+        return driver.app_control_allowed(TARGET)
+    except Exception:
+        return None
 
 
 def _windows(observation):
@@ -123,14 +132,17 @@ def run_first_task(driver, *, launch=launch_app, execute=replay, present=None, a
     # because a later observation failed.
     before = _replay_observation(driver.observe, TARGET, 'tree_full', require_window=False, window_identity=True)
     if before.get('error') == 'app_control_not_allowed':
-        # Only reads until the person answers: activating TextEdit could cover
-        # the macOS prompt, and nothing has been created or typed yet.
+        # Do not activate TextEdit: it could cover the macOS prompt. Nothing
+        # has been created or typed yet.
         recovery.append('wait_for_app_permission')
         say('macOS가 TextEdit 조작을 허용할지 물으면 허용을 누르세요. 최대 '
             f'{PERMISSION_WAIT_SECONDS:.0f}초 기다립니다.')
         until = time.monotonic() + PERMISSION_WAIT_SECONDS
-        while before.get('error') == 'app_control_not_allowed' and time.monotonic() < until:
+        allowed = _permission(driver)
+        while allowed is False and time.monotonic() < until:
             time.sleep(1)
+            allowed = _permission(driver)
+        if allowed is True:
             before = _replay_observation(driver.observe, TARGET, 'tree_full',
                                          require_window=False, window_identity=True)
     if before.get('error') in ('window_list_unavailable', 'no_window_content'):
