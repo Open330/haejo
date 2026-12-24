@@ -22,6 +22,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 HELPER = ROOT / 'helper/HaejoHelper.swift'
 FIXTURE = ROOT / 'tests/fixtures/live_quick_read.swift'
+R2 = ROOT / 'tests/fixtures/live_quick_read_r2.swift'
 SUFFIX = re.compile(r'(, |  )Secondary Actions: [^\n]*$')
 
 
@@ -98,12 +99,8 @@ class LiveQuickReadTests(unittest.TestCase):
         self.assertEqual(2, len(docs), 'same-title tabs both stay visible')
 
     def test_ordinary_observation_is_byte_identical_to_the_original_walk(self):
-        """The ordinary path runs the R2 snapshot's own code on the same tree."""
-        r2 = subprocess.run(['git', 'show', '127f1b1ae9d2f2bca34dd717103a7b44038bb9cc:helper/HaejoHelper.swift'],
-                            cwd=ROOT, capture_output=True, text=True, timeout=30)
-        if r2.returncode != 0:
-            self.skipTest('R2 snapshot tree not available')
-        walker, loop, selects = slices(r2.stdout)
+        """The ordinary path runs the R2 snapshot's own code (a committed copy) on the same tree."""
+        walker, loop, selects = slices(R2.read_text())
         # R2's loop begins at `var lines`; give it the names it expects.
         loop = (' let strictRead: ((ObservationNodeSnapshot?) -> Bool)? = strictTraversal ? observationStrictReadFailed : nil\n'
                 + loop[loop.index('    var lines: [String] = []'):])
