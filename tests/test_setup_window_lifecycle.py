@@ -192,16 +192,25 @@ class SetupWindowLifecycleTests(unittest.TestCase):
         watchTimer!.fire(); watchTimer!.fire()
         assert(clip.bounds.origin.y == scrolled, "A watch tick scrolled the guide back")
         panel.reviewScreen = reviewScreen
-        settingsDialogFrames = []; watchTimer!.fire()
-        assert(guideClosed() && testReturns == returns + 1, "Closing the sheet did not return to setup")
-        // Not granted yet: an open sheet outlasts the usual limit, not its own.
+        // Closing the sheet asks the helper once more; its answer decides.
         let installedHelper = helper
         helper = directory.appendingPathComponent("not-installed/Haejo Helper.app")
+        settingsDialogFrames = []; checkInFlight = true; watchTimer!.fire()
+        assert(watch != nil && sheetWasOpen, "An answer from before the sheet closed ended the wait")
+        checkInFlight = false; watchTimer!.fire()
+        assert(watch != nil && testReturns == returns && !state.accessibility, "Closing the sheet kept an old answer")
+        checkInFlight = true; watchTimer!.fire()
+        assert(watch != nil && permissionGuideID != nil, "Time ran out while the last check was running")
+        reportDirectory = receiptFolder; finishCheck(receipt, receiptFolder)
+        assert(guideClosed() && testReturns == returns + 1, "Closing the sheet did not return to setup")
+        // Not granted yet: an open sheet outlasts the usual limit, not its own.
         settingsDialogFrames = sheet; returns = testReturns
         armTimer(granted: false, age: PermissionWatch.limit + 1)
         watchTimer!.fire()
         assert(watch != nil && permissionGuideID != nil, "The guide left the open sheet at the usual limit")
         settingsDialogFrames = []; watchTimer!.fire()
+        assert(watch != nil, "The sheet closed without a last look")
+        watchTimer!.fire()
         assert(guideClosed() && testReturns == returns, "The usual limit no longer ends the wait")
         settingsDialogFrames = sheet
         armTimer(granted: false, age: PermissionWatch.dialogLimit + 1)

@@ -481,6 +481,7 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// Dialogs open over System Settings' main window (Cocoa coordinates).
     var settingsDialogFrames: [CGRect] = []
     var perAppControl = controlIsPerApp()
+    var sheetWasOpen = false
     var resume = SetupResume(marker: FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/Haejo/resume-setup"))
     var resumeDisarmID: UUID?
@@ -950,8 +951,16 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
         watchTimer = Timer.scheduledTimer(withTimeInterval: PermissionWatch.interval, repeats: true) { [weak self] _ in
             guard let self, let watch = self.watch else { return }
             let dialogOpen = self.perAppControl && watch.permission == .control && self.settingsDialogOpen()
+            // What the person did last in the sheet counts: when it closes, look
+            // once more before saying it was allowed or that time ran out.
+            if dialogOpen { self.sheetWasOpen = true }
+            else if self.sheetWasOpen {
+                if !self.checkInFlight { self.sheetWasOpen = false; self.check() }
+                return
+            }
             if watch.shouldContinue(at: Date(), state: self.state, dialogOpen: dialogOpen) { self.check() }
             else if self.state.granted(watch.permission), self.holdForSheet(watch) { return }
+            else if self.checkInFlight { return }  // its own deadline is 10 s
             else { self.endWatch(granted: self.state.granted(watch.permission)) }
         }
     }
@@ -1027,7 +1036,7 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
         permissionGuideID = nil
         watchTimer?.invalidate(); watchTimer = nil; watch = nil
         placeTimer?.invalidate(); placeTimer = nil
-        settingsAnchorID = nil; settingsWindowSeen = false; settingsDialogFrames = []
+        settingsAnchorID = nil; settingsWindowSeen = false; settingsDialogFrames = []; sheetWasOpen = false
         panel.orderOut(nil)
     }
 
