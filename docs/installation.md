@@ -178,6 +178,9 @@ backend 선택·코드 서명·권한·helper 실행은 이 링크 검사로 검
 exit2로 거부합니다. PATH를 자동 변경하지 않으므로 필요한 경우
 `~/.local/bin/haejo`의 절대 경로를 사용할 수 있습니다.
 
+시작 앱에서 연결이 실패하면 막고 있는 위치를 알려 줍니다. 쓸 수 없는 폴더, 폴더가
+있어야 할 자리의 파일이나 끊어진 링크가 대상이며, 해당 폴더의 권한이나 파일은 바꾸지 않습니다.
+
 macOS UI 작업은 `haejo apps --helper`, `haejo observe <bundle-id> --helper`,
 `haejo run <flow.json> --helper`, `haejo replay <name> --helper`,
 `haejo do '<task>' --helper`로 signed helper를 선택합니다. 런처를 실행하더라도

@@ -114,10 +114,8 @@ func firstRunCommand(agent: FirstRunAgent, prompt: String, directory: URL) -> St
         + "exec \(firstRunShellQuote(agent.executable.path)) \(firstRunShellQuote(prompt))\n"
 }
 
-/// Inspect the command/skill links the installer owns; never run or change them.
-func agentConnectionLinks(root: URL, home: URL, environment: [String: String]) -> [(URL, URL)] {
-    func value(_ key: String) -> String? { environment[key].flatMap { $0.isEmpty ? nil : $0 } }
-    let bin = value("HAEJO_BIN_DIR") ?? home.appendingPathComponent(".local/bin").path
+/// The skills folders the installer links into, as it names them.
+func agentSkillFolders(home: URL, environment: [String: String]) -> [URL] {
     var folders = [home.appendingPathComponent(".claude/skills"), home.appendingPathComponent(".codex/skills")]
     // The shared skills folder other agents read, when this Mac has one.
     let shared = home.appendingPathComponent(".agents/skills")
@@ -128,6 +126,14 @@ func agentConnectionLinks(root: URL, home: URL, environment: [String: String]) -
             folders.append(URL(fileURLWithPath: value).appendingPathComponent("skills"))
         }
     }
+    return folders
+}
+
+/// Inspect the command/skill links the installer owns; never run or change them.
+func agentConnectionLinks(root: URL, home: URL, environment: [String: String]) -> [(URL, URL)] {
+    func value(_ key: String) -> String? { environment[key].flatMap { $0.isEmpty ? nil : $0 } }
+    let bin = value("HAEJO_BIN_DIR") ?? home.appendingPathComponent(".local/bin").path
+    let folders = agentSkillFolders(home: home, environment: environment)
     var links = [(URL(fileURLWithPath: bin).appendingPathComponent("haejo"), root.appendingPathComponent("launcher/haejo"))]
     // URL equality includes the directory/trailing-slash flag. Installation
     // identity is the canonical filesystem path, including repeated profiles.
@@ -179,6 +185,48 @@ func agentConnection(root: URL, home: URL, environment: [String: String]) -> Age
     if states.contains(.conflict) { return .conflict }
     if states.contains(.other) { return .other }
     return states.contains(.missing) ? .missing : .current
+}
+
+/// The place that keeps the installer from adding its links, and what the
+/// person can do about it. Paths are walked as the installer names them, since
+/// `mkdir` stops at a link whose target is gone. Reads only.
+enum ConnectionBlocker: Equatable {
+    case readOnly(String)      // a folder this account cannot write to
+    case notAFolder(String)    // a file, or a link that leads to no folder
+
+    func text(home: URL) -> String {
+        func shown(_ path: String) -> String {
+            path.hasPrefix(home.path + "/") ? "~" + path.dropFirst(home.path.count) : path
+        }
+        switch self {
+        case .readOnly(let path):
+            return "‘\(shown(path))’ 폴더에 쓸 수 없어 연결하지 못했어요. 이 폴더의 쓰기 권한을 내 계정에 허용한 뒤 다시 연결해 주세요."
+        case .notAFolder(let path):
+            return "‘\(shown(path))’ 위치에 폴더가 아닌 파일이나 끊어진 링크가 있어 연결하지 못했어요. 다른 곳으로 옮긴 뒤 다시 연결해 주세요."
+        }
+    }
+}
+
+func agentConnectionBlocker(root: URL, home: URL, environment: [String: String]) -> ConnectionBlocker? {
+    let fm = FileManager.default
+    func leadsTo(_ link: URL, _ target: String) -> Bool {
+        fm.fileExists(atPath: link.path)
+            && link.resolvingSymlinksInPath().path == root.appendingPathComponent(target).resolvingSymlinksInPath().path
+    }
+    let bin = environment["HAEJO_BIN_DIR"].flatMap { $0.isEmpty ? nil : $0 } ?? home.appendingPathComponent(".local/bin").path
+    let places = [(URL(fileURLWithPath: bin), "launcher/haejo")]
+        + agentSkillFolders(home: home, environment: environment).map { ($0, "skill") }
+    for (folder, target) in places where !leadsTo(folder.appendingPathComponent("haejo"), target) {
+        var path = folder.path
+        // attributesOfItem does not follow a link, so a broken one still counts.
+        while path != "/" && (try? fm.attributesOfItem(atPath: path)) == nil {
+            path = (path as NSString).deletingLastPathComponent
+        }
+        var isFolder: ObjCBool = false
+        if !fm.fileExists(atPath: path, isDirectory: &isFolder) || !isFolder.boolValue { return .notAFolder(path) }
+        if !fm.isWritableFile(atPath: path) { return .readOnly(path) }
+    }
+    return nil
 }
 
 struct PermissionReceipt: Decodable {
