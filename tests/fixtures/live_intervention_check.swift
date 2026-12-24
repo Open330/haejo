@@ -50,6 +50,8 @@ extension LiveController {
     func interventionConfirmClicked() { confirmClicked() }
     func interventionRepin() { repinPressed() }
     var interventionDraft: String { field.stringValue }
+    /// The first suggestion's own action, as its button sends it.
+    func interventionSuggest() { suggestionPressed(suggestButtons[0]) }
     /// A keystroke's effect on the field: new text, then the delegate call.
     func interventionType(_ text: String) {
         field.stringValue = text
@@ -524,6 +526,23 @@ let tokenB = String(repeating: "b2", count: 16)
     check(c.interventionHint.contains("Esc") && c.interventionStop.toolTip?.contains("Esc") == true, "Esc hint while key")
     c.interventionPanelKey(false)
     check(!c.interventionHint.contains("Esc"), "Esc hint gone after key loss")
+
+    // A suggestion fills the field while the target app still has the keyboard:
+    // the hint says to click the field before Return, until the text is gone.
+    do {
+        let (h, c) = mounted()
+        h.session.pin()
+        check(!c.interventionHint.contains("Return"), "no Return hint for an empty field")
+        c.interventionSuggest()
+        check(!c.interventionDraft.isEmpty && finals(h) == 0, "suggestion only fills")
+        check(c.interventionHint.contains("입력창 클릭 후 Return"), "filled field asks for a click first: \(c.interventionHint)")
+        c.interventionPanelKey(true)
+        check(!c.interventionHint.contains("클릭"), "no click asked once the panel has the keyboard: \(c.interventionHint)")
+        c.interventionPanelKey(false)
+        c.interventionStopPressed()
+        check(c.interventionDraft.isEmpty && !c.interventionHint.contains("Return"), "cleared field drops the hint: \(c.interventionHint)")
+        c.close()
+    }
 
     var phases: [LiveSession.Phase] = []
     func stopUsable() {

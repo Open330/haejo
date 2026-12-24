@@ -169,6 +169,8 @@ class LivePanelRenderSourceTests(unittest.TestCase):
                           'makeFirstResponder', 'textEdited'):
             self.assertNotIn(forbidden, handler)
         self.assertEqual(1, source.count('#selector(suggestionPressed(_:))'))
+        # The target app keeps the keyboard, so the tooltip asks for a click before Return.
+        self.assertIn('button.toolTip = "입력창에 채우기만 해요. 입력창을 클릭한 뒤 Return을 눌러야 전달돼요"', source)
 
     def test_card_cancel_is_only_stop(self):
         source = code(CONTROLLER.read_text())
