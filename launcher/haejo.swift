@@ -1016,6 +1016,8 @@ atexit { unlink(rendezvousPath); rmdir(runDir) }
 // the helper's place, and only the peer check stood between us and it.
 
 var helperRunning: NSRunningApplication?
+/// Entered while LaunchServices is opening the helper and `helperRunning` is not known yet.
+let helperOpening = DispatchGroup()
 
 /// The listening end of the rendezvous, bound before anything is launched.
 @Sendable func openRendezvous() -> Int32? {
@@ -1112,12 +1114,15 @@ var helperRunning: NSRunningApplication?
         return nil
     }
     defer { close(listener) }
-    guard let app = launchHelper() else {
+    helperOpening.enter()
+    let opened = launchHelper()
+    helperRunning = opened
+    helperOpening.leave()
+    guard let app = opened else {
         FileHandle.standardError.write(Data(
             "haejo: \(helperApp.path) 을 열지 못했습니다\n".utf8))
         return nil
     }
-    helperRunning = app
     guard let conn = acceptWithin(listener, seconds: 20) else {
         app.forceTerminate()
         helperRunning = nil
@@ -1186,6 +1191,13 @@ if let liveDirective {
                              helperPeer: { fd in
                                  peerToken(fd).map { ["pid": Int($0.val.5), "pid_version": Int($0.val.7)] as [String: Any] }
                              })
+    // Ended while the helper was still being opened: wait briefly to learn
+    // which one it is, or it would stay until its own rendezvous times out.
+    // Short, because the menu kills this launcher two seconds after a stop.
+    let openingEnds = ProcessInfo.processInfo.systemUptime + 1
+    while helperOpening.wait(timeout: .now()) == .timedOut, ProcessInfo.processInfo.systemUptime < openingEnds {
+        _ = CFRunLoopRunInMode(CFRunLoopMode.defaultMode, 0.05, false)
+    }
     if let app = helperRunning, !app.isTerminated {
         app.terminate()
         let deadline = ProcessInfo.processInfo.systemUptime + 2
@@ -1865,15 +1877,47 @@ enum HaejoLive {
         return info.pbi_start_tvsec &* 1_000_000 &+ info.pbi_start_tvusec
     }
 
+    /// `struct proc_uniqidentifierinfo` (xnu bsd/sys/proc_info_private.h, not in
+    /// the SDK): 56 bytes, checked against what the kernel says it wrote.
+    private struct ProcessVersions {
+        var uuid: (UInt64, UInt64) = (0, 0)
+        var unique: UInt64 = 0, parentUnique: UInt64 = 0
+        /// New at every fork and every exec.
+        var version: Int32 = 0
+        /// The parent's `version` when this process was forked.
+        var parentVersionAtFork: Int32 = 0
+        var reserved: (UInt64, UInt64) = (0, 0)
+    }
+
+    /// nil when unreadable or not exactly the known size.
+    private static func processVersions(_ pid: pid_t) -> ProcessVersions? {
+        let size = MemoryLayout<ProcessVersions>.size
+        guard pid > 0, size == 56 else { return nil }
+        // Room to spare, so a structure that grew is seen as another size.
+        var raw = [UInt8](repeating: 0, count: 256)
+        guard proc_pidinfo(pid, 17 /* PROC_PIDUNIQIDENTIFIERINFO */, 0, &raw, Int32(raw.count)) == Int32(size) else { return nil }
+        return raw.withUnsafeBytes { $0.loadUnaligned(as: ProcessVersions.self) }
+    }
+
+    /// The parent still runs the program that forked us: exec keeps the pid
+    /// and the start time, but not the process version. Unreadable refuses.
+    private static func parentImageProblem(_ parent: pid_t) -> String? {
+        guard let mine = processVersions(getpid()), let theirs = processVersions(parent),
+              mine.parentVersionAtFork != 0, theirs.version != 0 else { return "live_parent_unreadable" }
+        return mine.parentVersionAtFork == theirs.version ? nil : "live_parent_changed"
+    }
+
     /// Is the DIRECT parent's running code satisfying `requirement`? The
-    /// parent's pid and kernel start time are read before and after the
-    /// dynamic check: had the parent exited we would have been reparented,
-    /// and a reused pid has another start time, so an unchanged pair means
-    /// the code checked is the process that started us.
+    /// parent's pid, kernel start time and process version are read before
+    /// and after the dynamic check: had the parent exited we would have been
+    /// reparented, a reused pid has another start time, and a parent that
+    /// became another program since it started us has another version, so all
+    /// unchanged means the code checked is the program that started us.
     static func parentProblem(requirement: String?) -> String? {
         guard let requirement else { return "live_launcher_unsigned" }
         let parent = getppid()
         guard parent > 1, let started = processStart(parent) else { return "live_parent_missing" }
+        if let why = parentImageProblem(parent) { return why }
         var code: SecCode?
         guard SecCodeCopyGuestWithAttributes(nil, [kSecGuestAttributePid: NSNumber(value: parent)] as CFDictionary,
                                              [], &code) == errSecSuccess, let code else { return "live_parent_unreadable" }
@@ -1882,7 +1926,7 @@ enum HaejoLive {
               let compiled else { return "live_requirement_invalid" }
         guard SecCodeCheckValidity(code, [], compiled) == errSecSuccess else { return "live_parent_not_menu" }
         guard getppid() == parent, processStart(parent) == started else { return "live_parent_changed" }
-        return nil
+        return parentImageProblem(parent)
     }
 
     static func admitOrExit(_ argv: [String]) -> Directive? {

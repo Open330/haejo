@@ -50,6 +50,13 @@ def section(start, end):
 
 
 HARNESS = r'''
+// The real call; for the process-version read the kernel can be made to
+// report another size (0: unreadable).
+func proc_pidinfo(_ pid: Int32, _ flavor: Int32, _ arg: UInt64, _ buffer: UnsafeMutableRawPointer?, _ size: Int32) -> Int32 {
+    let wrote = Darwin.proc_pidinfo(pid, flavor, arg, buffer, size)
+    if flavor == 17, let forced = ProcessInfo.processInfo.environment["HARNESS_VERSION_SIZE"] { return Int32(forced)! }
+    return wrote
+}
 let args = CommandLine.arguments
 let mode = args[1]
 func input() -> Any { try! JSONSerialization.jsonObject(with: FileHandle.standardInput.readDataToEndOfFile()) }
@@ -119,6 +126,11 @@ case "pipes":
     FileHandle.standardError.write(Data((problem + "\n").utf8))
 case "parent":
     emit(HaejoLive.parentProblem(requirement: args.count > 2 ? args[2] : nil) ?? "ok")
+case "parent_held":
+    // The parent check, once the test says the parent is what it should be.
+    print(getppid()); fflush(stdout)
+    _ = readLine()
+    emit(HaejoLive.parentProblem(requirement: args[2]) ?? "ok")
 case "run":
     let env = ProcessInfo.processInfo.environment
     let directive = HaejoLive.Directive(bundle: args[3], pid: Int32(args[4])!, windowID: UInt32(args[5])!, epoch: args[6])
@@ -424,6 +436,39 @@ class LiveLauncherHarness(unittest.TestCase):
             run = subprocess.run(['/bin/sh', '-c', script, str(self.binary), requirement],
                                  capture_output=True, timeout=10, stdin=subprocess.DEVNULL)
             self.assertEqual(expected, json.loads(run.stdout), run.stderr.decode())
+
+    def test_a_parent_that_became_another_program_is_refused(self):
+        # Same pid and start time after exec: only the process version tells
+        # that the program checked is not the one that started the launcher.
+        # The parent is /bin/sh, which stays itself or becomes /bin/sleep.
+        for after, requirement, expected in (
+                ('exec /bin/sleep 20', 'identifier "com.apple.sleep" and anchor apple', 'live_parent_changed'),
+                ('wait', 'anchor apple', 'ok')):
+            with self.subTest(after=after):
+                run = subprocess.Popen(['/bin/sh', '-c', f'exec 3<&0; "$0" parent_held "$1" <&3 & {after}',
+                                        str(self.binary), requirement],
+                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+                try:
+                    self.assertEqual(run.pid, int(run.stdout.readline()))
+                    deadline = time.monotonic() + 10
+                    while after != 'wait' and time.monotonic() < deadline:
+                        name = subprocess.run(['/bin/ps', '-o', 'comm=', '-p', str(run.pid)], capture_output=True, text=True)
+                        if name.stdout.strip().endswith('sleep'):
+                            break
+                        time.sleep(0.05)
+                    run.stdin.write('\n'); run.stdin.flush()
+                    self.assertEqual(expected, json.loads(run.stdout.readline()))
+                finally:
+                    run.kill(); run.wait()
+                    run.stdin.close(); run.stdout.close()
+
+    def test_an_unreadable_process_version_is_refused(self):
+        script = '"$0" parent "$1"; exit $?'
+        for size, expected in (('56', 'ok'), ('0', 'live_parent_unreadable'), ('-1', 'live_parent_unreadable'),
+                               ('48', 'live_parent_unreadable'), ('64', 'live_parent_unreadable')):
+            run = subprocess.run(['/bin/sh', '-c', script, str(self.binary), 'anchor apple'], capture_output=True,
+                                 timeout=10, stdin=subprocess.DEVNULL, env=dict(os.environ, HARNESS_VERSION_SIZE=size))
+            self.assertEqual(expected, json.loads(run.stdout), size)
 
     def test_live_environment_carries_no_task_vault_or_terminal(self):
         env = dict(os.environ, BW_SESSION='fixture-not-a-secret', HAEJO_TASK='t-0123456789abcdef01234567',
