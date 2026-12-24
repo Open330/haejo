@@ -189,6 +189,13 @@ struct PermissionReceipt: Decodable {
     func valid(for expected: String) -> Bool { bundle_id == expected && pid > 0 }
 }
 
+/// macOS 27.3 replaced the Accessibility list and its switches with a pane
+/// that takes no dropped app: `+` adds one, and the person then picks which
+/// apps it may control. The older pane is a list that accepts a drop.
+func controlIsPerApp(_ version: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion) -> Bool {
+    (version.majorVersion, version.minorVersion) >= (27, 3)
+}
+
 /// The two grants the helper holds, in the order the person is asked for them.
 enum Permission: CaseIterable {
     case control, screen
@@ -206,10 +213,13 @@ enum Permission: CaseIterable {
         case .screen: return "접근성 정보만으로 알 수 없는 화면을 확인할 때 앱 창을 캡처하는 데 필요해요."
         }
     }
-    /// Where it is in System Settings. macOS 27 renamed the Accessibility pane.
-    var location: String {
+    /// Where it is in System Settings. macOS 27 renamed the Accessibility pane,
+    /// and 27.3 renamed it again.
+    func location(perApp: Bool = controlIsPerApp()) -> String {
         switch self {
-        case .control: return "개인정보 보호 및 보안 › 손쉬운 사용 (macOS 27: Device Control and Data Access)"
+        case .control: return perApp
+            ? "개인정보 보호 및 보안 › 시스템 및 앱 보호 기능 오버라이드 (System & App Protection Override)"
+            : "개인정보 보호 및 보안 › 손쉬운 사용 (macOS 27: Device Control and Data Access)"
         case .screen: return "개인정보 보호 및 보안 › 화면 기록 (Screen & System Audio Recording)"
         }
     }
@@ -261,6 +271,11 @@ struct PermissionWatch {
     static let interval: TimeInterval = 1.5
     func shouldContinue(at now: Date, state: SetupState) -> Bool {
         !state.granted(permission) && now.timeIntervalSince(started) < Self.limit
+    }
+    /// The per-app pane grants with the first app added, while its sheet still
+    /// asks for more apps and "Always". Wait for that sheet to close.
+    func shouldHold(at now: Date, perApp: Bool, dialogOpen: Bool) -> Bool {
+        permission == .control && perApp && dialogOpen && now.timeIntervalSince(started) < Self.limit
     }
 }
 
@@ -319,9 +334,12 @@ struct SetupResume {
     }
 }
 
+/// System Settings' sidebar (measured on macOS 27.3).
+let settingsSidebarWidth: CGFloat = 230
+
 /// Where the helper panel goes next to System Settings (Cocoa coordinates).
-/// Beside it on the right if it fits, else on the left, else inside its
-/// bottom-right corner — always fully on the screen that holds it.
+/// Beside it on the right if it fits, else on the left, else at the screen
+/// edge that covers less of its list — always fully on the screen that holds it.
 func accessoryOrigin(settings: CGRect, panel: CGSize, screen: CGRect, gap: CGFloat = 12) -> CGPoint {
     let top = min(settings.maxY, screen.maxY) - panel.height
     var x: CGFloat
@@ -331,8 +349,11 @@ func accessoryOrigin(settings: CGRect, panel: CGSize, screen: CGRect, gap: CGFlo
         x = settings.minX - gap - panel.width
     } else {
         // No room beside Settings: cover its sidebar, which this step never
-        // needs. The app list and its switches sit on the right.
-        x = settings.minX + gap
+        // needs. The app list and the + under its left end must stay in reach.
+        let content = settings.minX + settingsSidebarWidth
+        let left = max(screen.minX, settings.minX - gap - panel.width)
+        let right = min(screen.maxX, settings.maxX + gap + panel.width) - panel.width
+        x = max(0, left + panel.width - content) <= max(0, settings.maxX - right) ? left : right
     }
     x = max(screen.minX, min(x, screen.maxX - panel.width))
     let y = max(screen.minY, min(top, screen.maxY - panel.height))
@@ -389,11 +410,16 @@ struct SettingsWindowCandidate {
     let id: UInt32
     let bounds: CGRect
 }
-/// A password sheet or other small modal is up in System Settings. The guide
-/// floats above every window, so it steps aside until the modal closes
-/// (on macOS 27.2 the password dialog is a 260x348 Settings window).
-func settingsModalOpen(_ candidates: [SettingsWindowCandidate]) -> Bool {
-    candidates.contains { $0.bounds.width < 500 || $0.bounds.height < 400 }
+/// The password dialog, sheets and file panels System Settings has open over
+/// its main window (on macOS 27.2 the password dialog is a 260x348 window).
+func settingsDialogs(_ candidates: [SettingsWindowCandidate], main: UInt32) -> [CGRect] {
+    candidates.filter { $0.id != main }.map(\.bounds)
+}
+
+/// The guide floats above every window, so it steps aside for a dialog it
+/// would cover. Beside one, it stays: the next steps happen in that dialog.
+func guideCovers(_ guide: CGRect, dialogs: [CGRect]) -> Bool {
+    dialogs.contains { $0.intersects(guide) }
 }
 
 func settingsMainWindow(_ candidates: [SettingsWindowCandidate], anchoredID: UInt32?) -> SettingsWindowCandidate? {

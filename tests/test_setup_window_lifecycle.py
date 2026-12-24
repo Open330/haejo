@@ -147,6 +147,26 @@ class SetupWindowLifecycleTests(unittest.TestCase):
         armGuide(); state = SetupState(); reportDirectory = receiptFolder; returns = testReturns
         finishCheck(receipt, receiptFolder)
         assert(known && state.accessibility && guideClosed() && testReturns == returns + 1)
+        // The per-app pane (macOS 27.3) grants while its sheet still has steps
+        // left: setup waits for the sheet, then returns once.
+        perAppControl = true
+        armGuide(); state = SetupState(); reportDirectory = receiptFolder; returns = testReturns
+        settingsDialogFrames = [CGRect(x: 0, y: 0, width: 459, height: 342)]
+        finishCheck(receipt, receiptFolder)
+        assert(watch != nil && permissionGuideID != nil && testReturns == returns, "Came back over the open sheet")
+        assert(panel.state.stringValue.contains("완료"))
+        // A dialog under the guide hides it; one beside it does not.
+        panel.setFrameOrigin(.zero); guideMovedByPerson = true
+        let ordersBesideSheet = testPanelOrders
+        placeAccessory()
+        assert(testPanelOrders == ordersBesideSheet, "The guide covered a dialog")
+        settingsDialogFrames = [CGRect(x: 3000, y: 0, width: 459, height: 342)]
+        placeAccessory()
+        assert(testPanelOrders == ordersBesideSheet + 1, "The guide left while its steps go on")
+        guideMovedByPerson = false
+        settingsDialogFrames = []; reportDirectory = receiptFolder; finishCheck(receipt, receiptFolder)
+        assert(guideClosed() && testReturns == returns + 1)
+        perAppControl = false; returns = testReturns - 1
         // No watch (a background launch, a refresh, a closed setup window):
         // the same receipt changes the rows and leaves focus where it is.
         reportDirectory = receiptFolder; finishCheck(receipt, receiptFolder)

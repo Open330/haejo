@@ -47,7 +47,19 @@ import Foundation
   assert(!watch.shouldContinue(at: start.addingTimeInterval(PermissionWatch.limit), state: waiting))
   waiting.screen = true
   assert(!watch.shouldContinue(at: start.addingTimeInterval(5), state: waiting))
-  print("Permission watch: order, grant and time limit PASS")
+  // The per-app pane grants before its sheet is done; only that one is held.
+  func version(_ major: Int, _ minor: Int) -> OperatingSystemVersion { .init(majorVersion: major, minorVersion: minor, patchVersion: 1) }
+  assert(!controlIsPerApp(version(26, 5)) && !controlIsPerApp(version(27, 2)))
+  assert(controlIsPerApp(version(27, 3)) && controlIsPerApp(version(28, 0)))
+  assert(Permission.control.location(perApp: true).contains("System & App Protection Override"))
+  assert(Permission.control.location(perApp: false).contains("Device Control and Data Access"))
+  let control = PermissionWatch(permission: .control, started: start), soon = start.addingTimeInterval(5)
+  assert(control.shouldHold(at: soon, perApp: true, dialogOpen: true))
+  assert(!control.shouldHold(at: soon, perApp: true, dialogOpen: false))
+  assert(!control.shouldHold(at: soon, perApp: false, dialogOpen: true))
+  assert(!control.shouldHold(at: start.addingTimeInterval(PermissionWatch.limit), perApp: true, dialogOpen: true))
+  assert(!watch.shouldHold(at: soon, perApp: true, dialogOpen: true))
+  print("Permission watch: order, grant, open sheet and time limit PASS")
 
   // The helper panel sits beside System Settings and never off screen.
   let screen = CGRect(x: 0, y: 0, width: 1440, height: 900)
@@ -57,7 +69,16 @@ import Foundation
   let left = accessoryOrigin(settings: CGRect(x: 700, y: 200, width: 700, height: 600), panel: panel, screen: screen)
   assert(left.x == 428)
   let inside = accessoryOrigin(settings: CGRect(x: 100, y: 0, width: 1300, height: 900), panel: panel, screen: screen)
-  assert(inside.x == 100 + 12 && inside.y == 600)
+  assert(inside.x == 0 && inside.y == 600)
+  // A small display (1024 pt, macOS 27.3): the + under the list's left end and
+  // the sheet that chooses apps stay clear of the guide.
+  let small = CGRect(x: 0, y: 0, width: 1024, height: 768), guide = CGSize(width: 300, height: 560)
+  let settingsPane = CGRect(x: 142, y: 86, width: 740, height: 624)
+  let edge = accessoryOrigin(settings: settingsPane, panel: guide, screen: small)
+  assert(edge.x == 0 && edge.x + guide.width <= settingsPane.minX + settingsSidebarWidth)
+  assert(!guideCovers(CGRect(origin: edge, size: guide), dialogs: [CGRect(x: 421, y: 200, width: 459, height: 342)]))
+  // Settings against the left edge: the other side covers less of the list.
+  assert(accessoryOrigin(settings: CGRect(x: 0, y: 86, width: 740, height: 624), panel: guide, screen: small).x == 724)
   for settings in [CGRect(x: -400, y: 850, width: 700, height: 600), CGRect(x: 1300, y: -500, width: 700, height: 600)] {
     let p = accessoryOrigin(settings: settings, panel: panel, screen: screen)
     assert(p.x >= 0 && p.x + panel.width <= 1440 && p.y >= 0 && p.y + panel.height <= 900)
@@ -80,8 +101,11 @@ import Foundation
   let reopened = SettingsWindowCandidate(id: 20, bounds: mainWindow.bounds)
   assert(settingsMainWindow([reopened], anchoredID: 10)?.id == 20)
   assert(settingsMainWindow([password, reopened], anchoredID: 10) == nil)
-  assert(settingsModalOpen([password, mainWindow]))
-  assert(!settingsModalOpen([mainWindow]) && !settingsModalOpen([largeModal, mainWindow]))
+  assert(settingsDialogs([password, mainWindow], main: 10) == [password.bounds])
+  assert(settingsDialogs([largeModal, mainWindow], main: 10) == [largeModal.bounds])
+  assert(settingsDialogs([mainWindow], main: 10).isEmpty)
+  assert(guideCovers(CGRect(x: 200, y: 200, width: 300, height: 480), dialogs: [password.bounds]))
+  assert(!guideCovers(CGRect(x: 812, y: 100, width: 300, height: 480), dialogs: [password.bounds]))
   print("Settings anchor: delayed window, password-only, modal front, lost anchor and movement PASS")
 
   // Real isolated filesystem layouts: readiness must follow the installed

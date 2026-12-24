@@ -110,3 +110,14 @@ func testTerminalOpen(_ urls:[URL], withApplicationAt app:URL,
             self.assertEqual({'ready':True,'opening':True,'handoff':True,'expiry':True},
                              json.loads((output/'first-run-state-check.json').read_text()))
             self.assertTrue((output/'setup.png').is_file())
+            # Both control panes: the list that takes a drop, and macOS 27.3's
+            # + menu. The renderer refuses clipped or off-screen guide text.
+            for pane in ('list','per-app'):
+                for extra in ([],['--show-help']):
+                    with self.subTest(pane=pane,extra=extra):
+                        shot=folder/f'guide-{pane}-{len(extra)}'
+                        guide=subprocess.run([str(binary),'--snapshot',str(shot),'--standalone','--waiting','control',
+                                              '--control-pane',pane,'--compact','--brand-assets',str(ROOT/'docs/assets'),*extra],
+                                             capture_output=True,text=True,timeout=45)
+                        self.assertEqual(0,guide.returncode,guide.stderr)
+                        self.assertTrue((shot/'panel.png').is_file())
