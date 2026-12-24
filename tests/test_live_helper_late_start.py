@@ -86,7 +86,7 @@ class LateHelper(unittest.TestCase):
         return run.stdout.split(), time.monotonic() - began
 
     def test_a_helper_that_opens_after_the_end_is_ended(self):
-        self.assertEqual(['opened', 'ended'], self.launch('0.5')[0])
+        self.assertEqual(['opened', 'ended'], self.launch('0.2')[0])
 
     def test_the_wait_is_short_and_only_for_a_helper_being_opened(self):
         # Never handed over: given up after about a second.
