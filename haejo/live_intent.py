@@ -230,6 +230,8 @@ RELATIVE_CODES = {'옆': 'adjacent', '오른쪽': 'right', '왼쪽': 'left', '�
                   '밑': 'down', '다음': 'next', '이전': 'previous'}
 _RELATIVE = re.compile(r'(?:그|이|저)?(?P<rel>옆|오른쪽|왼쪽|위|아래|밑|다음|이전)'
                        r'(?:에|쪽|쪽에|에있는|쪽에있는|의)?(?:거|것|꺼|칸|버튼|항목)(?:야|요|이야)?')
+# Said alone these name a paging button at least as often as a step from focus: held.
+_PAGE_BUTTON = re.compile(r'(?:다음|이전)버튼(?:야|요|이야)?')
 _WHERE = (r'(?:어디야|어디있어|어딨어|어디에있어|어디있지|어디예요|어디에요|어디있어요|어딨어요|어디있나요|'
           r'어디지|어딨지|어디에있지|어디에있어요|어디에있나요|어딨나요)')
 _SHOW = r'(?:찾아줘|찾아주세요|보여줘|보여주세요)'
@@ -974,6 +976,8 @@ def _classify_final(text, flows):
         return _hold('quoted', submit_forbidden=guarded)
     frags = [_parse_segment(s, names) for s in segments]
     if len(frags) == 1:
+        if _PAGE_BUTTON.fullmatch(_compact(spaced)):
+            return _hold('unsupported', submit_forbidden=guarded)
         result = _from_frag(frags[0], corrected=False, guarded=guarded)
     else:
         result = _merge(frags, guarded)

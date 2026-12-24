@@ -287,6 +287,18 @@ class OtherKindTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(classify(text).reason, 'caption_artifact')
 
+    def test_a_paging_button_is_not_a_step_from_focus(self):
+        for text in ('다음 버튼', '이전 버튼', '다음 버튼이야', '제출하지 마 다음 버튼'):
+            for final in (True, False):
+                with self.subTest(text=text, final=final):
+                    r = classify(text, final=final)
+                    self.assertEqual((r.kind, r.relative, r.query), ('hold', False, ''))
+        self.assertEqual((classify('다음 버튼 어디야').query, classify('다음 버튼 어디야').relative), ('다음', False))
+        for text, code in (('아니, 다음 버튼', 'next'), ('그 다음 버튼', 'next'), ('다음 거', 'next'),
+                           ('이전 항목', 'previous'), ('오른쪽 버튼', 'right'), ('옆 버튼', 'adjacent')):
+            with self.subTest(text=text):
+                self.assertEqual((classify(text).query, classify(text).relative), (code, True))
+
     def test_submit_conflicts_hold(self):
         for text in ('제출해 줘. 제출하지 마', '제출하지 마 제출해 줘', '5만 원 입력하고 제출해 줘',
                      '금액을 5만 원으로 바꿔 줘. 제출해 줘', '두 건 제출해 줘'):
