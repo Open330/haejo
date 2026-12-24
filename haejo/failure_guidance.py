@@ -85,6 +85,8 @@ def _code_and_detail(row):
     if isinstance(detail, dict):
         if detail.get("reason") == "screen_locked":
             code = "screen_locked"
+        elif code == "wait_observation_failed":
+            code = detail.get("error") or code
         code = code or detail.get("error")
         detail = detail.get("detail")
     return code if isinstance(code, str) else None, detail if isinstance(detail, str) else ""

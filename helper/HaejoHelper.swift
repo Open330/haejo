@@ -2491,9 +2491,13 @@ struct WindowListingDiagnostic {
 /// From macOS 27.3 the person picks the apps this helper may control, and a
 /// request to any other running app fails with kAXErrorAPIDisabled. Before
 /// that, the grant covers every app and the code has no such meaning.
-func appControlRefused(_ listing: WindowListingDiagnostic) -> Bool {
+func appControlRefused(axError: Int) -> Bool {
     guard #available(macOS 27.3, *) else { return false }
-    return listing.status == "ax_error" && listing.axError == Int(AXError.apiDisabled.rawValue)
+    return axError == Int(AXError.apiDisabled.rawValue)
+}
+
+func appControlRefused(_ listing: WindowListingDiagnostic) -> Bool {
+    listing.status == "ax_error" && appControlRefused(axError: listing.axError)
 }
 
 let appControlRefusedDetail = "macOS가 이 앱의 조작을 아직 허용하지 않았습니다. 앱이 멈춘 것이 아니므로 다시 시작할 필요가 없습니다."
@@ -7733,7 +7737,11 @@ func readSavePanel(_ msg: [String: Any], operationDeadline: Double? = nil) -> [S
 // Read-only: resolve only a running process, never prepare/activate the app.
 func readMenuState(_ msg: [String: Any]) -> [String: Any] {
     func refuse(_ error: String) -> [String: Any] {
-        ["type": "error", "error": error, "effect": "not_started"]
+        var reply: [String: Any] = ["type": "error", "error": error, "effect": "not_started"]
+        if error == "app_control_not_allowed" {
+            reply["detail"] = appControlRefusedDetail; reply["hint"] = appControlRefusedHint
+        }
+        return reply
     }
     let listing = msg["type"] as? String == "menu_items"
     guard Set(msg.keys) == Set(["type", "target", "path"]),
@@ -7816,7 +7824,7 @@ func readMenuState(_ msg: [String: Any]) -> [String: Any] {
         }
         if status != .success {
             if status.rawValue == -25205 || status.rawValue == -25212 { return nil }
-            readError = "menu_read_failed"
+            readError = appControlRefused(axError: Int(status.rawValue)) ? "app_control_not_allowed" : "menu_read_failed"
             return nil
         }
         if attribute == "AXMenuBar", let value = value,

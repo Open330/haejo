@@ -75,7 +75,8 @@ with `claimed_by`; windows on screen come first. The job's events and result
 carry the window it got. When an app has fewer free windows than jobs the
 batch is refused with `parallel_no_free_window` (`effect:not_started`): open
 another window or document in that app and run the manifest again. A listing
-that fails is `parallel_window_list_unavailable`. The planner works with the
+that fails is `parallel_window_list_unavailable`, or `app_control_not_allowed`
+when macOS 27.3 or later has not allowed the app. The planner works with the
 windows that are open; it opens none itself.
 
 Each worker takes its window when its session starts. In a task-bound batch

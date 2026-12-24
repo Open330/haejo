@@ -54,6 +54,8 @@ func attr(_ item: Int, _ key: String) -> Any? {
     }
     return key == "AXEnabled" ? enabled : nil
 }
+func appControlRefused(axError: Int) -> Bool { false }   // see test_menu_state_transport
+let appControlRefusedDetail = "", appControlRefusedHint = ""
 enum AXError: Int32 { case success = 0, failure = -25204, noValue = -25212 }
 var timeoutFailure = false
 var resetFailure = false

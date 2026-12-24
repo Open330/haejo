@@ -10,7 +10,7 @@ import sys
 import unittest
 from unittest.mock import patch
 
-from haejo import cli
+from haejo import cli, failure_guidance
 from haejo.agent import Agent
 from haejo.command_help import calculator_example
 from haejo.flow import Flow
@@ -108,6 +108,11 @@ class FailureGuidanceTests(unittest.TestCase):
         line, said = self.stop(app)
         self.assertIn('대화상자 닫아줘', said)
         self.assertNotIn('저장 대화상자', line)      # the CLI line is fixed words
+
+    def test_a_wait_names_the_error_that_stopped_it(self):
+        row = {'step': 0, 'action': 'wait_until', 'status': 'error', 'error': 'wait_observation_failed',
+               'detail': {'type': 'error', 'error': 'app_control_not_allowed'}}
+        self.assertIn('허용하지 않았어요', failure_guidance.explain(row)[0])
 
     def test_an_unlisted_error_still_says_whether_to_rerun(self):
         for said in self.stop(Refusing(1, error='something_new', effect='not_started')):

@@ -61,6 +61,8 @@ def wait_menu_enabled(driver, target, path, *, timeout_seconds=1, poll_interval=
         if result:=stopped():return result
         if type(reply) is dict and reply.get('type')=='error' and reply.get('error')=='aborted_by_user':
             return finish('stopped','cancelled')
+        if type(reply) is dict and reply.get('error')=='app_control_not_allowed':
+            return finish('unavailable','app_control_not_allowed')
         if not valid:return finish('unavailable','menu_state_unavailable')
         if enabled:return finish('ready','menu_enabled')
         if reads==max_reads:return finish('timeout','read_limit')
