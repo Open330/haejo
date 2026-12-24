@@ -23,6 +23,7 @@ from pathlib import Path, PurePosixPath
 import plistlib
 import re
 import subprocess
+import tomllib
 
 import build_standalone_preview as preview
 
@@ -288,9 +289,21 @@ def require_no_live(environ=None):
     return False
 
 
+def require_public_tag(tag):
+    """A public tag is this source's own version: 1.0.9 -> v1.0.9, 1.0.9rc4 -> v1.0.9-rc.4."""
+    version,number=release_version(tag)
+    if '-preview.' in tag:
+        raise ValueError('preview tags are for Haejo Live previews; use build_live_preview.py')
+    with (ROOT/'pyproject.toml').open('rb') as stream:
+        project=tomllib.load(stream)['project']['version']
+    if project!=(version+'rc'+number if number else version):
+        raise ValueError(f'tag {tag} does not match version {project} in pyproject.toml')
+    return version,number
+
+
 def build(output,identity,tag,*,baseline=None,initial_distribution=False,removal_allowlist=None):
     require_no_live()
-    version,preview_number=release_version(tag)
+    version,rc_number=require_public_tag(tag)
     before=committed_sources()
     source_packages=require_release_environment()
     previous=read_baseline(baseline,initial_distribution=initial_distribution)
@@ -317,8 +330,8 @@ def build(output,identity,tag,*,baseline=None,initial_distribution=False,removal
     info_path=output/'Contents/Info.plist'
     info=plistlib.loads(info_path.read_bytes())
     info.update(CFBundleShortVersionString=version,
-                CFBundleVersion=preview_number or subprocess.check_output(['git','rev-list','--count','HEAD'],cwd=ROOT,text=True).strip(),
-                HaejoReleaseTag=tag,HaejoBuildVariant=tag.split('-',1)[1] if preview_number else 'release',
+                CFBundleVersion=rc_number or subprocess.check_output(['git','rev-list','--count','HEAD'],cwd=ROOT,text=True).strip(),
+                HaejoReleaseTag=tag,HaejoBuildVariant=tag.split('-',1)[1] if rc_number else 'release',
                 HaejoSourceCommit=before['workspace_commit'],HaejoOnboardingSourceDigest=before['digest'])
     info_path.write_bytes(plistlib.dumps(info))
 
@@ -372,7 +385,9 @@ if __name__=='__main__':
     parser.add_argument('--initial-distribution',action='store_true',help='explicitly establish the first inventory without a previous release')
     parser.add_argument('--removal-allowlist',type=Path,help='JSON distributions/native_paths maps of exact removed names to reasons')
     args=parser.parse_args()
-    try:require_no_live()
+    try:
+        require_no_live()
+        require_public_tag(args.tag)
     except (RuntimeError,ValueError) as error:parser.error(str(error))
     fd=os.open(args.report,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
     with os.fdopen(fd,'w') as stream:
