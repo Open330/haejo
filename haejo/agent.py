@@ -1164,8 +1164,11 @@ class Agent:
 
         gated = next((e for e in res.log if e.get("status") == "gated"), None)
         if gated:
-            step = flow.steps[gated["step"]]
-            what = step.intent_text or step.action
+            if "branch" in gated:       # numbered within its branch
+                what = "조건별 작업"
+            else:
+                step = flow.steps[gated["step"]]
+                what = step.intent_text or step.action
             if gated["gate"] == "handoff_request":
                 return Turn("needs_handoff",
                             f"이 단계는 직접 해주셔야 해요: {what}. 끝나시면 이어서 할게요.",
@@ -1176,48 +1179,29 @@ class Agent:
 
         err = next((e for e in res.log if e.get("status") == "error"), last)
         step_i = err.get("step")
-        where = flow.steps[step_i].intent_text if isinstance(step_i, int) else "시작"
+        # Inside a branch the number counts the branch's steps, not the Flow's.
+        if "branch" in err:
+            where = "조건별 작업"
+        else:
+            where = flow.steps[step_i].intent_text if isinstance(step_i, int) else "시작"
+        from .failure_guidance import retry_advice
         extra = ""
         if err.get("error") == "postcondition_timeout" and "observed" in err:
             extra = (f" (기대값 {err.get('expected')!r}, 화면에서 읽은 값 "
                      f"{err.get('observed')!r})")
-        return Turn("failed", f"'{where}' 단계에서 막혔어요. {self._why(err)}{extra}",
-                    flow.name, err)
-
-    # Plain-language cause, so the user knows what to DO. The raw error can be
-    # nested under `detail` (e.g. the initial observe), so dig for it.
-    _CAUSE = {
-        "target_not_found": "그 앱을 찾지 못했어요. 앱이 켜져 있는지, 이름이 맞는지 확인해 주세요.",
-        "gui_session_unavailable": "지금은 화면에 접근할 수 없어요. tmux 안에서 실행 중이라면, tmux 밖 터미널에서 실행하거나 `reattach-to-user-namespace uv run haejo ...` 로 실행해 주세요.",
-        "no_window_content": "앱 창이 보이지 않아요. 화면 잠금을 풀고 창을 띄워 주세요.",
-        "empty_tree": "앱 화면을 읽을 수 없어요. 창을 한 번 클릭해 주세요.",
-        "target_missing": "화면에서 눌러야 할 항목을 찾지 못했어요. 화면이 예상과 다른 것 같아요.",
-        "target_ambiguous": "같은 이름의 항목이 여러 개라 무엇을 눌러야 할지 모르겠어요.",
-        "precondition_failed": "눌러야 할 항목이 지금은 비활성 상태예요.",
-        "postcondition_timeout": "동작은 했는데 결과가 화면에 나타나지 않았어요.",
-        "expect_not_met": "결과가 예상과 달라요.",
-        "stale_observation": "화면이 도중에 바뀌었어요. 다시 시도해 주세요.",
-        "action_failed": "그 동작을 수행하지 못했어요.",
-    }
+        return Turn("failed", f"'{where}' 단계에서 막혔어요. {self._why(err)}{extra} "
+                    + retry_advice(res), flow.name, err)
 
     # A dialog left open by an earlier run blocks everything that follows, and
     # the fix is one sentence — but only if the person is told what it is.
     _DIALOG_HINT = "  (\"대화상자 닫아줘\" 라고 말씀하시면 제가 닫아드릴게요.)"
 
     def _why(self, err: dict) -> str:
-        code = err.get("error")
-        detail = err.get("detail")
-        if code is None and isinstance(detail, dict):
-            code = detail.get("error")
-            detail = detail.get("detail")
-        base = self._CAUSE.get(code, "화면 상태를 다시 확인해 주세요.")
-        if isinstance(detail, str) and "대화상자" in detail:
-            return detail + self._DIALOG_HINT
-        # A driver-supplied Korean detail (candidate app list, session hint) is
-        # more actionable than the generic line — prefer it when present.
-        if isinstance(detail, str) and detail and detail != base:
-            return detail
-        return base
+        from .failure_guidance import explain
+        cause, todo = explain(err)
+        if "대화상자" in cause:
+            return cause + self._DIALOG_HINT
+        return " ".join(filter(None, (cause, todo))) or "이유를 알 수 없는 오류로 멈췄어요."
 
 
 if __name__ == "__main__":

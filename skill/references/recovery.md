@@ -1,5 +1,11 @@
 ## When a run fails
 
+`haejo run`/`replay` prints `failed: {…}` and then one line, `다음에 할 일: …`.
+It says what to look at and whether the run may already have sent input, also
+counting earlier batch rows, `--then` apps and steps before an automatic repair.
+When it says input was or may have been sent, read the app's current state first and
+continue from there; never rerun the whole Flow.
+
 A compiler correction may stop with a model deadline error after a long
 `--verify` run: verification time consumes the shared authoring deadline.
 Inspect the verified/unverified result before requesting another compile.

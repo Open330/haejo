@@ -588,6 +588,89 @@ class FlowLibraryTests(unittest.TestCase):
 
 @unittest.skipUnless(sys.platform == 'darwin' and shutil.which('swiftc'), 'AppKit required')
 class FlowPageTests(unittest.TestCase):
+    def test_page_shows_the_next_step_whole(self):
+        """A failed run: the guidance fits, and Return does not repeat an input."""
+        from haejo.failure_guidance import _RETRY, _WORDS
+        self.assertEqual(['not_started'], [key for key, words in _RETRY.items() if '다시 실행해도 돼요' in words])
+        self.assertIn(f'static let safeWords = "{_RETRY["not_started"]}"', (ROOT / 'setup/ActivityCenter.swift').read_text())
+        cause, todo = max(_WORDS.values(), key=lambda pair: len(''.join(pair)))
+        # Twice the longest advice, so any fixed line limit cuts it.
+        longest = '다음에 할 일: ' + ' '.join([cause, todo, _RETRY['earlier']] * 2)
+        safe = f'다음에 할 일: 화면이 잠겨 있어요. {_RETRY["not_started"]}'
+        record = "failed: {'status': 'error', 'detail': '" + '화면에 있는 것 ' * 100 + "'}"
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder); (folder / 'product/Logs').mkdir(parents=True)
+            for name, lines in (('sent', [record, longest]), ('safe', [record, safe]), ('mixed', [longest, record, safe]),
+                                ('long', ['x' * 70000, record, longest]), ('bare', ['Traceback']),
+                                ('unverified', ['unverified — 변경 완료를 확인할 수 없습니다.', record, longest])):
+                (folder / name).write_text('\n'.join(lines) + '\n')
+            (folder / 'longest').write_text(longest)
+            (folder / 'ActivityCenter.swift').write_text((ROOT / 'setup/ActivityCenter.swift').read_text().replace('private ', ''))
+            (folder / 'main.swift').write_text(r'''
+import AppKit
+let app=NSApplication.shared; app.setActivationPolicy(.prohibited)
+let W=CommandLine.arguments[1]; var mode="sent", names=["one","two"]
+func file(_ n:String)->String { try! String(contentsOfFile:W+"/"+n, encoding:.utf8) }
+func flow(_ n:String)->[String:Any] { ["name":n,"target":"com.apple.finder","ok":true,"editable":true,"path":W+"/"+n+".json"] }
+let page=FlowLibraryPage(runner:{ args in
+  if args.first == "replay" { if mode=="throws" { throw NSError(domain:"x",code:1) }; return (mode=="ok" ? 0 : 1, Data((mode=="ok" ? "done" : file(mode)).utf8)) }
+  let object:[String:Any] = args[1]=="show" ? ["ok":true,"flow":flow(args[2])] : args[1]=="set" ? ["ok":true,"flow":flow(args[2])] : args[1]=="rename" ? { names=names.map { $0==args[2] ? args[3] : $0 }; return ["ok":true,"flow":flow(args[3])] }() : ["ok":true,"store":W,"flows":names.map(flow)]
+  return (0, try JSONSerialization.data(withJSONObject:object))
+})
+func check(_ ok:Bool,_ what:String,line:Int=#line){ if !ok { print("FAILED line \(line): \(what) | \(page.status.stringValue.prefix(300))"); exit(1) } }
+func pump(_ until:()->Bool){ let end=Date().addingTimeInterval(20); while !until() && Date()<end { RunLoop.main.run(until:Date().addingTimeInterval(0.02)) } }
+let center=ActivityCenter(store:ActivityStore(root:URL(fileURLWithPath:W+"/product")),refreshAutomatically:true,flowPage:page)
+center.presentFlows(); center.window!.setContentSize(NSSize(width:900,height:600))
+pump { page.current?.name=="one" && !page.busy }
+func button(_ id:String)->NSButton? { var found:NSButton?; func walk(_ v:NSView){ if let b=v as? NSButton,b.accessibilityIdentifier()=="haejo.flows."+id { found=b }; v.subviews.forEach(walk) }; walk(center.window!.contentView!); return found }
+func run(_ m:String){ mode=m; page.runFlow(); pump { !page.running && !page.busy }; center.window!.contentView!.layoutSubtreeIfNeeded() }
+func shown(_ id:String)->Bool { guard let b=button(id) else { return false }; return !b.isHiddenOrHasHiddenAncestor && b.frame.width>=b.intrinsicContentSize.width-1 }
+func whole()->Bool { let f=page.status; f.maximumNumberOfLines=0; return f.frame.height+1 >= f.cell!.cellSize(forBounds:NSRect(x:0,y:0,width:f.bounds.width,height:10000)).height }
+
+check(shown("run") && shown("reveal") && shown("rename") && shown("remove"),"buttons fit the smallest window")
+check(button("run")!.keyEquivalent=="\r","run is the default")
+for m in ["sent","long"] {
+  run(m)
+  check(page.status.stringValue.hasSuffix(file("longest")) && !page.status.stringValue.contains("failed:"),"guidance only")
+  check(whole(),"guidance is not cut"); check(center.window!.frame.width<=901 && center.window!.contentView!.frame.height<=601,"window did not grow")
+  check(button("run")!.keyEquivalent=="" && button("run")!.isEnabled,"Return does not repeat")
+  check(shown("open-app") && button("open-app")!.keyEquivalent=="\r" && button("open-app")!.title.contains("Finder"),"open the app")
+  check(shown("failure-log") && page.failure!.log.contains("failed: {"),"record is reachable")
+}
+func key(_ id:String)->String { button(id)?.keyEquivalent ?? "?" }
+func pick(_ n:String){ page.table.selectRowIndexes(IndexSet(integer:page.filtered.firstIndex { $0.name==n }!),byExtendingSelection:false); pump { page.current?.name==n && !page.busy && !page.running } }
+func search(_ q:String){ page.search.stringValue=q; page.applyFilter(); pump { !page.busy } }
+func warned(_ what:String,line:Int=#line){ check(page.status.stringValue.hasSuffix(file("longest")) && key("run")=="" && key("open-app")=="\r",what,line:line) }
+page.saveFields(); pump { page.status.stringValue.contains("저장했어요") && !page.busy }
+check(page.failureRow.isHidden && key("run")=="","saving does not arm Return")
+// The warning belongs to the flow: it is there again whenever the flow is.
+pick("two"); check(page.status.stringValue.isEmpty && page.failureRow.isHidden && key("run")=="\r","another flow starts clean")
+pick("one"); warned("back from another flow")
+search("nothing"); check(page.current==nil && page.status.stringValue.isEmpty,"empty search"); search(""); warned("back from an empty search")
+search("two"); check(page.current?.name=="two" && key("run")=="\r","searched another flow"); search(""); pick("one"); warned("back from a search")
+// A later run that sent nothing does not undo what the earlier one sent.
+run("safe"); check(key("run")=="" && page.status.stringValue.contains("앞선 실행에서") && !page.status.stringValue.contains("다시 실행해도 돼요"),"earlier input is remembered")
+run("throws"); check(key("run")=="" && page.status.stringValue.contains("앞선 실행에서"),"a runner error keeps the warning")
+page.rename("one", to:"uno"); pump { page.status.stringValue.contains("바꿨어요") && !page.busy }; check(key("run")=="","renaming keeps the warning")
+page.rename("uno", to:"one"); pump { page.current?.name=="one" && !page.busy }
+run("ok"); check(page.failureRow.isHidden && page.status.stringValue.contains("완료") && key("run")=="\r","success clears the failure")
+run("safe"); check(key("run")=="\r" && key("open-app")=="" && shown("open-app") && page.status.stringValue.contains("다시 실행해도 돼요"),"safe to repeat")
+run("mixed"); check(key("run")=="","one unsafe line is enough"); run("ok")
+run("bare"); check(page.status.stringValue.contains("Traceback") && key("run")=="","no guidance is not safe"); run("ok")
+run("unverified"); check(page.status.stringValue.hasPrefix("one 결과를 확인하지 못함") && key("run")=="","unknown is not called failed"); run("ok")
+// A run that ends after another flow was picked: Return acts on neither.
+for m in ["safe","sent"] {
+  pick("two"); mode=m; page.runFlow(); pick("one")
+  check(page.status.stringValue.hasPrefix("two 실패") && key("run")=="" && key("open-app")=="","late failure names its flow")
+}
+pick("two"); warned("the late failure is still there")
+print("flow-failure-pass")
+''')
+            built = subprocess.run(['swiftc', 'ActivityCenter.swift', 'main.swift', '-o', 'check'], cwd=folder, capture_output=True, text=True, timeout=180)
+            self.assertEqual(0, built.returncode, built.stderr)
+            result = subprocess.run([str(folder / 'check'), str(folder)], capture_output=True, text=True, timeout=120)
+            self.assertIn('flow-failure-pass', result.stdout, result.stderr)
+
     def test_page_drives_the_real_cli(self):
         with tempfile.TemporaryDirectory() as folder:
             folder = Path(folder); lib = folder / 'lib'; (folder / 'product/Logs').mkdir(parents=True)

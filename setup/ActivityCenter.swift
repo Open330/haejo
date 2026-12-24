@@ -1457,6 +1457,40 @@ private func flowErrorMessage(_ code: String, _ detail: String = "") -> String {
     return known ?? ("오류 코드: " + String(code.prefix(80)) + (detail.isEmpty ? "" : " · " + String(detail.prefix(160))))
 }
 
+/// What the page shows after a run that did not finish.
+struct FlowFailure: Equatable {
+    static let prefix = "다음에 할 일: "
+    /// The same sentence as `failure_guidance._RETRY["not_started"]`.
+    static let safeWords = "아직 보낸 입력이 없으니, 확인한 뒤 다시 실행해도 돼요."
+    static let earlierWords = "이번에는 보낸 입력이 없지만, 앞선 실행에서 입력을 보냈을 수 있어요. 다시 실행하기 전에 앱의 지금 상태를 먼저 확인하세요."
+    var name: String
+    let target: String
+    let appName: String
+    let title: String
+    let advice: String
+    let guided: Bool
+    /// The run's own evidence says no input was sent, and no earlier run left
+    /// one unchecked. Anything else needs a look at the app first.
+    let safeToRepeat: Bool
+    let log: String
+    var message: String { name + " " + title + (advice.isEmpty ? "" : "\n" + advice) }
+
+    /// `afterUnchecked`: an earlier run of this flow may have sent input, and
+    /// this run's own evidence knows nothing about it.
+    init(flow: FlowSummary, code: Int32, output: String, afterUnchecked: Bool) {
+        name = flow.name; target = flow.target; appName = flow.appName
+        let lines = output.split(whereSeparator:\.isNewline).map { $0.trimmingCharacters(in:.whitespaces) }.filter { !$0.isEmpty }
+        let guidance = lines.filter { $0.hasPrefix(FlowFailure.prefix) }
+        guided = !guidance.isEmpty
+        safeToRepeat = !afterUnchecked && guided && guidance.allSatisfy { $0.contains(FlowFailure.safeWords) }
+        let said = guidance.last ?? String(lines.suffix(3).joined(separator:"\n").prefix(600))
+        advice = afterUnchecked ? said.replacingOccurrences(of:FlowFailure.safeWords, with:FlowFailure.earlierWords) : said
+        // The CLI says `unverified` when the change may well have happened.
+        title = lines.contains { $0.hasPrefix("unverified — ") } ? "결과를 확인하지 못함" : "실패 (종료 코드 \(code))"
+        log = lines.joined(separator:"\n")
+    }
+}
+
 /// The Flow page inside the Haejo window: list, inspect, run, edit defaults
 /// and request sentences, rename, delete. Steps are shown, not edited — a step
 /// change is a re-authoring, and the CLI refuses edits that would not parse.
@@ -1479,6 +1513,14 @@ final class FlowLibraryPage: NSObject, NSTableViewDataSource, NSTableViewDelegat
     var paramFields: [String: NSTextField] = [:]
     let intentsView = NSTextView()
     private var actionButtons: [NSButton] = []
+    private weak var runButton: NSButton?
+    let failureRow = NSStackView()
+    let openApp = NSButton(title:"", target:nil, action:nil)
+    private(set) var failure: FlowFailure?
+    private var failedApp: URL?
+    /// Flows whose last run may have sent input, by name. Only a finished run
+    /// clears one: picking another flow, searching or saving does not.
+    private(set) var unchecked: [String: FlowFailure] = [:]
     private var pending = 0
     var busy: Bool { pending > 0 }
     private(set) var running = false
@@ -1530,14 +1572,75 @@ final class FlowLibraryPage: NSObject, NSTableViewDataSource, NSTableViewDelegat
         split.setHoldingPriority(.defaultHigh,forSubviewAt:0); split.setHoldingPriority(.defaultLow,forSubviewAt:1)
         list.widthAnchor.constraint(greaterThanOrEqualToConstant:240).isActive = true
         details.widthAnchor.constraint(greaterThanOrEqualToConstant:300).isActive = true
-        status.maximumNumberOfLines = 4
-        for v in [top,summary,search,split,status] as [NSView] { view.addArrangedSubview(v) }
+        status.setAccessibilityIdentifier("haejo.flows.status"); say("")
+        openApp.target = self; openApp.action = #selector(openFailedApp); openApp.bezelStyle = .rounded
+        openApp.setAccessibilityIdentifier("haejo.flows.open-app")
+        failureRow.spacing = 8
+        failureRow.addArrangedSubview(openApp)
+        failureRow.addArrangedSubview(button("자세한 기록…","doc.text",#selector(showFailureLog),"haejo.flows.failure-log"))
+        for v in [top,summary,search,split,status,failureRow] as [NSView] { view.addArrangedSubview(v) }
+        view.setCustomSpacing(8, after:status)
         for v in [top,search,split,status] as [NSView] { v.widthAnchor.constraint(equalTo:view.widthAnchor).isActive = true }
-        split.heightAnchor.constraint(greaterThanOrEqualToConstant:340).isActive = true
+        split.heightAnchor.constraint(greaterThanOrEqualToConstant:240).isActive = true
         intentsView.isRichText = false; intentsView.font = .systemFont(ofSize:12)
         intentsView.isAutomaticQuoteSubstitutionEnabled = false; intentsView.isAutomaticTextReplacementEnabled = false
         intentsView.setAccessibilityIdentifier("haejo.flows.intents")
         showDetail(nil)
+    }
+
+    // MARK: status
+
+    /// Every line under the list goes through here, so a failure's buttons
+    /// never stay next to a later message.
+    private func say(_ text: String, failure: FlowFailure? = nil) {
+        let app = failure.flatMap { FlowLibraryPage.application($0.target) }
+        self.failure = failure; failedApp = app
+        status.stringValue = text
+        // Guidance is short and must be read whole; raw output is cut.
+        status.maximumNumberOfLines = failure?.guided == true ? 0 : 4
+        status.textColor = failure == nil ? .secondaryLabelColor : .labelColor
+        failureRow.isHidden = failure == nil
+        openApp.isHidden = app == nil
+        if let failure, let app {
+            // The page's own name for the app; a raw bundle id becomes the app's.
+            openApp.title = (failure.appName != failure.target ? failure.appName : app.deletingPathExtension().lastPathComponent) + " 열어 확인"
+        }
+        updateDefaultButton()
+    }
+
+    private func updateDefaultButton() {
+        // While the message is about another flow, Return does neither.
+        let aboutThis = failure == nil || failure?.name == current?.name
+        let check = current.map { unchecked[$0.name] != nil } ?? false
+        runButton?.keyEquivalent = aboutThis && !check ? "\r" : ""
+        openApp.keyEquivalent = aboutThis && check && failedApp != nil ? "\r" : ""
+    }
+
+    /// Flow targets are bundle ids or app names; a parameterized one has no app.
+    static func application(_ target: String) -> URL? {
+        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier:target) { return url }
+        return NSWorkspace.shared.runningApplications.first { $0.activationPolicy == .regular && $0.localizedName == target }?.bundleURL
+    }
+
+    @objc func openFailedApp() {
+        guard let failedApp else { return }
+        NSWorkspace.shared.openApplication(at:failedApp, configuration:NSWorkspace.OpenConfiguration())
+    }
+
+    @objc func showFailureLog() {
+        guard let failure, let window else { return }
+        let alert = NSAlert(); alert.messageText = "이번 실행의 자세한 기록"
+        alert.informativeText = "화면에서 읽은 글자가 들어 있을 수 있으니, 복사해 보내기 전에 확인하세요."
+        let scroll = NSScrollView(frame:NSRect(x:0,y:0,width:460,height:220)); scroll.hasVerticalScroller = true; scroll.borderType = .bezelBorder
+        let text = NSTextView(frame:NSRect(origin:.zero,size:scroll.contentSize)); text.isEditable = false
+        text.isVerticallyResizable = true; text.autoresizingMask = [.width]; text.font = .monospacedSystemFont(ofSize:11, weight:.regular)
+        text.string = failure.log.isEmpty ? "남은 기록이 없어요." : failure.log
+        text.setAccessibilityIdentifier("haejo.flows.failure-log-text"); scroll.documentView = text
+        alert.accessoryView = scroll; alert.addButton(withTitle:"닫기"); alert.addButton(withTitle:"복사")
+        alert.beginSheetModal(for:window) { response in
+            guard response == .alertSecondButtonReturn else { return }
+            NSPasteboard.general.clearContents(); NSPasteboard.general.setString(failure.log, forType:.string)
+        }
     }
 
     // MARK: data
@@ -1562,7 +1665,7 @@ final class FlowLibraryPage: NSObject, NSTableViewDataSource, NSTableViewDelegat
             DispatchQueue.main.async {
                 self.pending -= 1; self.updateButtons()
                 if (result["ok"] as? Bool) != true {
-                    self.status.stringValue = flowErrorMessage(result["error"] as? String ?? "library_unavailable", result["detail"] as? String ?? "")
+                    self.say(flowErrorMessage(result["error"] as? String ?? "library_unavailable", result["detail"] as? String ?? ""))
                     return
                 }
                 done(result)
@@ -1598,7 +1701,7 @@ final class FlowLibraryPage: NSObject, NSTableViewDataSource, NSTableViewDelegat
             table.selectRowIndexes(IndexSet(integer:i), byExtendingSelection:false); load(filtered[i].name)
         } else if let first = filtered.first {
             table.selectRowIndexes(IndexSet(integer:0), byExtendingSelection:false); load(first.name)
-        } else { current = nil; showDetail(nil) }
+        } else { current = nil; if failure != nil { say("") }; showDetail(nil) }
     }
 
     func load(_ name: String) {
@@ -1610,7 +1713,12 @@ final class FlowLibraryPage: NSObject, NSTableViewDataSource, NSTableViewDelegat
 
     func apply(detail flow: FlowSummary) {
         if current == flow { return }
+        // The message stays: a run that ended after another flow was picked
+        // is reported here, and names its flow.
+        let switched = current?.name != flow.name
         current = flow; showDetail(flow)
+        if switched, status.stringValue.isEmpty, let left = unchecked[flow.name] { say(left.message, failure:left) }
+        updateDefaultButton()
     }
 
     func controlTextDidChange(_ obj: Notification) { if (obj.object as? NSSearchField) === search { applyFilter() } }
@@ -1637,7 +1745,7 @@ final class FlowLibraryPage: NSObject, NSTableViewDataSource, NSTableViewDelegat
     func tableViewSelectionDidChange(_ notification: Notification) {
         guard filtered.indices.contains(table.selectedRow) else { return }
         let name = filtered[table.selectedRow].name
-        if current?.name != name { status.stringValue = ""; load(name) }
+        if current?.name != name { say(""); load(name) }
     }
 
     // MARK: detail
@@ -1675,14 +1783,18 @@ final class FlowLibraryPage: NSObject, NSTableViewDataSource, NSTableViewDelegat
             detail.addArrangedSubview(activityLabel("같은 이름의 기본 Flow가 있어 실행하면 기본 버전이 쓰여요. 이 파일을 쓰려면 이름을 바꾸세요.", 12, secondary:true))
         }
         let run = button("실행", "play.fill", #selector(runFlow), "haejo.flows.run")
-        run.keyEquivalent = "\r"
-        let row = NSStackView(views:[run, button("Finder에서 보기","folder",#selector(reveal),"haejo.flows.reveal")]); row.spacing = 8
+        runButton = run; updateDefaultButton()
+        // Two rows: four buttons in one do not fit the smallest window, and
+        // the first to be squeezed out was 실행.
+        var rows = [NSStackView(views:[run, button("Finder에서 보기","folder",#selector(reveal),"haejo.flows.reveal")])]
         if f.editable {
-            row.addArrangedSubview(button("이름 변경…","pencil",#selector(promptRename),"haejo.flows.rename"))
-            row.addArrangedSubview(button("삭제…","trash",#selector(confirmRemove),"haejo.flows.remove"))
+            rows.append(NSStackView(views:[button("이름 변경…","pencil",#selector(promptRename),"haejo.flows.rename"),
+                                           button("삭제…","trash",#selector(confirmRemove),"haejo.flows.remove")]))
         }
-        actionButtons = row.arrangedSubviews.compactMap { $0 as? NSButton }
-        detail.addArrangedSubview(row)
+        for row in rows {
+            row.spacing = 8; detail.addArrangedSubview(row)
+            actionButtons += row.arrangedSubviews.compactMap { $0 as? NSButton }
+        }
 
         detail.addArrangedSubview(divider())
         detail.addArrangedSubview(section("입력값"))
@@ -1763,7 +1875,7 @@ final class FlowLibraryPage: NSObject, NSTableViewDataSource, NSTableViewDelegat
     @objc func runFlow() {
         guard let f = current, f.ok, !running else { return }
         let missing = f.params.filter { (paramFields[$0.0]?.stringValue ?? "").isEmpty }.map { $0.0 }
-        if !missing.isEmpty { status.stringValue = "입력값을 넣어 주세요: " + missing.joined(separator:", "); return }
+        if !missing.isEmpty { say("입력값을 넣어 주세요: " + missing.joined(separator:", ")); return }
         let lasting = f.steps.filter { $0.consequential }
         guard !lasting.isEmpty, let window else { start(runArguments(confirmed:false)); return }
         let alert = NSAlert(); alert.messageText = "\(f.name)을(를) 실행할까요?"
@@ -1776,19 +1888,29 @@ final class FlowLibraryPage: NSObject, NSTableViewDataSource, NSTableViewDelegat
     }
 
     private func start(_ args: [String]) {
-        guard let name = current?.name else { return }
-        running = true; updateButtons(); status.stringValue = "\(name) 실행 중… 메뉴바의 Haejo에서 중단할 수 있어요."
+        guard let flow = current else { return }
+        let name = flow.name
+        running = true; updateButtons(); say("\(name) 실행 중… 메뉴바의 Haejo에서 중단할 수 있어요.")
         queue.async { [weak self] in
             guard let self else { return }
             let outcome = Result { try self.runner(args) }
             DispatchQueue.main.async {
                 self.running = false; self.updateButtons()
                 switch outcome {
-                case .failure: self.status.stringValue = flowErrorMessage("runtime_unavailable")
+                case .failure:
+                    self.say(flowErrorMessage("runtime_unavailable") + (self.unchecked[name] == nil ? "" : "\n" + FlowFailure.earlierWords))
                 case .success(let (code, data)):
-                    let text = String(decoding:data.prefix(65536), as:UTF8.self)
+                    // The end of the output says how the run finished.
+                    let text = String(decoding:data.suffix(65536), as:UTF8.self)
+                    if code != 0 {
+                        let failure = FlowFailure(flow:flow, code:code, output:text, afterUnchecked:self.unchecked[name] != nil)
+                        if !failure.safeToRepeat { self.unchecked[name] = failure }
+                        self.say(failure.message, failure:failure)
+                        return
+                    }
+                    self.unchecked[name] = nil
                     let tail = text.split(separator:"\n").map { $0.trimmingCharacters(in:.whitespaces) }.filter { !$0.isEmpty }.suffix(3).joined(separator:"\n")
-                    self.status.stringValue = (code == 0 ? "\(name) 완료" : "\(name) 실패 (종료 코드 \(code))") + (tail.isEmpty ? "" : "\n" + String(tail.prefix(600)))
+                    self.say("\(name) 완료" + (tail.isEmpty ? "" : "\n" + String(tail.prefix(600))))
                 }
             }
         }
@@ -1807,8 +1929,8 @@ final class FlowLibraryPage: NSObject, NSTableViewDataSource, NSTableViewDelegat
         guard let f = current, f.editable else { return }
         perform(saveArguments()) { [weak self] result in
             guard let self, let object = result["flow"] as? [String: Any], let flow = FlowSummary(object) else { return }
-            self.status.stringValue = "\(flow.name)의 입력값과 문장을 저장했어요."
-            self.current = nil; self.apply(detail:flow); self.reloadListOnly()
+            self.say("\(flow.name)의 입력값과 문장을 저장했어요.")
+            self.current = flow; self.showDetail(flow); self.reloadListOnly()
         }
     }
 
@@ -1838,7 +1960,8 @@ final class FlowLibraryPage: NSObject, NSTableViewDataSource, NSTableViewDelegat
         guard !new.isEmpty, new != old else { return }
         perform(["rename", old, new]) { [weak self] result in
             guard let self, let object = result["flow"] as? [String: Any], let flow = FlowSummary(object) else { return }
-            self.status.stringValue = "이름을 \(flow.name)(으)로 바꿨어요."
+            if var left = self.unchecked.removeValue(forKey:old) { left.name = flow.name; self.unchecked[flow.name] = left }
+            self.say("이름을 \(flow.name)(으)로 바꿨어요.")
             self.current = flow; self.showDetail(flow); self.reloadListOnly()
         }
     }
@@ -1857,7 +1980,8 @@ final class FlowLibraryPage: NSObject, NSTableViewDataSource, NSTableViewDelegat
     func remove(_ name: String) {
         perform(["rm", name]) { [weak self] _ in
             guard let self else { return }
-            self.status.stringValue = "\(name)을(를) 삭제했어요."
+            self.unchecked[name] = nil
+            self.say("\(name)을(를) 삭제했어요.")
             self.current = nil; self.reloadListOnly()
         }
     }
