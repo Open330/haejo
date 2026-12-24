@@ -136,6 +136,8 @@ Windows·Linux 데스크톱, Intel Mac, 모든 앱의 자동 복구, 무인 인�
 `setup/check_release.py`는 실제 DMG를 읽기 전용으로 마운트해 앱 파일을 원본과
 비교하고, 앱·런처·helper 서명, DMG 체크섬, Applications 링크를 확인합니다.
 검사 후 이미지를 분리합니다. 앱 실행·설치·권한 요청은 하지 않습니다.
+마이크 권한이나 내부 배포 채널 표시가 있는 Haejo 라이브 앱은
+`public_build_without_live`로 막습니다.
 포함된 앱과 DMG 각각의 Gatekeeper 승인·공증 ticket, 위 검토 근거가 없으면
 exit 1과 `blocked`를
 기록합니다. 설치 검사만 통과했다고 공개 승인을 만들지 않습니다.
