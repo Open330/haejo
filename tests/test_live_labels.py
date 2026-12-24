@@ -153,10 +153,10 @@ class FieldNameTests(unittest.TestCase):
 
     def test_the_amount_alias_helper_itself_is_unchanged(self):
         snap = screen._parse(snapshot(signup()))
-        self.assertEqual(screen._field_alias_matches(snap, '이메일 칸'), [])
-        self.assertIsNone(screen._field_alias_matches(snap, '이메일'))
+        self.assertEqual(screen._field_alias_matches(snap, '이메일 칸', False), [])
+        self.assertIsNone(screen._field_alias_matches(snap, '이메일', False))
         food = screen._parse(snapshot([el(10, 'AXTextField', '식비 금액', 10, 10, w=120)]))
-        self.assertEqual([i.label for i in screen._field_alias_matches(food, '식비 칸')], ['식비 금액'])
+        self.assertEqual([i.label for i in screen._field_alias_matches(food, '식비 칸', False)], ['식비 금액'])
 
 
 class BareOrdinalTests(unittest.TestCase):
