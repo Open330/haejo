@@ -287,6 +287,51 @@ class OtherKindTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(classify(text).reason, 'caption_artifact')
 
+    def test_a_paging_button_is_not_a_step_from_focus(self):
+        for text in ('다음 버튼', '이전 버튼', '다음 버튼이야', '제출하지 마 다음 버튼'):
+            for final in (True, False):
+                with self.subTest(text=text, final=final):
+                    r = classify(text, final=final)
+                    self.assertEqual((r.kind, r.relative, r.query), ('hold', False, ''))
+        self.assertEqual((classify('다음 버튼 어디야').query, classify('다음 버튼 어디야').relative), ('다음', False))
+        for text, code in (('아니, 다음 버튼', 'next'), ('그 다음 버튼', 'next'), ('다음 거', 'next'),
+                           ('이전 항목', 'previous'), ('오른쪽 버튼', 'right'), ('옆 버튼', 'adjacent')):
+            with self.subTest(text=text):
+                self.assertEqual((classify(text).query, classify(text).relative), (code, True))
+
+    def test_a_find_question_may_name_a_filtered_word(self):
+        for text, query in (('알림 설정 어디야', '알림 설정'), ('구독 버튼 어디야', '구독'), ('자막 버튼 찾아줘', '자막'),
+                            ('Wi-Fi 어디야', 'wi-fi'), ('다시 보지 않기 어디야', '다시 보지 않기'),
+                            ('저장하지 않음 버튼 어디야?', '저장하지 않음'), ('방해 금지 모드 보여줘', '방해 금지 모드')):
+            with self.subTest(text=text):
+                r = classify(text)
+                self.assertEqual((r.kind, r.query, r.relative, r.row, r.amount), ('locate', query, False, None, None))
+                self.assertEqual(classify(text, final=False).reason, 'partial')
+
+    def test_filters_stay_for_everything_but_a_find_question(self):
+        for text, reason in (
+                ('자막 제공 및 자막 편집', 'caption_artifact'), ('구독과 좋아요 알림 설정', 'caption_artifact'),
+                ('구독 제출해 줘', 'caption_artifact'), ('자막 두 번째 줄 5만 원으로 바꿔 줘', 'caption_artifact'),
+                ('[음악] 저장 어디야', 'caption_artifact'), ('(박수) 저장 찾아줘', 'caption_artifact'),
+                ('시청해 주셔서 감사합니다 저장 찾아줘', 'caption_artifact'), ('아니 구독 버튼 어디야', 'caption_artifact'),
+                ('금액 -5만 원 어디야', 'malformed_amount'), ('두 번째 줄 -5만 원 보여줘', 'malformed_amount'),
+                ('두 번째 줄 -5만 원으로 바꿔 줘', 'malformed_amount'), ('금액-제출해 줘', 'unsupported'),
+                ('저장 버튼 찾지 마', 'negated'), ('저장 누르지 말고 취소 찾아줘', 'negated'),
+                ('제출하지 않고 저장 보여줘', 'negated'), ('저장 못해 취소 어디야', 'negated'),
+                ('제출 금지', 'negated'), ('제출하지 않기', 'negated'), ('두 번째 줄 5만 원으로 바꾸지 않기', 'negated')):
+            with self.subTest(text=text):
+                self.assertEqual((classify(text).kind, classify(text).reason), ('hold', reason))
+
+    def test_no_find_question_becomes_effectful(self):
+        words = ('구독', '자막', '알림 설정', 'wi-fi', '하지 않기', '금지', '-')
+        effects = ('제출해 줘', '두 번째 줄 제출해 줘', '금액을 5만 원으로 바꿔 줘', '두 번째 줄 5만 원', '되돌려 줘',
+                   '맨 위로 스크롤해 줘', '월말 플로우 실행해 줘')
+        for word, effect, end in ((w, e, z) for w in words for e in effects for z in ('어디야', '찾아줘', '보여줘', '')):
+            for text in (f'{word} {effect} {end}', f'{effect} {word} {end}', f'{word} {end} {effect}',
+                         f'{word} {end} 아니 {effect}'):
+                with self.subTest(text=text):
+                    self.assertFalse(classify(text, flows=['월말']).effectful)
+
     def test_submit_conflicts_hold(self):
         for text in ('제출해 줘. 제출하지 마', '제출하지 마 제출해 줘', '5만 원 입력하고 제출해 줘',
                      '금액을 5만 원으로 바꿔 줘. 제출해 줘', '두 건 제출해 줘'):

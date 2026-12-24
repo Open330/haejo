@@ -606,17 +606,37 @@ def _require_complete(snap: _Snapshot) -> None:
         raise _Refused('incomplete_snapshot')
 
 
-def _named_matches(snap: _Snapshot, query: str) -> list[_Item]:
+def _name_matches(snap: _Snapshot, items: tuple[_Item, ...] | list[_Item], names: set[str],
+                  punctuated: bool) -> list[_Item]:
+    """``items`` carrying one of ``names``, for a read-only locate; never a write.
+
+    ``live_intent`` drops the punctuation of a spoken name, so a label also matches by
+    its own spoken form ("저장…" for "저장"). An exact label wins, unless the person wrote
+    punctuation: then both are returned and the caller refuses the tie. A label that only
+    matches without its punctuation needs a complete read.
+    """
+    exact = [item for item in items if item.label and _normalize(item.label) in names]
+    if exact and not punctuated:
+        return exact
+    from .live_intent import spoken_form        # loaded by then; not at start-up
+    loose = [item for item in items if item.label and item not in exact
+             and spoken_form(_normalize(item.label)) in names]
+    if loose and not exact:
+        _require_complete(snap)
+    return exact + loose
+
+
+def _named_matches(snap: _Snapshot, query: str, punctuated: bool) -> list[_Item]:
     names = {query}
     for suffix in _NAME_SUFFIXES:
         if query.endswith(suffix) and len(query) > len(suffix):
             names.add(query[:-len(suffix)].strip())
     for name in list(names):
         names.update(_ALIASES.get(name, ()))
-    return [item for item in snap.items if item.label and _normalize(item.label) in names]
+    return _name_matches(snap, snap.items, names, punctuated)
 
 
-def _field_alias_matches(snap: _Snapshot, query: str) -> list[_Item] | None:
+def _field_alias_matches(snap: _Snapshot, query: str, punctuated: bool) -> list[_Item] | None:
     """Amount text fields "<stem> 금액" for a "<stem> 칸/입력란" query; None if not that form."""
     match = _FIELD_ALIAS.fullmatch(query)
     if match is None or match.group('stem') in _FIELD_ALIAS_STOP:
@@ -625,11 +645,10 @@ def _field_alias_matches(snap: _Snapshot, query: str) -> list[_Item] | None:
     names = {f'{stem} 금액', f'{stem}금액'}
     if is_amount_label(stem):
         names.add(stem)             # "식비 금액 칸": the stem already is the whole field name
-    return [item for item in snap.items
-            if _amount_labeled(item) and _normalize(item.label) in names]
+    return _name_matches(snap, [item for item in snap.items if _amount_labeled(item)], names, punctuated)
 
 
-def _field_kind_matches(snap: _Snapshot, query: str) -> list[_Item]:
+def _field_kind_matches(snap: _Snapshot, query: str, punctuated: bool) -> list[_Item]:
     """Text fields named exactly "<stem>" for "<stem> 칸" ("이메일 칸"), on a complete read only.
 
     Asked only when neither the name as said nor the amount alias names anything. An amount
@@ -641,8 +660,7 @@ def _field_kind_matches(snap: _Snapshot, query: str) -> list[_Item]:
     stem = match.group('stem')
     if is_amount_label(stem):
         return []
-    return [item for item in snap.items
-            if item.label and _kind_member(item, 'text') and _normalize(item.label) == stem]
+    return _name_matches(snap, [item for item in snap.items if _kind_member(item, 'text')], {stem}, punctuated)
 
 
 def _refuse_private(items) -> None:
@@ -662,7 +680,7 @@ def _refuse_tie(items) -> None:
     raise _Refused('ambiguous')
 
 
-def _said_matches(snap: _Snapshot, spoken: str, query: str) -> list[_Item] | None:
+def _said_matches(snap: _Snapshot, spoken: str, query: str, punctuated: bool) -> list[_Item] | None:
     """Elements named exactly as said ("추가", "저장하기"); None to go on with ``query``.
 
     ``query`` is the shortened name ("추", "저장"). It is only tried when the
@@ -671,13 +689,13 @@ def _said_matches(snap: _Snapshot, spoken: str, query: str) -> list[_Item] | Non
     """
     if not spoken or spoken == query:
         return None
-    said = _named_matches(snap, spoken)
+    said = _named_matches(snap, spoken, punctuated)
     if said:
         return said
     _require_complete(snap)
     longer = [item for item in snap.items if item.label and _normalize(item.label).startswith(spoken)]
     if longer:
-        shortened = _named_matches(snap, query) or _field_alias_matches(snap, query)
+        shortened = _named_matches(snap, query, punctuated) or _field_alias_matches(snap, query, punctuated)
         if shortened:
             _refuse_tie(longer + shortened)
         raise _Refused('not_found')
@@ -685,7 +703,8 @@ def _said_matches(snap: _Snapshot, spoken: str, query: str) -> list[_Item] | Non
 
 
 def _locate(snap: _Snapshot, query_text: str, anchor: Candidate | None, *,
-            relative: bool = False, spoken_text: str = '', deictic: bool = False) -> Candidate:
+            relative: bool = False, spoken_text: str = '', deictic: bool = False,
+            punctuated: bool = False) -> Candidate:
     query = _normalize(query_text)
     if not query:
         raise _Refused('no_query')
@@ -714,9 +733,9 @@ def _locate(snap: _Snapshot, query_text: str, anchor: Candidate | None, *,
     else:
         # Uniqueness counts every observed element, visible or not, so an
         # off-screen or look-alike duplicate makes the name ambiguous.
-        said = _said_matches(snap, spoken, query)
-        matches = said if said is not None else _named_matches(snap, query)
-        aliased = None if said is not None else _field_alias_matches(snap, query)
+        said = _said_matches(snap, spoken, query, punctuated)
+        matches = said if said is not None else _named_matches(snap, query, punctuated)
+        aliased = None if said is not None else _field_alias_matches(snap, query, punctuated)
         if aliased:
             # Literal and field-alias readings naming different elements: hold.
             if matches and {id(item) for item in matches} != {id(item) for item in aliased}:
@@ -726,7 +745,7 @@ def _locate(snap: _Snapshot, query_text: str, anchor: Candidate | None, *,
                 _require_complete(snap)
                 matches = aliased
         if not matches and said is None and aliased is not None:
-            matches = _field_kind_matches(snap, query)      # "이메일 칸": the text field "이메일"
+            matches = _field_kind_matches(snap, query, punctuated)      # "이메일 칸": the text field "이메일"
         if not matches:
             raise _Refused('not_found')
         if len(matches) > 1:
@@ -812,8 +831,9 @@ def _neighbor(snap: _Snapshot, anchor: Candidate | None, *, direction: str) -> _
     if base.frame[2] <= 0 or base.frame[3] <= 0:
         raise _Refused('no_reference')
     options: list[tuple[float, _Item]] = []
+    unnamed: list[tuple[float, _Item]] = []
     for item in snap.items:
-        if item is base or not item.label or not _visible(item, snap.window):
+        if item is base or not _visible(item, snap.window):
             continue
         # Containers enclosing the base are not its neighbours.
         if _encloses(item.frame, base.frame):
@@ -821,14 +841,20 @@ def _neighbor(snap: _Snapshot, anchor: Candidate | None, *, direction: str) -> _
         gap = _gap(base.frame, item.frame, direction)
         if gap is None or gap < -FRAME_TOLERANCE:
             continue
-        options.append((gap, item))
+        (options if item.label else unnamed).append((gap, item))
     if not options:
         raise _Refused('not_found')
     options.sort(key=lambda pair: pair[0])
     if len(options) > 1 and options[1][0] - options[0][0] < NEIGHBOR_TIE:
         # Every element as near as the nearest could be the one meant.
         _refuse_tie([item for gap, item in options if gap - options[0][0] < NEIGHBOR_TIE])
-    return options[0][1]
+    nearest, target = options[0]
+    # An unnamed control in between is the neighbour a person sees: stop, as a kind's
+    # ordinal does, unless it is part of the named one (around it or inside it).
+    if any(gap - nearest < NEIGHBOR_TIE and not _encloses(item.frame, target.frame)
+           and not _encloses(target.frame, item.frame) for gap, item in unnamed):
+        raise _Refused('unlabeled')
+    return target
 
 
 def _encloses(outer: Frame, inner: Frame) -> bool:
@@ -871,7 +897,8 @@ _PRIVATE_WORDS: Final = tuple(_skeleton(word) for word in (
     # the English and short forms of 인증번호/보안코드 above, and one-time codes
     '인증코드', 'verificationcode', 'securitycode', 'onetimecode', 'onetimepassword', 'onetimepasscode',
     '일회용코드'))      # "일회용 비밀번호", "일회용 인증번호" already hold a word above
-_PRIVATE_SHORT = re.compile(r'(?<![a-z])(?:pin|otp|cvc|cvv|ssn)(?![a-z])')
+# "비번" is short for 비밀번호; "장비번호" (an equipment number) only contains it.
+_PRIVATE_SHORT = re.compile(r'(?<![a-z])(?:pin|otp|cvc|cvv|ssn)(?![a-z])|비번(?!호)')
 
 
 def _kind_member(item: _Item, kind: str) -> bool:
@@ -1030,10 +1057,11 @@ def _kind_locate(snap: _Snapshot, intent: IntentLike, anchor: Candidate | None, 
     spoken = getattr(intent, 'spoken', '')
     if type(spoken) is not str:
         raise _Refused('unsupported_intent')
+    punctuated = getattr(intent, 'punctuated', False) is True
     if query.strip() and ordinal is None and not position:
         # A control literally named as said ("검색창", "도움말 링크") wins, exactly as in R2.
         try:
-            return _locate(snap, query, anchor, spoken_text=spoken)
+            return _locate(snap, query, anchor, spoken_text=spoken, punctuated=punctuated)
         except _Refused as refused:
             if refused.reason != 'not_found':
                 raise
@@ -1045,7 +1073,7 @@ def _kind_locate(snap: _Snapshot, intent: IntentLike, anchor: Candidate | None, 
         names = {_normalize(label)}
         names.update(_ALIASES.get(next(iter(names)), ()))
         # Uniqueness counts every member, seen or not, as a named locate does.
-        matches = [item for item in members if item.label and _normalize(item.label) in names]
+        matches = _name_matches(snap, members, names, punctuated)
         if not matches:
             raise _Refused('not_found')
         if len(matches) > 1:
@@ -1202,7 +1230,8 @@ def _preview(snap: _Snapshot, intent: IntentLike, anchor: Candidate | None) -> C
     if type(relative) is not bool or type(spoken) is not str:
         raise _Refused('unsupported_intent')
     return _locate(snap, _intent_str(intent, 'query'), anchor, relative=relative, spoken_text=spoken,
-                   deictic=getattr(intent, 'deictic', False) is True)
+                   deictic=getattr(intent, 'deictic', False) is True,
+                   punctuated=getattr(intent, 'punctuated', False) is True)
 
 
 def _set_amount(snap: _Snapshot, intent: IntentLike, anchor: Candidate | None) -> Candidate:

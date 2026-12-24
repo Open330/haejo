@@ -410,6 +410,14 @@ class PrivateNameTests(unittest.TestCase):
         secure = self.form('로그인', role='AXSecureTextField')
         self.assertEqual(find('로그인 어디야', secure), (None, 'private_field'))
 
+    def test_the_short_word_for_password_is_private(self):
+        for label, text in (('비번', '비번 어디야'), ('새 비번', '새 비번 칸 어디야'), ('비번 확인', '비번 확인 어디야')):
+            with self.subTest(label=label):
+                self.assertEqual(find(text, self.form(label)), (None, 'private_field'))
+        for label in ('장비번호', '설비번호', '준비 번호'):          # an equipment number is not one
+            with self.subTest(label=label):
+                self.assertEqual(find(f'{label} 어디야', self.form(label)), (label, 'located'))
+
     def test_pointer_focus_and_steps_refuse_private_fields(self):
         focused = self.form('인증번호', focused=True)
         self.assertEqual(find('여기 어디야', focused), (None, 'private_field'))

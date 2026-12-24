@@ -620,12 +620,14 @@ class _PreviewIntent:
     ordinal: int | None = None
     position: str = ''
     role_label: str = ''
+    punctuated: bool = False    # the name was written with punctuation, see ``LiveIntent.punctuated``
 
     def __repr__(self):
         return (f'_PreviewIntent(kind={self.kind!r}, query=<{len(self.query)} chars>, row={self.row!r}, '
                 f'relative={self.relative!r}, corrected={self.corrected!r}, deictic={self.deictic!r}, '
                 f'spoken=<{len(self.spoken)} chars>, role={self.role!r}, ordinal={self.ordinal!r}, '
-                f'position={self.position!r}, role_label=<{len(self.role_label)} chars>)')
+                f'position={self.position!r}, role_label=<{len(self.role_label)} chars>, '
+                f'punctuated={self.punctuated!r})')
 
     @staticmethod
     def kind_fields(intent, row) -> dict:
@@ -1028,7 +1030,8 @@ class LiveSession:
         spoken = spoken if named and not deictic and type(spoken) is str and spoken.isprintable() \
             and 0 < len(spoken) <= MAX_SPOKEN_CHARS else ''
         wanted = _PreviewIntent('hold', '' if row is not None else query, row, relative and row is None,
-                                corrected=corrected, deictic=deictic, spoken=spoken, **kind_fields)
+                                corrected=corrected, deictic=deictic, spoken=spoken,
+                                punctuated=getattr(intent, 'punctuated', False) is True, **kind_fields)
         if wanted.relative and self._unanchored_correction(reference, corrected):
             # Nothing found earlier to correct from: no highlight, and no observation for it.
             self._say('preview', 'target_not_found')

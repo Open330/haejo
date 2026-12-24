@@ -2,6 +2,7 @@ import copy
 import unittest
 from dataclasses import dataclass, replace
 
+from haejo.live_intent import classify
 from haejo.live_screen import Candidate, resolve, select
 
 EPOCH = '0123456789abcdef0123456789abcdef'
@@ -393,6 +394,19 @@ class LocateTests(unittest.TestCase):
         self.assertEqual(resolve(moved, Intent('locate', '옆에 거'), anchor=bold),
                          (None, 'anchor_unverified'))
 
+    def test_an_unnamed_nearest_neighbor_is_not_skipped(self):
+        def row(*extra):
+            return live([item(0, 'AXTextField', '검색어', (100, 10, 60, 20), focused=True), *extra,
+                         item(9, 'AXButton', '삭제', (600, 10, 60, 20))])
+        right = Intent('locate', '오른쪽 거')
+        icon = item(1, 'AXButton', '', (170, 10, 20, 20), identifier='icon')
+        self.assertEqual(resolve(row(icon), right), (None, 'unlabeled'))
+        self.assertEqual(resolve(row(dict(icon, frame=[599.5, 10, 20, 20])), right)[1], 'unlabeled')
+        # Farther away, on another line, or around/inside the named one: not in between.
+        for frame in ((700, 10, 20, 20), (170, 100, 20, 20), (590, 5, 80, 30), (600, 12, 10, 10)):
+            with self.subTest(frame=frame):
+                self.assertEqual(resolve(row(dict(icon, frame=list(frame))), right)[0].label, '삭제')
+
     def test_hold_previews_only_named_or_rowed_targets(self):
         target = select(expense_form(), Intent('hold', row=2))
         self.assertEqual((target.identifier, target.row), ('haejo-live-b-amount', 2))
@@ -715,6 +729,56 @@ class FieldAliasTests(unittest.TestCase):
         # Even a verified anchor from a lookup does not survive a correction into a write.
         self.assertEqual(resolve(category_form(), Intent('set_amount', amount=5, corrected=True),
                                  anchor=anchor), (None, 'row_required'))
+
+
+class PunctuatedNameTests(unittest.TestCase):
+    """Speech drops the punctuation of a name, so a label is also compared without it."""
+
+    def screen(self, *labels, role='AXButton', complete=True):
+        return live([item(n, role, label, (10, 10 + 40 * n, 80, 24)) for n, label in enumerate(labels)],
+                    complete=complete)
+
+    def find(self, text, snap, *, final=True):
+        target, reason = resolve(snap, classify(text, final=final))
+        return (target.label if target else None), reason
+
+    def test_a_punctuated_label_is_found_by_its_name(self):
+        for label, text in (('저장…', '저장… 어디야'), ('저장…', '저장 어디야'), ('저장...', '저장 버튼 어디야?'),
+                            ('추가…', '추가 버튼 어디야'), ('계속할까요?', '계속할까요? 어디야')):
+            for final in (True, False):
+                with self.subTest(label=label, text=text, final=final):
+                    self.assertEqual(self.find(text, self.screen(label, '도움말'), final=final),
+                                     (label, 'located' if final else 'preview'))
+        field = self.screen('이메일:', role='AXTextField')
+        for text in ('이메일: 어디야', '이메일 어디야', '이메일 칸 어디야'):
+            with self.subTest(text=text):
+                self.assertEqual(self.find(text, field), ('이메일:', 'located'))
+        self.assertEqual(self.find('식비 칸 어디야', self.screen('식비 금액:', role='AXTextField')),
+                         ('식비 금액:', 'located'))
+        self.assertEqual(self.find('더 보기 링크 어디야', self.screen('더 보기…', role='AXLink')),
+                         ('더 보기…', 'located'))
+
+    def test_names_apart_only_by_punctuation_are_ambiguous_when_said_with_it(self):
+        both = self.screen('내보내기', '내보내기…')
+        for text in ('내보내기… 어디야?', '내보내기... 버튼 찾아줘'):
+            for final in (True, False):
+                with self.subTest(text=text, final=final):
+                    self.assertEqual(self.find(text, both, final=final), (None, 'ambiguous'))
+        self.assertEqual(self.find('내보내기 어디야?', both), ('내보내기', 'located'))
+        self.assertEqual(self.find('내보내기 어디야?', self.screen('내보내기…', '내보내기:')), (None, 'ambiguous'))
+        self.assertEqual(self.find('저장, 어디야?', self.screen('저장', '취소')), ('저장', 'located'))
+
+    def test_a_partial_read_only_takes_the_exact_name(self):
+        self.assertEqual(self.find('저장 어디야', self.screen('저장…', complete=False)), (None, 'incomplete_snapshot'))
+        self.assertEqual(self.find('저장, 어디야', self.screen('저장', complete=False)), ('저장', 'located'))
+
+    def test_a_punctuated_credential_field_stays_private(self):
+        self.assertEqual(self.find('비밀번호 어디야', self.screen('비밀번호:', role='AXTextField')),
+                         (None, 'private_field'))
+
+    def test_writes_never_take_a_label_without_its_punctuation(self):
+        form = live([amount_field(0, 100, 'a', label='식비 금액:'), amount_field(1, 150, 'b', label='책 금액')])
+        self.assertEqual(resolve(form, Intent('set_amount', query='식비 금액', amount=5)), (None, 'row_required'))
 
 
 class CandidateTests(unittest.TestCase):
