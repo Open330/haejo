@@ -51,6 +51,9 @@ func firstRunAgents(home: URL, environment: [String: String],
         + [home.appendingPathComponent(".local/bin").path,
            home.appendingPathComponent(".npm-global/bin").path,
            home.appendingPathComponent(".volta/bin").path,
+           home.appendingPathComponent(".claude/local").path,
+           home.appendingPathComponent(".bun/bin").path,
+           home.appendingPathComponent("Library/pnpm").path,
            "/opt/homebrew/bin", "/usr/local/bin"]
         + nodeManagerBins(home: home, environment: environment, listDirectory: listDirectory)
     return [("Claude Code", "claude"), ("Codex", "codex")].compactMap { name, command in

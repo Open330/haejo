@@ -35,6 +35,10 @@ let both = firstRunAgents(home:home, environment:["PATH":"/custom:/custom"], exe
 assert(both.map { $0.name } == ["Claude Code", "Codex"])
 let fallback = firstRunAgents(home:home, environment:[:], executable:{ $0 == home.appendingPathComponent(".local/bin/claude").path })
 assert(fallback.count == 1 && fallback[0].name == "Claude Code")
+for place in [".claude/local", ".bun/bin", "Library/pnpm"] {
+    let tool = home.appendingPathComponent(place + "/claude").path
+    assert(firstRunAgents(home:home, environment:[:], executable:{ $0 == tool }).map { $0.executable.path } == [tool], place)
+}
 let real = firstRunAgents(home:home, environment:["PATH":URL(fileURLWithPath:input["tool"]!).deletingLastPathComponent().path])
 assert(real.count == 1)
 try FileManager.default.createDirectory(at:home.appendingPathComponent(".local/bin/claude"), withIntermediateDirectories:true)
