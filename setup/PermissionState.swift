@@ -268,14 +268,18 @@ struct PermissionWatch {
     let permission: Permission
     let started: Date
     static let limit: TimeInterval = 180
+    /// Choosing apps and two password prompts can outlast `limit`.
+    static let dialogLimit: TimeInterval = 900
     static let interval: TimeInterval = 1.5
-    func shouldContinue(at now: Date, state: SetupState) -> Bool {
-        !state.granted(permission) && now.timeIntervalSince(started) < Self.limit
+    func shouldContinue(at now: Date, state: SetupState, dialogOpen: Bool = false) -> Bool {
+        !state.granted(permission) && now.timeIntervalSince(started) < (dialogOpen ? Self.dialogLimit : Self.limit)
     }
     /// The per-app pane grants with the first app added, while its sheet still
-    /// asks for more apps and "Always". Wait for that sheet to close.
-    func shouldHold(at now: Date, perApp: Bool, dialogOpen: Bool) -> Bool {
-        permission == .control && perApp && dialogOpen && now.timeIntervalSince(started) < Self.limit
+    /// asks for more apps and "Always". Wait for that sheet to close, however
+    /// long it takes: coming back would cover it, or its password prompt.
+    /// Holding starts no helper.
+    func shouldHold(perApp: Bool, dialogOpen: Bool) -> Bool {
+        permission == .control && perApp && dialogOpen
     }
 }
 

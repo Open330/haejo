@@ -155,6 +155,10 @@ class SetupWindowLifecycleTests(unittest.TestCase):
         finishCheck(receipt, receiptFolder)
         assert(watch != nil && permissionGuideID != nil && testReturns == returns, "Came back over the open sheet")
         assert(panel.state.stringValue.contains("완료"))
+        // Slow steps (a second password prompt) do not end the wait.
+        watch = PermissionWatch(permission: .control, started: Date(timeIntervalSinceNow: -PermissionWatch.dialogLimit))
+        reportDirectory = receiptFolder; finishCheck(receipt, receiptFolder)
+        assert(watch != nil && testReturns == returns, "The time limit came back over the open sheet")
         // A dialog under the guide hides it; one beside it does not.
         panel.setFrameOrigin(.zero); guideMovedByPerson = true
         let ordersBesideSheet = testPanelOrders
@@ -330,6 +334,8 @@ class SetupWindowLifecycleTests(unittest.TestCase):
         instrumented = instrumented.replace('        NSApp.activate(ignoringOtherApps: true)', '        // Activation disabled in offscreen fixture.')
         instrumented = instrumented.replace('NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.systempreferences"', 'testSettingsFrontmost')
         instrumented = instrumented.replace('guard let settings = settingsWindowFrame() else {', 'guard let settings = testSettingsWindowFrame() else {')
+        self.assertEqual(1, instrumented.count('_ = settingsWindowFrame()'))
+        instrumented = instrumented.replace('_ = settingsWindowFrame()', '_ = testSettingsWindowFrame()')
         instrumented = instrumented.replace('if !panel.isVisible { panel.orderFrontRegardless() }', 'if !panel.isVisible { testPanelOrders += 1 }')
         for call in ('window.makeKeyAndOrderFront(nil)', 'NSApp.activate(ignoringOtherApps: true)'):
             self.assertIn(call, source.split('func returnToSetup(after permission: Permission) {')[1].split('\n    }')[0])

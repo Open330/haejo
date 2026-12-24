@@ -53,12 +53,16 @@ import Foundation
   assert(controlIsPerApp(version(27, 3)) && controlIsPerApp(version(28, 0)))
   assert(Permission.control.location(perApp: true).contains("System & App Protection Override"))
   assert(Permission.control.location(perApp: false).contains("Device Control and Data Access"))
-  let control = PermissionWatch(permission: .control, started: start), soon = start.addingTimeInterval(5)
-  assert(control.shouldHold(at: soon, perApp: true, dialogOpen: true))
-  assert(!control.shouldHold(at: soon, perApp: true, dialogOpen: false))
-  assert(!control.shouldHold(at: soon, perApp: false, dialogOpen: true))
-  assert(!control.shouldHold(at: start.addingTimeInterval(PermissionWatch.limit), perApp: true, dialogOpen: true))
-  assert(!watch.shouldHold(at: soon, perApp: true, dialogOpen: true))
+  let control = PermissionWatch(permission: .control, started: start)
+  assert(control.shouldHold(perApp: true, dialogOpen: true))
+  assert(!control.shouldHold(perApp: true, dialogOpen: false))
+  assert(!control.shouldHold(perApp: false, dialogOpen: true))
+  assert(!watch.shouldHold(perApp: true, dialogOpen: true))
+  // An open sheet outlasts the usual limit, but not forever.
+  let late = start.addingTimeInterval(PermissionWatch.limit)
+  assert(control.shouldContinue(at: late, state: SetupState(), dialogOpen: true))
+  assert(!control.shouldContinue(at: late, state: SetupState()))
+  assert(!control.shouldContinue(at: start.addingTimeInterval(PermissionWatch.dialogLimit), state: SetupState(), dialogOpen: true))
   print("Permission watch: order, grant, open sheet and time limit PASS")
 
   // The helper panel sits beside System Settings and never off screen.

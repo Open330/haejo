@@ -946,7 +946,8 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
         watchTimer?.invalidate()
         watchTimer = Timer.scheduledTimer(withTimeInterval: PermissionWatch.interval, repeats: true) { [weak self] _ in
             guard let self, let watch = self.watch else { return }
-            if watch.shouldContinue(at: Date(), state: self.state) { self.check() }
+            let dialogOpen = self.perAppControl && watch.permission == .control && self.settingsDialogOpen()
+            if watch.shouldContinue(at: Date(), state: self.state, dialogOpen: dialogOpen) { self.check() }
             else if self.state.granted(watch.permission), self.holdForSheet(watch) { return }
             else { self.endWatch(granted: self.state.granted(watch.permission)) }
         }
@@ -955,10 +956,16 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// Coming back early would cover the sheet the person is still working in.
     /// If they opened Haejo themselves, there is nothing to wait for.
     func holdForSheet(_ watch: PermissionWatch) -> Bool {
-        guard !NSApp.isActive, watch.shouldHold(at: Date(), perApp: perAppControl,
-                                                dialogOpen: !settingsDialogFrames.isEmpty) else { return false }
+        guard !NSApp.isActive, watch.shouldHold(perApp: perAppControl, dialogOpen: settingsDialogOpen()) else { return false }
         panel.showGrantedInSheet()
         return true
+    }
+
+    /// Read afresh: the guide stops tracking while another app is in front,
+    /// and Settings may have quit since.
+    func settingsDialogOpen() -> Bool {
+        _ = settingsWindowFrame()
+        return !settingsDialogFrames.isEmpty
     }
 
     func placeAccessory() {
