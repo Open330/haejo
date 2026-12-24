@@ -194,7 +194,7 @@ let topLevelKeys: Set<String> = ["sensitive_input_authorized", "window_scope_id"
                                  "require_window", "window_identity", "reveal", "prompt", "image", "model", "json", "path",
                                  "expect", "element_index", "provider", "tab",
                                  "document_token", "document_path", "max_utf16_units", "timeout_seconds",
-                                 "window_index", "window_element_index", "panel_token", "require_format", "element_indices", "read_strategy", "titlebar_probe", "cancel_id", "continuation", "commit_element_index"]
+                                 "window_index", "window_element_index", "panel_token", "require_format", "element_indices", "read_strategy", "titlebar_probe", "cancel_id", "continuation", "commit_element_index", "app_control_target"]
 
 // What a caller may claim its target still is. Reading one element's own
 // attributes is about a millisecond; re-walking Mail's tree to find out is
@@ -268,6 +268,13 @@ func vetted(_ request: [String: Any]) -> String? {
     }
     for key in msg.keys where !topLevelKeys.contains(key) {
         return "허용되지 않은 최상위 필드: \(key)"
+    }
+    // One bundle id the helper asks macOS about, on a ping and nothing else.
+    if let raw = msg["app_control_target"] {
+        guard type == "ping", (raw as? String)?.range(of: "^[A-Za-z0-9][A-Za-z0-9.-]{0,254}\\z",
+                                                      options: .regularExpression) != nil else {
+            return "invalid app control target"
+        }
     }
     if let raw = msg["reveal"] {
         guard type == "observe", let labels = raw as? [String], (1...8).contains(labels.count),

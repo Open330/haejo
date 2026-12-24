@@ -42,6 +42,9 @@ def real_source():
               + '    default: return [:]\n    }\n}\n')
     return '\n'.join([
         _cut(parallel, 'import Foundation', '// Metadata only: discovery'),
+        _cut(helper, 'func appControlRefused(', '/// Whether macOS lets this helper')
+        # CI may run an older macOS than the one that refuses single apps.
+        .replace('    guard #available(macOS 27.3, *) else { return false }\n', ''),
         _cut(helper, '@Sendable func attr(', '// The same budgets the Python driver applies'),
         _cut(web, 'func webAreaAncestor(', "/// A page's text control whose value"),
         abort,
@@ -112,6 +115,13 @@ class LiveWindowScope(unittest.TestCase):
         # Nor a Live request admitted for another input or another area.
         for name in ('scroll_as_amount', 'scroll_other_area'):
             self.assertEqual('window_scope_requires_ax', self.out['scope'][name], name)
+
+    def test_a_refused_app_is_not_reported_as_a_lost_window(self):
+        reply = self.out['refused']
+        self.assertEqual(('app_control_not_allowed', 'not_started'), (reply['error'], reply['effect']))
+        self.assertIn('Haejo Helper', reply['hint'])
+        self.assertNotIn('reason', reply)
+        self.assertEqual('app_control_not_allowed', self.out['scope']['refused'])
 
     def test_amount_and_submit_pass_the_same_check(self):
         scope = self.out['scope']

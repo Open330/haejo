@@ -33,6 +33,24 @@ print(String(data:try! JSONSerialization.data(withJSONObject:requests.map{vetted
         self.assertEqual(0,result.returncode,result.stderr)
         self.assertEqual([True,False,False,False,False,False],json.loads(result.stdout))
 
+    def test_the_first_task_permission_check_passes_the_launcher(self):
+        from haejo.helper import InheritedHelperDriver
+        sent=[]
+        driver=InheritedHelperDriver.__new__(InheritedHelperDriver)
+        driver._send=lambda message:sent.append(message) or {'type':'pong','app_control_allowed':False}
+        self.assertIs(False,driver.app_control_allowed('com.apple.TextEdit'))
+        requests=[*sent,{**sent[0],'type':'observe'},*({**sent[0],'app_control_target':bad} for bad in
+                  ('',1,True,['com.apple.TextEdit'],'a b','../x','com.apple.TextEdit\n','x'*256))]
+        source=(ROOT/'launcher/haejo.swift').read_text()
+        schema=source[source.index('let allowedTypes:'):source.index('// MARK: - Socket plumbing')]
+        checks='let requests=try! JSONSerialization.jsonObject(with:FileHandle.standardInput.readDataToEndOfFile()) as! [[String:Any]]\nprint(String(data:try! JSONSerialization.data(withJSONObject:requests.map{vetted($0)==nil}),encoding:.utf8)!)\n'
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory)/'main.swift'
+            path.write_text('import Foundation\nimport CoreFoundation\nfunc modelTimeout(_ raw:Any?)->Double? {1}\n'+schema+checks)
+            result=subprocess.run(['swift',str(path)],input=json.dumps(requests),capture_output=True,text=True,timeout=60)
+        self.assertEqual(0,result.returncode,result.stderr)
+        self.assertEqual([True]+[False]*9,json.loads(result.stdout))
+
     def test_gemini_text_route_is_allowed_without_adding_image_or_unknown_providers(self):
         source=(ROOT/'launcher/haejo.swift').read_text()
         schema=source[source.index('let allowedTypes:'):source.index('// MARK: - Socket plumbing')]

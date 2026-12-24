@@ -96,12 +96,17 @@ var abortState = AbortState()
 var latestObsID = "", latestElements: [AXUIElement] = [], latestTargetPID: pid_t = -1, latestTargetName = ""
 var latestProcessStart: Double?, latestDocumentToken: String?, latestContinuation: String?
 var pendingSelect: Int?, spentMenu: Int?, savePanelTokens: [Int] = []
-struct WindowListingDiagnostic { var status = "ok" }
+struct WindowListingDiagnostic { var status = "ok"; var axError = 0 }
+/// macOS 27.3 refuses this app: AXWindows fails with kAXErrorAPIDisabled.
+var appRefused = false
 func pid(forBundle target: String) -> pid_t? { target == bundle ? appPID : nil }
 func nativeProcessStartIdentity(_ pid: pid_t) -> Double? { pid == appPID ? start : nil }
 func nativeFrontmostProcessPID() -> pid_t? { appPID }
 func nativeWindowID(_ element: AXUIElement) -> CGWindowID? { CFEqual(element, window) ? windowNumber : nil }
-func realWindows(of app: AXUIElement, diagnostic: inout WindowListingDiagnostic) -> [AXUIElement] { [window] }
+func realWindows(of app: AXUIElement, diagnostic: inout WindowListingDiagnostic) -> [AXUIElement] {
+    if appRefused { diagnostic.status = "ax_error"; diagnostic.axError = -25211; return [] }
+    return [window]
+}
 func realWindows(of app: AXUIElement) -> [AXUIElement] { [window] }
 func windowAbsenceReason(_ pid: pid_t, _ id: UInt32) -> String { "gone" }
 func serverWindows(_ pid: pid_t) -> [UInt32: Bool] { [windowNumber: true] }
@@ -199,7 +204,7 @@ func scroll(web: Bool, to: Int = 520, change: ([String: Any]) -> Void = { _ in }
 /// The real scope check as an admitted Live act of an ordinary observation reaches it.
 func scopeOnly(_ element: AXUIElement, _ action: [String: Any], web: Bool, approved: [String: Any]? = nil,
                change: () -> Void = {}) -> String {
-    resetWorld(web: web); change()
+    resetWorld(web: web); change(); defer { appRefused = false }
     latestObsID = "o1"; latestElements = [element]; latestTargetPID = appPID
     let connection = HaejoLiveConnection(epochs: HaejoLiveEpochs())
     let request = HaejoLiveRequest(epoch: epoch, pid: appPID, target: bundle, binding: String(repeating: "c", count: 64),
@@ -222,6 +227,11 @@ func ordinaryAct(_ action: [String: Any]) -> [String: Any] {
     latestObsID = "o1"; latestElements = [area]; latestTargetPID = appPID
     return client.send(act(action, obs: "o1", binding: nil))
 }
+/// A window-scoped read of an app macOS does not let the helper control.
+func refusedRead() -> [String: Any] {
+    resetWorld(web: true); appRefused = true; defer { appRefused = false }
+    return Client().send(scoped.merging(["type": "observe"]) { $1 })
+}
 let amount: [String: Any] = ["name": "set_value", "element_index": 0, "value": "12000"]
 let press: [String: Any] = ["name": "click", "element_index": 0]
 let vertical: [String: Any] = ["name": "scroll_vertical", "element_index": 0, "to": 520]
@@ -239,7 +249,9 @@ out["moved"] = scroll(web: false, change: { _ in world[9003]?["AXValue"] = NSNum
 out["other_window"] = scroll(web: false, change: { _ in world[9002]?["AXWindow"] = foreignWindow })
 out["not_an_area"] = scroll(web: false, change: { _ in latestElements = [button] })
 out["ordinary"] = ordinaryAct(vertical)
+out["refused"] = refusedRead()
 out["scope"] = [
+    "refused": scopeOnly(field, amount, web: true, change: { appRefused = true }),
     "scroll": scopeOnly(area, vertical, web: false),
     "amount_native": scopeOnly(field, amount, web: false), "amount_web": scopeOnly(field, amount, web: true),
     "amount_sheet": scopeOnly(field, amount, web: true, change: openSheet),

@@ -1401,8 +1401,8 @@ func observe(_ target: String, requireWindow: Bool = true, documentToken: String
     if documentToken == nil && !["ok", "no_value"].contains(windowListing.status) {
         if appControlRefused(windowListing) {
             return ["type":"error","error":"app_control_not_allowed","target":target,"effect":"not_started",
-                    "detail":"macOS가 이 앱의 조작을 아직 허용하지 않았습니다. 앱이 멈춘 것이 아니므로 다시 시작할 필요가 없습니다.",
-                    "hint":"macOS가 허용할지 묻는 창을 띄웠다면 답한 뒤 다시 실행하세요. 창이 없다면 시스템 설정 > 개인정보 보호 및 보안 > 시스템 및 앱 보호 기능 오버라이드(System & App Protection Override)에서 Haejo Helper 옆의 ⓘ를 누르고, +로 이 앱을 추가한 뒤 ‘항상(Always)’으로 바꾸세요.",
+                    "detail":appControlRefusedDetail,
+                    "hint":appControlRefusedHint,
                     "window_listing_diagnostic":windowListing.metadata]
         }
         var reply: [String: Any] = ["type":"error","error":"window_list_unavailable","target":target,
@@ -2495,6 +2495,9 @@ func appControlRefused(_ listing: WindowListingDiagnostic) -> Bool {
     guard #available(macOS 27.3, *) else { return false }
     return listing.status == "ax_error" && listing.axError == Int(AXError.apiDisabled.rawValue)
 }
+
+let appControlRefusedDetail = "macOS가 이 앱의 조작을 아직 허용하지 않았습니다. 앱이 멈춘 것이 아니므로 다시 시작할 필요가 없습니다."
+let appControlRefusedHint = "macOS가 허용할지 묻는 창을 띄웠다면 답한 뒤 다시 실행하세요. 창이 없다면 시스템 설정 > 개인정보 보호 및 보안 > 시스템 및 앱 보호 기능 오버라이드(System & App Protection Override)에서 Haejo Helper 옆의 ⓘ를 누르고, +로 이 앱을 추가한 뒤 ‘항상(Always)’으로 바꾸세요."
 
 /// Whether macOS lets this helper control one app, without asking the person.
 /// An accessibility request would open the Ask First prompt again each time,

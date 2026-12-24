@@ -262,11 +262,16 @@ class FirstRunTests(unittest.TestCase):
         for name, allowed, seconds in (('unanswered', lambda _: False, 60), ('old helper', lambda _: None, 0),
                                        ('lost helper', OSError('gone'), 0)):
             with self.subTest(name):
-                result, driver, execute, activate, _ = self.permission_case(lambda *a, **k: self.REFUSED, allowed)
+                result, driver, execute, activate, say = self.permission_case(lambda *a, **k: self.REFUSED, allowed)
                 self.assertEqual(('failed', 'observe', 'app_control_not_allowed', 'not_started', 'HOW', seconds),
                     tuple(result[key] for key in ('status', 'stage', 'error', 'effect', 'hint', 'seconds')))
                 self.assertEqual(1, driver.observe.call_count)
                 execute.assert_not_called(); activate.assert_not_called()
+                # Only a real wait is announced, with both ways to allow.
+                self.assertEqual(1 if seconds else 0, say.call_count)
+                self.assertEqual(['wait_for_app_permission'] if seconds else None, result.get('recovery_steps'))
+                if seconds:
+                    self.assertIn('Haejo Helper 옆의 ⓘ', say.call_args.args[0])
 
     def test_startup_picker_uses_observed_new_document_button_instead_of_disabled_menu(self):
         for title in ('New Document', '새로운 문서', '새 문서'):

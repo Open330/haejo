@@ -162,6 +162,8 @@ def plan_windows(jobs, listing, *, task=None):
             reply = listing(job.target)
             rows = reply.get('windows') if isinstance(reply, dict) and reply.get('type') == 'windows' else None
             if not isinstance(rows, list):
+                if isinstance(reply, dict) and reply.get('error') == 'app_control_not_allowed':
+                    raise ParallelRefused('app_control_not_allowed')
                 raise ParallelRefused('parallel_window_list_unavailable')
             rows = [row for row in rows if isinstance(row, dict) and type(row.get('window_id')) is int
                     and 0 < row['window_id'] <= 0xffffffff and (key, row['window_id']) not in taken

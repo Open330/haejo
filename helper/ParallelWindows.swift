@@ -35,7 +35,9 @@ final class ParallelWindowState: @unchecked Sendable {
     }
 }
 func parallelRefusal(_ code: String) -> [String:Any] {
-    ["type":"error","error":code,"effect":"not_started","retryable":code.hasSuffix("busy")]
+    var reply:[String:Any]=["type":"error","error":code,"effect":"not_started","retryable":code.hasSuffix("busy")]
+    if code=="app_control_not_allowed" { reply["detail"]=appControlRefusedDetail;reply["hint"]=appControlRefusedHint }
+    return reply
 }
 func windowScopePointerRefusal() -> [String:Any]? {
     ParallelWindowState.shared.current == nil ? nil : parallelRefusal("window_scope_requires_ax")
@@ -65,6 +67,7 @@ func windowScopeActionProblem(_ msg:[String:Any], _ scope:ParallelWindowScope) -
           nativeProcessStartIdentity(scope.pid)==scope.start else { return "window_scope_requires_ax" }
     var diagnostic=WindowListingDiagnostic()
     let windows=realWindows(of:AXUIElementCreateApplication(scope.pid),diagnostic:&diagnostic)
+    if appControlRefused(diagnostic) { return "app_control_not_allowed" }
     guard diagnostic.status=="ok",let window=windows.first(where:{nativeWindowID($0)==scope.id && CFEqual($0,scope.window)})
     else { return "window_scope_lost" }
     // A sheet/modal can affect the whole application's responder chain.
@@ -227,6 +230,7 @@ final class ParallelSession {
             }
             var listing=WindowListingDiagnostic()
             let matches=realWindows(of:AXUIElementCreateApplication(pid),diagnostic:&listing).filter { nativeWindowID($0)==id }
+            if appControlRefused(listing) { return parallelRefusal("app_control_not_allowed") }
             guard listing.status=="ok",matches.count==1 else {
                 var refusal=parallelRefusal("window_scope_lost")
                 refusal["reason"]=windowAbsenceReason(pid,id)
