@@ -537,7 +537,7 @@ class LiveScrollWire(unittest.TestCase):
                          (state['writes'], state['outcomes'], state['refusals'], state['position']))
 
     def test_a_readback_that_does_not_match_is_unknown_and_never_retried(self):
-        # (scene, helper outcome, what the one read back returned: -1 for none)
+        # (scene, helper outcome, what every read back returned: -1 for none)
         cases = {'stuck': (dict(mode='stuck'), 'dispatched', [420]), 'drift': (dict(mode='drift'), 'dispatched', [550]),
                  'moved': (dict(mode='moved'), 'dispatched', [700]), 'fail': (dict(mode='fail'), 'unknown', []),
                  'disabled after the write': (dict(mode='disable'), 'dispatched', [-1]),
@@ -552,7 +552,8 @@ class LiveScrollWire(unittest.TestCase):
                 self.finish(menu)
                 state = helper.call(op='state')
                 self.assertEqual(([520], [outcome]), (state['writes'], state['outcomes']), 'one write, no retry')
-                self.assertEqual(readbacks, state['readbacks'])
+                # Read again within its short wait, never another answer and never another write.
+                self.assertEqual(readbacks, sorted(set(state['readbacks'])))
                 self.assertEqual(1, [f['type'] for f in state['frames']].count('act'))
                 acted = state['replies'][[f['type'] for f in state['frames']].index('act')]
                 if mode == 'fail':

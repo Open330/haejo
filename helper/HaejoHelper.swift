@@ -8273,6 +8273,24 @@ func liveWindowFrame(_ window: AXUIElement) -> CGRect? {
 /// A stop or the caller's exit cuts a live read short.
 func liveReadStopped() -> Bool { abortState.isStopped || NativeApproval.callerGone() }
 
+/// Safari only: waits, reading, until the pinned window's page is there
+/// (HaejoLiveWebContent). false: it is still not, or a stop came.
+func livePageReady(_ scope: ParallelWindowScope, _ connection: HaejoLiveConnection) -> Bool {
+    guard HaejoLiveScroll.isSafari(HaejoLiveScrollAX.processImage(scope.pid)) else { return true }
+    let clock = { ProcessInfo.processInfo.systemUptime }
+    return HaejoLiveWebContent.ready(
+        left: &connection.pageWait,
+        pending: { deadline in
+            HaejoLiveWebContent.pending(window: scope.window) { node in
+                guard !liveReadStopped(), let timeout = HaejoLiveAncestry.budget(now: clock(), deadline: deadline)
+                else { return nil }
+                return HaejoLiveScrollAX.structureRead(node, timeout: timeout)
+            }
+        },
+        now: clock, stopped: liveReadStopped,
+        pause: { Thread.sleep(forTimeInterval: HaejoLiveWebContent.pollSeconds) })
+}
+
 /// The page an element sits on, from its whole path to the application
 /// through the pinned window (HaejoLiveAncestry.context): native, one
 /// top-level web area with its address and visible area as read, a nested
@@ -8358,13 +8376,18 @@ func liveObserve(_ msg: [String: Any], _ connection: HaejoLiveConnection, _ requ
     // window and judgement only, never the ordinary walk, item facts,
     // pointer or occlusion pass. Ordinary live never enters.
     if request.scroll {
-        switch liveScrollSnapshot(target: target, scope: scope, epoch: request.epoch) {
+        switch liveScrollSnapshot(target: target, scope: scope, epoch: request.epoch, connection: connection) {
         case .refused(let code): return HaejoLive.refusal(code)
         case .read(let snapshot):
             connection.snapshot = snapshot
             return snapshot.reply(target: target)
         }
     }
+    // As every observation: the outline is up before anything is read.
+    guard ensureVisibleControl(forPID: scope.pid, windowless: true) else {
+        return HaejoLive.refusal(HaejoLive.staticCode(indicatorRefusal()["error"]) ?? "live_observe_failed")
+    }
+    let pageReady = livePageReady(scope, connection)
     // Strict: a depth cutoff or an unreadable node makes the tree truncated.
     let reply = observe(target, requireWindow: true, strictTraversal: true)
     guard reply["type"] as? String == "observation" else {
@@ -8377,7 +8400,8 @@ func liveObserve(_ msg: [String: Any], _ connection: HaejoLiveConnection, _ requ
     guard let frame = liveWindowFrame(scope.window), HaejoLive.wireRect(frame) != nil else {
         return HaejoLive.refusal("live_window_frame_unavailable")
     }
-    var complete = reply["truncated"] as? Bool == false && reply["next_observation_cursor"] == nil
+    // Without its page the tree is whole and still wrong: never complete.
+    var complete = pageReady && reply["truncated"] as? Bool == false && reply["next_observation_cursor"] == nil
     let frontBefore = nativeFrontmostProcessPID() ?? 0
     // Bounded: one batched read per element, extra reads for a few
     // candidates only, and a deadline after which the snapshot is partial.
@@ -8646,7 +8670,8 @@ func liveScrollPublish(pid: pid_t, start: Double?, target: String, elements: [AX
 /// and only when it was read whole; otherwise none. No item, label, pointer
 /// or address leaves; it is never complete, so it can bind nothing but
 /// `scroll_vertical`.
-func liveScrollSnapshot(target: String, scope: ParallelWindowScope, epoch: String) -> LiveScrollObservation {
+func liveScrollSnapshot(target: String, scope: ParallelWindowScope, epoch: String,
+                        connection: HaejoLiveConnection) -> LiveScrollObservation {
     let clock = { ProcessInfo.processInfo.systemUptime }
     // Before any read: no earlier observation stays usable, whatever happens
     // next (a new ID nobody holds, no elements, no process).
@@ -8659,6 +8684,7 @@ func liveScrollSnapshot(target: String, scope: ParallelWindowScope, epoch: Strin
     guard ensureVisibleControl(forPID: scope.pid, windowless: true) else {
         return .refused(HaejoLive.staticCode(indicatorRefusal()["error"]) ?? "live_observe_failed")
     }
+    let pageReady = livePageReady(scope, connection)
     guard let frame = liveWindowFrame(scope.window), HaejoLive.wireRect(frame) != nil else {
         return .refused("live_window_frame_unavailable")
     }
@@ -8669,7 +8695,8 @@ func liveScrollSnapshot(target: String, scope: ParallelWindowScope, epoch: Strin
                                             reader: HaejoLiveScrollAX.structureReader, now: clock,
                                             deadline: clock() + HaejoLiveScroll.structureSeconds,
                                             stopped: liveReadStopped)
-    let walked = structure.outcome == .complete
+    // A page Safari has not given yet: whole or not, the walk missed it.
+    let walked = pageReady && structure.outcome == .complete
     // Published only for a whole walk of the scope still pinned: its scroll
     // areas, nothing else. Otherwise an observation of no process and no
     // elements, which authorizes nothing, ordinary or live.

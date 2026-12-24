@@ -291,7 +291,14 @@ class LiveScrollHelper(unittest.TestCase):
         self.assertTrue(a['set_value_still'].startswith('live:setAmount(index: 3'))
         self.assertEqual(['scroll_vertical', 'scroll', '17'], self.out['action_names'])
 
-    def test_one_write_one_read_back(self):
+    def test_a_bar_that_answers_late_is_read_again_never_written_again(self):
+        lag = self.out['perform']['bar_lags']
+        self.assertEqual('verified', lag['reply']['live']['outcome'])
+        self.assertEqual(['RECHECK', 'HALTED', 'WRITE', 'READ', 'READ', 'READ', 'READ'], lag['events'])
+        self.assertEqual([520], lag['writes'])
+        self.assertEqual([0.4], lag['waits'])
+
+    def test_one_write_then_only_reads(self):
         runs = self.out['perform']
         ok = runs['verified']
         self.assertEqual({'type': 'acted', 'action': 'scroll_vertical', 'obs_id': 's1', 'unverified': False,
@@ -305,7 +312,7 @@ class LiveScrollHelper(unittest.TestCase):
             self.assertEqual({'type': 'acted', 'action': 'scroll_vertical', 'obs_id': 's1', 'unverified': True,
                               'live': {'epoch': E, 'outcome': 'dispatched', 'kind': 'scroll'}}, reply, name)
             self.assertEqual(1, len(runs[name]['writes']), name)
-            self.assertEqual(1, runs[name]['reads'], name)
+            self.assertEqual(5, runs[name]['reads'], name + ': read until the wait ends')
         for name, code in (('recheck_refuses', 'live_target_changed'), ('halted', 'aborted_by_user'),
                            ('illegal_target', 'live_scroll_target_invalid'),
                            ('same_target', 'live_scroll_target_invalid')):
@@ -389,7 +396,7 @@ class LiveScrollHelper(unittest.TestCase):
             self.assertEqual({'type': 'acted', 'action': 'scroll_vertical', 'obs_id': 's1', 'unverified': True,
                               'live': {'epoch': E, 'outcome': 'dispatched', 'kind': 'scroll'}}, reply, name)
             self.assertEqual([520], runs[name]['writes'], name)
-            self.assertEqual(1, runs[name]['reads'], name)
+            self.assertEqual(5, runs[name]['reads'], name + ': read until the wait ends')
 
     def test_app_hit_comes_first_and_system_hit_stays_mandatory(self):
         order = self.out['hit_order']
@@ -487,8 +494,8 @@ class LiveScrollHelperWiring(unittest.TestCase):
                       'for (index, element) in latestElements.enumerated()',
                       'HaejoLiveOcclusion.observe(', 'HaejoLivePointer.sample('):
             self.assertLess(branch, observe.index(later), later)
-        scroll = observe[branch:observe.index('let reply = observe(target, requireWindow: true, strictTraversal: true)')]
-        self.assertIn('switch liveScrollSnapshot(target: target, scope: scope, epoch: request.epoch) {', scroll)
+        scroll = observe[branch:observe.index('guard ensureVisibleControl(', branch)]
+        self.assertIn('switch liveScrollSnapshot(target: target, scope: scope, epoch: request.epoch, connection: connection) {', scroll)
         self.assertIn('case .refused(let code): return HaejoLive.refusal(code)', scroll)
         self.assertIn('connection.snapshot = snapshot\n            return snapshot.reply(target: target)', scroll)
         self.assertEqual(2, scroll.count('return '), 'both cases return')
@@ -529,10 +536,11 @@ class LiveScrollHelperWiring(unittest.TestCase):
             'guard nativeProcessStartIdentity(scope.pid) == scope.start, nativeWindowID(scope.window) == scope.id else {',
             'if abortState.isStopped { return .refused("aborted_by_user") }',
             'guard ensureVisibleControl(forPID: scope.pid, windowless: true) else {',
+            'let pageReady = livePageReady(scope, connection)',
             'guard let frame = liveWindowFrame(scope.window)',
             'let frontPID = nativeFrontmostProcessPID() ?? 0',
             'let structure = HaejoLiveScroll.collect(window: scope.window, pid: scope.pid,',
-            'let walked = structure.outcome == .complete',
+            'let walked = pageReady && structure.outcome == .complete',
             'let usable = walked && stillPinned',
             '? liveScrollPublish(pid: scope.pid, start: scope.start, target: target, elements: structure.areas)',
             ': liveScrollPublish(pid: -1, start: nil, target: "", elements: [])',
@@ -661,8 +669,12 @@ class LiveScrollHelperWiring(unittest.TestCase):
         perform = _body(scroll, 'static func perform(', '\n}\n')
         self.assertEqual(1, perform.count('io.write('))
         self.assertEqual(1, perform.count('io.read()'))
-        for loop in ('while', 'for ', 'repeat', 'settle('):
+        for loop in ('while', 'for ', 'repeat'):
             self.assertNotIn(loop, perform, loop)
+        # The one bounded wait only reads, after the one write.
+        wait = 'io.settle(readBackSeconds) { verified(from: from, to: to, after: io.read()) }'
+        self.assertEqual((1, 1), (perform.count('settle('), perform.count(wait)))
+        self.assertLess(perform.index('io.write('), perform.index(wait))
         self.assertLess(perform.index('legal(from: from, to: to)'), perform.index('io.recheck()'))
         self.assertLess(perform.index('io.recheck()'), perform.index('io.halted()'))
         self.assertLess(perform.index('io.halted()'), perform.index('io.write('))
