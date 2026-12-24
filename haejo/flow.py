@@ -2195,6 +2195,15 @@ class ReplayResult:
         self.ok = True
         self.log: list[dict] = []
         self.events: list[dict] = []
+        # Which dispatch events belong to which successful step row: the
+        # event_ids appended since the previous row, by log index. Kept beside
+        # the log (never in it) so printed rows and journals are unchanged.
+        self.row_events: dict[int, tuple] = {}
+        self._event_mark = 0
+        # Log indexes of steps whose check already held before they acted.
+        # Kept as indexes: the row's text can be redacted, and an `expect`
+        # row carries the expected text instead of `already_true`.
+        self.held_before: set[int] = set()
         self.commit_evidence: dict = {}
         self.visual_used = False
         self.visual_history: list[dict] = []
@@ -2243,6 +2252,10 @@ class ReplayResult:
         return [e for e in self.log if e.get("status") == "resolved"]
 
     def record(self, **kw):
+        if kw.get("status") in ("ok", "passed"):
+            self.row_events[len(self.log)] = tuple(
+                event.get("event_id") for event in self.events[self._event_mark:] if isinstance(event, dict))
+        self._event_mark = len(self.events)
         self.log.append(self._redact(kw))
         if kw.get("status") in ("error", "gated", "unverified"):
             self.ok = False
@@ -2345,10 +2358,14 @@ def _follow_branch(driver, flow: "Flow", step: "Step", i: int, captures: dict,
                      _outer=outer)
         for secret in sub._secrets:
             res.protect(secret)
+        log_offset = len(res.log)
         for entry in sub.log:
             res.log.append(res._redact({**entry, "branch": choice}))
+        res.row_events.update({log_offset + index: ids for index, ids in sub.row_events.items()})
+        res.held_before.update(log_offset + index for index in sub.held_before)
         res.ok = res.ok and sub.ok
         res.events.extend(sub.events)
+        res._event_mark = len(res.events)
         res.commit_evidence.update(sub.commit_evidence)
         res.visual_used |= sub.visual_used
         res.visual_history.extend(sub.visual_history)
@@ -2930,6 +2947,8 @@ def replay(driver: Driver, flow: Flow, approvals: dict[int, bool] | None = None,
         pre_satisfied = bool(step.postcondition is not None
                              and obs.get("tree")
                              and step.postcondition.check(obs["tree"]))
+        held_before = pre_satisfied or bool(
+            step.postcondition is None and step.expect and step.expect in (obs.get("tree") or ""))
         if (step.action == 'click' and 'ios.tap_once.v1' in getattr(driver,'capabilities',())
                 and (step.postcondition is None or pre_satisfied)):
             res.record(status='error',step=i,action=step.action,
@@ -3818,6 +3837,8 @@ def replay(driver: Driver, flow: Flow, approvals: dict[int, bool] | None = None,
         if _retain_continuation:
             last_checkpoint_index=i
             last_checkpoint=deepcopy(post)
+        if held_before:
+            res.held_before.add(len(res.log))
         res.record(status="ok", step=i, action=step.action, resolver=trace,
                    risk=risk,
                    verified=("already_true" if pre_satisfied

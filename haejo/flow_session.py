@@ -7,7 +7,7 @@ import sys
 import time
 from contextlib import contextmanager
 
-from .access_log import record_failure
+from .access_log import current as current_log, record_failure
 from .flow import Flow, Step, every_step, literal_step
 
 
@@ -129,7 +129,7 @@ def decode_session_flow(raw, target, document=None, *, steps=False):
 
 
 def read_session_flow(fd, timeout, emit, *, prepare=None, observe_next=None, find_observation=None,
-                      observation_region=None, metrics=None, decode=None):
+                      observation_region=None, metrics=None, decode=None, allow_saved_flow_handoff=False):
     """Repair interactive schema errors before dispatch on the same connection."""
     deadline = time.monotonic() + timeout
     reader = (_CHAIN_READER.get(fd) or _windows_reader(fd)) if sys.platform == 'win32' else None
@@ -139,8 +139,11 @@ def read_session_flow(fd, timeout, emit, *, prepare=None, observe_next=None, fin
         raw = read_flow_line(fd, max(0, deadline - time.monotonic()), reader=reader)
         counted = False
         try:
-            if observe_next is not None or find_observation is not None or observation_region is not None:
+            if allow_saved_flow_handoff or observe_next is not None or find_observation is not None or observation_region is not None:
                 command = json.loads(raw)
+                if (allow_saved_flow_handoff and isinstance(command, dict)
+                        and set(command) == {'end_for_saved_flow'} and command['end_for_saved_flow'] is True):
+                    return None, None
                 if isinstance(command, dict) and 'observe_next' in command:
                     if (set(command) != {'observe_next'} or command['observe_next'] is not True
                             or observe_next is None):
@@ -188,6 +191,51 @@ def read_session_flow(fd, timeout, emit, *, prepare=None, observe_next=None, fin
             emit('HAEJO_SESSION_READY correct the JSON on this same session; no UI input was sent. The original input deadline still applies.')
 
 
+def _only_reads(flow):
+    steps = every_step(flow.steps)
+    return bool(steps) and all(step.action in ('read', 'wait_until') for step in steps)
+
+
+def _answered_nothing(flow, result):
+    """An `answers` read of a read-only stage finished without any value.
+
+    An optional or empty capture, a check that binds to empty text and a
+    skipped read all succeed; only the finished run can tell."""
+    if not _only_reads(flow):
+        return False
+    reported = {row.get('step') for row in result.log
+                if row.get('status') == 'ok' and 'branch' not in row
+                and (row.get('verified') or row.get('captured') or row.get('result'))}
+    return any(step.action == 'read' and step.answers and index not in reported
+               for index, step in enumerate(flow.steps))
+
+
+def _require_reported_read(flow):
+    """Refuse a read-only stage that would hand the next app nothing.
+
+    `answers` only marks which checked value is the answer. A read without a
+    check or capture succeeds, prints no value and can never be verified, so
+    say so before it runs, while the author can still correct the line."""
+    steps = every_step(flow.steps)
+    if not _only_reads(flow):
+        return
+
+    def reports(step):      # an empty `expect` is no check to the engine
+        return bool(step.captures or step.postcondition is not None or step.expect or step.until is not None)
+    # Another step's check says nothing about the value this one calls the answer.
+    empty = next((i for i, step in enumerate(steps)
+                  if step.action == 'read' and step.answers and not reports(step)), None)
+    if empty is None:
+        if any(step.action == 'wait_until' or reports(step) for step in steps):
+            return
+        empty = len(steps) - 1
+    from .flow_errors import FlowFieldError
+    raise FlowFieldError('session_read_reports_nothing', 'steps[' + str(empty) + ']',
+                         'This read returns no value for the next app to use; answers:true alone reports nothing. '
+                         'To return the value add "captures":[{"name":"result","field":{"identifier":"<observed field>"},'
+                         '"attribute":"Value"}], or add a postcondition with equals to check it.')
+
+
 def prepare_session_flow(flow, target, window=None):
     from .flow_errors import FlowFieldError
     if flow.target != target:
@@ -223,9 +271,64 @@ def prepare_session_flow(flow, target, window=None):
     return flow, template
 
 
+_OUTCOME_RECEIPT = '--outcome-receipt'
+OUTCOME_RECEIPT_USAGE = ('session_outcome_receipt: use --outcome-receipt /absolute/private/new.json '
+                         'with one app-wide --guide --steps session')
+_OUTCOME_EXCLUDED = {'--then', '--receipt', '--save', '--document', '--window-id', '--window-match',
+                     '--reuse-guide', '--journal-dir', '--'}
+_OUTCOME_OPERANDS = {'--idle-timeout', '--task', '--goal', '--detail', '--why'}
+
+
+def outcome_receipt_requested(args):
+    return any(arg == _OUTCOME_RECEIPT or arg.startswith(_OUTCOME_RECEIPT + '=') for arg in args)
+
+
+def outcome_receipt_index(args):
+    """Validate the option pair before task/journal parsers can remove words."""
+    if (sys.platform == 'win32' or args.count(_OUTCOME_RECEIPT) != 1
+            or any(arg.split('=', 1)[0] in _OUTCOME_EXCLUDED or arg.startswith(_OUTCOME_RECEIPT + '=')
+                   for arg in args)):
+        return None
+    for required in ('--helper', '--guide', '--steps'):
+        if args.count(required) != 1:
+            return None
+        position = args.index(required)
+        if position and args[position - 1] in _OUTCOME_OPERANDS:
+            return None
+    index = args.index(_OUTCOME_RECEIPT)
+    if (index == 0 or index + 1 >= len(args) or args[index - 1] in _OUTCOME_OPERANDS
+            or not os.path.isabs(args[index + 1]) or '\0' in args[index + 1]):
+        return None
+    return index
+
+
 def run_session(args, *, make_driver, run_flow, stdin, emit):
-    """Optionally publish a private, content-free receipt for a coordinator."""
+    """Optionally publish the guided outcome or an existing coordinator receipt."""
     args = list(args)
+    if outcome_receipt_requested(args):
+        index = outcome_receipt_index(args)
+        if index is None:
+            emit(OUTCOME_RECEIPT_USAGE)
+            return 2
+        from .execution_summary import GuidedSessionOutcomeReceipt
+        try:
+            outcome_receipt = GuidedSessionOutcomeReceipt(args[index + 1])
+        except (OSError, ValueError):
+            emit(OUTCOME_RECEIPT_USAGE)
+            return 2
+        del args[index:index + 2]
+        try:
+            code = _run_session(args, make_driver=make_driver, run_flow=run_flow, stdin=stdin, emit=emit,
+                                outcome_receipt=outcome_receipt)
+            try:
+                outcome_receipt.publish()
+            except OSError:
+                # The command's original result still holds. The caller treats
+                # a missing receipt as uncertain and inspects before resending.
+                pass
+            return code
+        finally:
+            outcome_receipt.close()
     if '--receipt' not in args:
         return _run_session(args, make_driver=make_driver, run_flow=run_flow, stdin=stdin, emit=emit)
     i = args.index('--receipt')
@@ -236,16 +339,21 @@ def run_session(args, *, make_driver, run_flow, stdin, emit):
     path = args[i+1]; del args[i:i+2]
     from .parallel_run import SessionReceipt
     from .storage import write_private
-    receipt = SessionReceipt()
+    receipt = SessionReceipt(chained='--then' in args)
     def driver_factory(flags):
         return receipt.wrap(make_driver(flags))
     def replay_flow(*positional, **kwargs):
+        from .execution_summary import RunOutcomeState
+        state = kwargs.get('_run_state')
+        if state is None:
+            state = RunOutcomeState()
+        receipt.state = state
         previous = kwargs.get('_result_observer')
         def observed(result):
             receipt.replayed = result
             if previous is not None:
                 previous(result)
-        return run_flow(*positional, **dict(kwargs, _result_observer=observed))
+        return run_flow(*positional, **dict(kwargs, _result_observer=observed, _run_state=state))
     try:
         code = _run_session(args, make_driver=driver_factory, run_flow=replay_flow, stdin=stdin, emit=emit)
     except BaseException as exc:
@@ -272,19 +380,19 @@ MAX_CHAINED_APPS = 4
 # would race the first for the next app's line.
 _CHAIN_READER = {}
 _INHERITED = ('--helper', '--timings', '--guide', '--steps', '--overview')
+_CHECKED_CHAIN_FLAGS = frozenset(('--helper', '--guide', '--steps'))
+_SCOPED_CHAIN_FLAGS = frozenset(('--document', '--window-id', '--window-match', '--save', '--reuse-guide'))
 
 
-def _run_session(args, *, make_driver, run_flow, stdin, emit):
+def _run_session(args, *, make_driver, run_flow, stdin, emit, outcome_receipt=None):
     """One app, or several in order with `--then <bundle-id> [its options]`.
 
-    Each later app starts only after the previous one finished with a checked
-    result; its guide and observation follow that result in the same output,
-    so the author reads the value and writes the next Flow without another
-    command. Each app is its own session: its own target, observation,
-    replay and checks."""
+    A guided app-wide source needs a checked result before the next app's
+    guide and observation. Each app has its own target, replay and checks."""
     args = list(args)
     if '--then' not in args:
-        return _run_one_session(args, make_driver=make_driver, run_flow=run_flow, stdin=stdin, emit=emit)
+        return _run_one_session(args, make_driver=make_driver, run_flow=run_flow, stdin=stdin, emit=emit,
+                                outcome_receipt=outcome_receipt)
     segments, current = [], []
     for value in args:
         if value == '--then':
@@ -330,9 +438,16 @@ def _run_session(args, *, make_driver, run_flow, stdin, emit):
                 return False
         return True
 
-    def stop(index, segment, completed):
+    def stop(index, segment, completed, *, inspect=False, unsent=False):
         later = segments[index + 1:]
         emit('HAEJO_SESSION_STOPPED later apps not started: ' + ', '.join(seg[0] for seg in later))
+        if unsent:
+            emit('session_then: this app\'s Flow did not run and no UI input was sent. '
+                 'Correct the problem above, then start again from ' + segment[0] + '.')
+            return
+        if inspect:
+            emit('session_then: inspect the receiving state before continuing. Do not resend an uncertain stage.')
+            return
         later = [later[0] + [flag for flag in inherited if flag not in later[0]]] + later[1:]
         if completed:
             emit('HAEJO_SESSION_RESUME ' + segment[0] + ' already finished its task; continue with the next app: '
@@ -352,12 +467,16 @@ def _run_session(args, *, make_driver, run_flow, stdin, emit):
     try:
         for index, segment in enumerate(segments):
             if index:
-                if not end_app():
-                    emit('session_then: the previous app\'s window pin could not be released')
-                    stop(index - 1, segments[index - 1], True)
-                    return 1
                 segment = segment + [flag for flag in inherited if flag not in segment]
                 emit('HAEJO_SESSION_NEXT ' + segment[0] + ' (' + str(index + 1) + '/' + str(len(segments)) + ')')
+            has_later = index + 1 < len(segments)
+            flags = set(segment)
+            checked_transition = (has_later and sys.platform != 'win32' and _CHECKED_CHAIN_FLAGS <= flags
+                                  and _SCOPED_CHAIN_FLAGS.isdisjoint(flags))
+            transition_state = None
+            if checked_transition:
+                from .execution_summary import RunOutcomeState
+                transition_state = RunOutcomeState()
             saved = []
 
             def watch(line, saved=saved):
@@ -365,11 +484,33 @@ def _run_session(args, *, make_driver, run_flow, stdin, emit):
                 if isinstance(line, str) and line.startswith('session_save_failed'):
                     saved.append(line)
                 emit(line)
-            result = _run_one_session(segment, make_driver=kept_driver, run_flow=run_flow, stdin=stdin, emit=watch)
+            # Saved-Flow discovery is for one app-wide session; a chain carries
+            # its values from app to app and keeps authoring its own Flows.
+            try:
+                result = _run_one_session(segment, make_driver=kept_driver, run_flow=run_flow, stdin=stdin, emit=watch,
+                                          discover=False, transition_state=transition_state)
+            except (Exception, KeyboardInterrupt):
+                if checked_transition:
+                    try:
+                        stop(index, segment, False, inspect=True)
+                    except OSError:
+                        pass       # The original exception still owns the exit.
+                raise
+            if checked_transition and (type(result) is not int
+                                       or (result == 0 and transition_state.snapshot()['outcome'] != 'verified')):
+                record_failure('session_transition_unverified', 'verify')
+                stop(index, segment, False, inspect=True)
+                return 1
             if result != 0:
-                if index + 1 < len(segments):
-                    stop(index, segment, bool(saved))
+                if has_later:
+                    stop(index, segment, bool(saved), inspect=checked_transition,
+                         unsent=(checked_transition
+                                 and transition_state.snapshot().get('reason') == 'invalid_flow'))
                 return result
+            if has_later and not end_app():
+                emit('session_then: the previous app\'s window pin could not be released')
+                stop(index, segment, True, inspect=checked_transition)
+                return 1
         return result
     finally:
         _CHAIN_READER.pop(fd, None)
@@ -377,7 +518,38 @@ def _run_session(args, *, make_driver, run_flow, stdin, emit):
             driver.close()
 
 
-def _run_one_session(args, *, make_driver, run_flow, stdin, emit):
+def _emit_saved_flows(target, emit):
+    """Name saved Flows for exactly this app after an app-wide guide.
+
+    Read only: no driver call, no model call, and nothing is created. Any
+    failure leaves the session exactly as it was without the line."""
+    try:
+        from .flow_library import discover_for_target
+        found = discover_for_target(target)
+    except Exception:
+        return False
+    if not found:
+        return False
+    found['guidance'] = (
+        'Inspect a suitable candidate with `haejo flows show <name> --json` while this session is open. '
+        'Require ok=true in both the result and its flow, an exact target match, the same content_sha256 '
+        'as the suggestion, and an absolute file path. Inspect flow.schema and flow.params for inputs and defaults. '
+        'Plan a literal -p name=value for every changed input the person requested. '
+        'Use saved defaults only when clearly intended. Quote each name=value as one shell argument. '
+        'Keep flow.literal_params fixed. Use the credential flow for secrets and keep them out of command arguments. '
+        'If the recipe and inputs fit, send {"end_for_saved_flow":true} on its own line. '
+        'After the session closes, use `haejo run <quoted flow.path> --flow-sha256 <content_sha256> '
+        '--strict-params --helper --think 0`. '
+        'Continue under the ID from HAEJO_TASK_CONTINUE when present, with --finish-task on the final UI command. '
+        'Include the required -p arguments. If the recipe or inputs are unsuitable, send the usual Flow or compact steps '
+        'line on this session.'
+    )
+    emit('HAEJO_SAVED_FLOWS ' + json.dumps(found, ensure_ascii=False, separators=(',', ':')))
+    return True
+
+
+def _run_one_session(args, *, make_driver, run_flow, stdin, emit, discover=True, outcome_receipt=None,
+                     transition_state=None):
     args = list(args)
     # Windows has no signed helper: the session drives UI Automation in this
     # process, so --helper is refused there and required on macOS.
@@ -431,6 +603,8 @@ def _run_one_session(args, *, make_driver, run_flow, stdin, emit):
     if document is not None and target != 'com.apple.TextEdit':
         emit('document_scope_unavailable: --document requires com.apple.TextEdit');return 2
     driver = None
+    ordinary_guide = (discover and not windows and '--guide' in args and '--reuse-guide' not in args
+                      and window_id is None and document is None and save_path is None)
     bound_window_id = None
     started = time.monotonic()
     timing = {}
@@ -459,7 +633,7 @@ def _run_one_session(args, *, make_driver, run_flow, stdin, emit):
         region_requests = 0
         regions = {}
 
-        def show_observation(*, mode='overview', region=None):
+        def show_observation(*, mode='overview', region=None, include_saved_flows=False):
             nonlocal regions
             from .observation_paging import observation_regions, observation_view
             # The live cursor belongs to this connection; authors see only
@@ -492,7 +666,9 @@ def _run_one_session(args, *, make_driver, run_flow, stdin, emit):
                         release()
                     except Exception:
                         pass
+            offered_saved_flows = include_saved_flows and _emit_saved_flows(target, emit)
             emit('HAEJO_SESSION_READY send one compact Flow JSON line, then newline; target=' + target)
+            return offered_saved_flows
 
         def show_region(index):
             nonlocal region_requests
@@ -557,15 +733,23 @@ def _run_one_session(args, *, make_driver, run_flow, stdin, emit):
                     from .window_scope import tab_note
                     note=tab_note(driver)
                     if note:emit(note)
-                show_observation()
+                offered_saved_flows = show_observation(include_saved_flows=ordinary_guide)
                 timing['input_ready_seconds'] = time.monotonic() - started
+
+                def prepare(parsed):
+                    prepared = prepare_session_flow(parsed, target, window_id)
+                    if transition_state is not None:
+                        # As written: for_each expansion would shift the step number.
+                        _require_reported_read(parsed)
+                    return prepared
                 flow, template = read_session_flow(stdin.fileno(), timeout, emit,
-                                                   prepare=lambda parsed: prepare_session_flow(parsed, target, window_id),
+                                                   prepare=prepare,
                                                    observe_next=additional_observation,
                                                    find_observation=additional_observation,
                                                    observation_region=show_region if '--overview' in args else None,
                                                    metrics=timing if '--timings' in args else None,
-                                                   decode=lambda raw: decode_session_flow(raw, target, document, steps=bound_steps))
+                                                   decode=lambda raw: decode_session_flow(raw, target, document, steps=bound_steps),
+                                                   allow_saved_flow_handoff=offered_saved_flows)
                 timing['flow_received_seconds'] = time.monotonic() - started
         except (ValueError, TypeError, KeyError, TimeoutError, RecursionError) as exc:
             # A flow may contain personal text. Do not echo malformed input or
@@ -573,7 +757,16 @@ def _run_one_session(args, *, make_driver, run_flow, stdin, emit):
             from .flow_errors import feedback
             record_failure('session_input_timeout' if isinstance(exc, TimeoutError) else 'session_invalid_flow', 'load')
             emit('session_invalid_flow: ' + feedback(exc))
+            if transition_state is not None:
+                transition_state.set('not_started', 'not_started', 'invalid_flow')
             return 2
+        if flow is None:
+            from .task import note_saved_flow_handoff
+            if outcome_receipt is not None:
+                outcome_receipt.disposition = 'saved_flow_handoff'
+            emit('HAEJO_SESSION_CLOSED saved_flow_handoff')
+            note_saved_flow_handoff()
+            return 0
         # A session is one operation, not a daemon or a source of reusable
         # observation IDs. replay reobserves on this same authenticated channel.
         flags = [*helper, '--think', '0']
@@ -595,15 +788,39 @@ def _run_one_session(args, *, make_driver, run_flow, stdin, emit):
         def no_approver(description):
             return False
         no_approver.no_approver = True
-        result = run_flow(flow, flags, _driver=driver, _confirm=no_approver,
-                          **result_options)
+        log = current_log.get()
+        state = transition_state if flow.steps else None
+        track_history = (ordinary_guide and bound_steps and bool(flow.steps) and log is not None
+                         and log.command == 'session' and log.fd is not None)
+        if track_history or (outcome_receipt is not None and flow.steps):
+            from .execution_summary import RunOutcomeState
+            state = RunOutcomeState()
+            if outcome_receipt is not None:
+                outcome_receipt.state = state
+                outcome_receipt.disposition = 'replayed'
+        if state is not None:
+            result_options['_run_state'] = state
+        unanswered = []
+        if transition_state is not None:
+            # Checked chains take no --document, so this observer is free.
+            result_options['_result_observer'] = lambda replayed: unanswered.append(_answered_nothing(flow, replayed))
+        try:
+            result = run_flow(flow, flags, _driver=driver, _confirm=no_approver, **result_options)
+        finally:
+            if track_history:
+                log.run_outcome(state.snapshot())
+        if result == 0 and any(unanswered):
+            transition_state.set('completed_unchecked', 'unknown', 'verification_missing')
+            emit('session_read_returned_nothing: an answers:true read found no value (absent or empty field, or a '
+                 'skipped step), so the next app was not started. This app was only read; no input was sent to it.')
         for readback in observed_state:
             emit(MARKER + json.dumps(readback, separators=(',', ':')))
             if save_path is None and len(flow.steps) == 1:
                 from .task import note_visible_document_result
                 note_visible_document_result(readback)
         timing['replay_done_seconds'] = time.monotonic() - started
-        if result == 0 and save_path is None:
+        checked = transition_state is None or transition_state.snapshot()['outcome'] == 'verified'
+        if result == 0 and checked and save_path is None:
             from .task import note_session_success
             hint = note_session_success(flow)
             if hint:

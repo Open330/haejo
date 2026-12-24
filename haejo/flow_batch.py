@@ -9,7 +9,7 @@ from pathlib import Path
 from .flow import Flow, every_step
 from .flow_errors import feedback
 from .flow_session import flow_input_mode
-from .menu_approval import enabled as menu_enabled
+from .menu_approval import PENDING_EXIT, enabled as menu_enabled
 
 MAX_REQUEST_BYTES = 65536
 
@@ -101,11 +101,29 @@ class BatchDriver:
         return reply
 
 
+def _emit_batch_result(emit, result, state=None):
+    if state is not None:
+        result['run_outcome'] = state.snapshot()
+    emit('HAEJO_BATCH_RESULT ' + json.dumps(result,separators=(',',':')))
+
+
+def _emit_unstarted_row(emit, number, code, state, reason):
+    if state is not None:
+        state.set('not_started', 'not_started', reason)
+        _emit_batch_result(emit, {'job': number, 'exit': code, 'failed_step': None,
+                                  'remaining_steps': None, 'next': None}, state)
+
+
 def run_batch(args, *, make_driver, run_flow, stdin, emit, load_recipe=None):
     from .auto_repair import parse_options, RepairRefused
     try:args,auto_repair=parse_options(args)
     except RepairRefused as exc:
         emit(str(exc));return 2
+    if args.count('--row-outcomes') > 1:
+        emit('batch_invalid_option: --row-outcomes');return 2
+    row_outcomes = '--row-outcomes' in args
+    if row_outcomes and auto_repair is not None:
+        emit('batch_invalid_option: --row-outcomes requires single-attempt rows without --auto-repair');return 2
     timeout, maximum = 90, 10
     repair_path = None
     # `--yes` is the user's approval of these rows: confirmation steps run for
@@ -132,11 +150,11 @@ def run_batch(args, *, make_driver, run_flow, stdin, emit, load_recipe=None):
     # Windows has no signed helper: there UI Automation runs in this process,
     # so --helper is refused, as for `session`; on macOS it is required.
     helper = [] if sys.platform == "win32" else ['--helper']
-    files=[v for v in args if v not in ('--helper','--timings')]
+    files=[v for v in args if v not in ('--helper','--timings','--row-outcomes')]
     if len(files)!=1 or files[0].startswith('-') or args.count('--helper')!=len(helper) or args.count('--timings')>1:
-        usage = ('usage: batch <flow.json | saved name> [--yes] [--max-jobs 1..1000] [--idle-timeout 1..600] [--timings] [--repair-packet /absolute/new.json]'
+        usage = ('usage: batch <flow.json | saved name> [--yes] [--row-outcomes] [--max-jobs 1..1000] [--idle-timeout 1..600] [--timings] [--repair-packet /absolute/new.json]'
                  if not helper else
-                 'usage: batch <flow.json | saved name> --helper [--yes] [--max-jobs 1..1000] [--idle-timeout 1..600] [--timings] [--repair-packet /absolute/new.json]')
+                 'usage: batch <flow.json | saved name> --helper [--yes] [--row-outcomes] [--max-jobs 1..1000] [--idle-timeout 1..600] [--timings] [--repair-packet /absolute/new.json]')
         emit(usage);return 2
     try:
         # A saved name repeats the recipe `haejo replay <name>` runs, so going
@@ -153,16 +171,21 @@ def run_batch(args, *, make_driver, run_flow, stdin, emit, load_recipe=None):
         emit('batch_requires_fixed_target_deterministic_flow; use run');return 2
     driver=None;completed=0;started=time.monotonic()
     from .execution_summary import interruption_summary
+    if row_outcomes:
+        from .execution_summary import RunOutcomeState
     try:
         driver=BatchDriver(make_driver(list(helper)))
         with flow_input_mode(stdin.fileno()):
             reader=RequestLines(stdin.fileno())
             emit('HAEJO_BATCH_READY '+json.dumps({'target':recipe.target,'max_jobs':maximum},separators=(',',':')))
             for number in range(1,maximum+1):
+                state = None
                 try:
                     line=reader.read(timeout)
                     if line is None:
                         return 0 if completed else 2
+                    if row_outcomes:
+                        state = RunOutcomeState()
                     record=json.loads(line)
                     if (not isinstance(record,dict) or set(record)!={'params'} or not isinstance(record['params'],dict)
                             or not all(isinstance(k,str) and isinstance(v,str) for k,v in record['params'].items())):
@@ -170,17 +193,27 @@ def run_batch(args, *, make_driver, run_flow, stdin, emit, load_recipe=None):
                     bound=recipe.bind(**record['params'])
                 except (ValueError,TypeError,KeyError,ArithmeticError,TimeoutError,RecursionError):
                     emit('HAEJO_BATCH_STOP invalid_request_or_parameters; use one {"params":{"name":"value"}} JSON line; no request was replayed')
+                    _emit_unstarted_row(emit, number, 2, state, 'invalid_parameters')
                     return 2
                 if bound.target!=recipe.target:
-                    emit('HAEJO_BATCH_STOP target_mismatch');return 2
+                    emit('HAEJO_BATCH_STOP target_mismatch')
+                    _emit_unstarted_row(emit, number, 2, state, 'preflight_failed')
+                    return 2
                 if recipe.window and number>1:
                     # A connection stays pinned to the window it first scoped.
                     # The window this selector names is usually a new one each
                     # job (a popup opened per item), so each job gets a fresh
                     # connection and resolves the selector again.
-                    driver.close()
-                    driver=None
-                    driver=BatchDriver(make_driver(list(helper)))
+                    try:
+                        driver.close()
+                        driver=None
+                        driver=BatchDriver(make_driver(list(helper)))
+                    except Exception:
+                        if state is None:
+                            raise
+                        emit('HAEJO_BATCH_STOP connection_failed; no request was replayed')
+                        _emit_unstarted_row(emit, number, 1, state, 'preflight_failed')
+                        return 1
                 flags=[*helper,'--think','0','--no-indicator',*(['--yes'] if approved else [])]
                 if '--timings' in args:flags.append('--timings')
                 if repair_path is not None:
@@ -196,6 +229,8 @@ def run_batch(args, *, make_driver, run_flow, stdin, emit, load_recipe=None):
                     def observe_result(result):
                         replayed[-1]=(result,offset)
                         if previous is not None:previous(result)
+                    if state is not None:
+                        options['_run_state'] = state
                     return run_flow(*positional,**dict(options,_result_observer=observe_result))
                 def summary():
                     result,offset=replayed[-1] if replayed else (None,0)
@@ -210,19 +245,29 @@ def run_batch(args, *, make_driver, run_flow, stdin, emit, load_recipe=None):
                 except Exception:
                     # Transport/unknown completion is not a retry instruction.
                     emit('HAEJO_BATCH_STOP runtime_error; inspect current state, do not resend')
-                    emit('HAEJO_BATCH_RESULT '+json.dumps({'job':number,'exit':1,
-                        **summary()},separators=(',',':')))
+                    _emit_batch_result(emit, {'job':number,'exit':1, **summary()}, state)
                     return 1
-                if type(code) is not int or code not in (0,1,2,3):
-                    emit('HAEJO_BATCH_STOP invalid_runtime_result');return 1
+                if type(code) is not int or code not in (0,1,2,3,PENDING_EXIT):
+                    emit('HAEJO_BATCH_STOP invalid_runtime_result')
+                    if state is not None:
+                        _emit_batch_result(emit, {'job':number,'exit':1, **summary()}, state)
+                    return 1
                 result = {'job':number,'exit':code,
                     'seconds':round(time.monotonic()-run_started,6),
                     'model_requests':auto_repair.calls-calls_before if auto_repair is not None else 0}
+                if code == 0 and state is not None and state.snapshot()['outcome'] in ('unknown', 'dispatched_unknown'):
+                    result.update(exit=1, failed_step=None, remaining_steps=None,
+                                  next={'action': 'inspect_receiving_state', 'automatic_resume': False})
+                    _emit_batch_result(emit, result, state)
+                    emit('HAEJO_BATCH_STOP uncertain_completion; inspect current state, do not resend')
+                    return 1
                 result.update(summary() if code else
                               {'failed_step':None,'remaining_steps':0,'next':None})
-                if code != 0 and repair_path is not None and Path(repair_path).is_file():
+                if code == PENDING_EXIT:
+                    result['next'] = {'action':'review_approval','automatic_resume':False}
+                elif code != 0 and repair_path is not None and Path(repair_path).is_file():
                     result['repair_packet'] = repair_path
-                emit('HAEJO_BATCH_RESULT '+json.dumps(result,separators=(',',':')))
+                _emit_batch_result(emit, result, state)
                 if code!=0:return code
                 completed+=1
                 if driver.activated:

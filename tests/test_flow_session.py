@@ -7,7 +7,10 @@ import contextlib
 import io
 import json
 import os
+from pathlib import Path
 import pty
+import sys
+import tempfile
 import threading
 import unittest
 from unittest.mock import Mock, patch
@@ -17,6 +20,52 @@ from tests.test_flow_safety_defaults import Calculator
 
 
 class FlowSessionTests(unittest.TestCase):
+    @unittest.skipIf(sys.platform == 'win32', 'ordinary signed app-wide macOS session')
+    def test_outcome_receipt_rejects_ambiguous_options_and_unsafe_paths_before_driver(self):
+        from haejo import cli
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            private = root / 'private'
+            private.mkdir(mode=0o700)
+            loose = root / 'loose'
+            loose.mkdir(mode=0o755)
+            loose.chmod(0o755)
+            alias = root / 'alias'
+            alias.symlink_to(private, target_is_directory=True)
+            occupied = private / 'occupied'
+            occupied.write_text('keep')
+            link = private / 'link'
+            link.symlink_to(private / 'absent')
+            base = ['com.apple.calculator', '--helper', '--guide', '--steps']
+            flag = '--outcome-receipt'
+            good = str(private / 'new.json')
+            cases = [
+                base + [flag], base + [flag, 'relative'], base + [flag + '=' + good],
+                base + [flag, good, flag, good], base + [flag, '--idle-timeout', '3', good],
+                base + ['--idle-timeout', flag, good], base + ['--goal', flag, good],
+                [base[0], '--helper', '--goal', '--guide', '--steps', flag, good, '--task', 'new'],
+                [base[0], '--helper', '--guide', '--why', '--steps', flag, good, '--task', 'new'],
+                [base[0], '--detail', '--helper', '--guide', '--steps', flag, good, '--task', 'new'],
+                base[:3] + [flag, good], base + [flag, str(occupied)], base + [flag, str(link)],
+                base + [flag, str(loose / 'new.json')], base + [flag, str(alias / 'new.json')],
+                base + [flag, str(private) + '/../private/new.json'],
+            ]
+            for excluded in (['--window-id', '12'], ['--window-match', 'title=Calc'],
+                             ['--save', good], ['--then', base[0]], ['--receipt', good],
+                             ['--reuse-guide'], ['--document', good], ['--journal-dir', good]):
+                cases.append(base + [flag, good, *excluded])
+            for args in cases:
+                with (self.subTest(args=args), patch.object(cli, '_make_driver') as make,
+                      patch('haejo.task.start') as create_task,
+                      patch('haejo.session.sandboxed', return_value=False),
+                      patch('haejo.session.KeepAwake', side_effect=contextlib.nullcontext),
+                      contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO())):
+                    self.assertEqual(2, cli.main(['session', *args]))
+                    make.assert_not_called()
+                    create_task.assert_not_called()
+            self.assertEqual('keep', occupied.read_text())
+            self.assertEqual({occupied, link}, set(private.iterdir()))
+
     def test_target_and_parameter_repairs_prepare_once_and_keep_template(self):
         from haejo.flow_session import read_session_flow,prepare_session_flow
         target='com.apple.calculator'
@@ -145,20 +194,28 @@ class FlowSessionTests(unittest.TestCase):
                 self.assertIn('equals',text)
                 self.assertNotIn('PRIVATE',text)
 
-    def run_with(self, doc, args=None, runner=None):
+    def run_with(self, doc, args=None, runner=None, saved_flows=None):
+        import tempfile
         from haejo.cli import _run_flow
         app=Calculator();app.close=Mock()
         make=Mock(return_value=app);messages=[]
+        # Saved-Flow discovery reads (user, bundled) folders; an empty one
+        # keeps the checkout's own flows/ out of these sessions.
+        empty=tempfile.TemporaryDirectory()
+        user,bundled=saved_flows or (empty.name,empty.name)
         read,write=os.pipe()
         try:
             os.write(write,(json.dumps(doc,ensure_ascii=False)+'\n').encode());os.close(write);write=None
             with os.fdopen(read) as stream,contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()), \
                  patch('haejo.cli._make_driver',side_effect=AssertionError('second startup')), \
-                 patch('haejo.cli._indicator_for',return_value=contextlib.nullcontext()):
+                 patch('haejo.cli._indicator_for',return_value=contextlib.nullcontext()), \
+                 patch('haejo.store.default_directory',return_value=user), \
+                 patch('haejo.store.builtin_directory',return_value=bundled):
                 result=run_session(args or ['com.apple.calculator','--helper'],make_driver=make,
                                    run_flow=runner or _run_flow,stdin=stream,emit=messages.append)
         finally:
             if write is not None:os.close(write)
+            empty.cleanup()
         return result,app,make,messages
 
     def test_one_driver_is_reused_and_replay_refreshes_observations(self):
@@ -268,3 +325,213 @@ class FlowSessionTests(unittest.TestCase):
             after[3]&=~getattr(termios,'PENDIN',0)
             self.assertEqual(before,after)
         finally:os.close(master);os.close(slave)
+
+
+class SavedFlowDiscoveryTests(unittest.TestCase):
+    """An app-wide `--guide` session names saved Flows for exactly that app."""
+
+    TARGET = 'com.apple.calculator'
+
+    def setUp(self):
+        import tempfile
+        self.root = tempfile.mkdtemp()
+        self.user = os.path.join(self.root, 'user')
+        self.bundled = os.path.join(self.root, 'bundled')
+        os.makedirs(self.user); os.makedirs(self.bundled)
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.root)
+
+    def write(self, folder, name, mutate=None):
+        doc = calculator_example(); doc['name'] = name
+        doc['params'] = {'PRIVATE_PARAM': 'PRIVATE_VALUE'}
+        doc['intents'] = ['PRIVATE_INTENT']
+        if mutate:
+            mutate(doc)
+        with open(os.path.join(folder, name + '.json'), 'w') as f:
+            json.dump(doc, f)
+
+    def discover(self, **kw):
+        from haejo.flow_library import discover_for_target
+        with patch('haejo.flow_library._builtin_names', return_value={'a_builtin_recipe'}):
+            return discover_for_target(kw.pop('target', self.TARGET), user_dir=self.user,
+                                       builtin_dir=self.bundled, **kw)
+
+    def test_only_exact_safe_flows_are_named_with_counts_and_digest(self):
+        for name in ('d_flow', 'a_flow', 'c_flow', 'b_flow'):
+            self.write(self.user, name)
+        self.write(self.user, 'a_other_app', lambda d: d.update(target='com.apple.Calculator'))
+        self.write(self.user, 'a_window', lambda d: d.update(window={'title': 'Calculator'}))
+        self.write(self.user, 'a_decide', lambda d: d['steps'].insert(0, {
+            'action': 'decide', 'params': {'into': 'choice', 'question': 'Which?', 'choices': ['a', 'b']}}))
+        self.write(self.user, 'a_visual', lambda d: d['steps'].insert(0, {
+            'action': 'visual', 'params': {'scope': 'window'}, 'safety': {'effects': ['read']}}))
+        self.write(self.user, 'a_credential', lambda d: d['steps'][2].update(
+            safety={'effects': ['write_ephemeral'], 'data_classes': ['credential']}))
+        self.write(self.user, 'a_shadowed'); self.write(self.bundled, 'a_shadowed')
+        self.write(self.user, 'a_builtin_recipe')
+        with open(os.path.join(self.user, 'a_corrupt.json'), 'w') as f:
+            f.write('{"schema":')
+        with open(os.path.join(self.user, 'a_legacy.json'), 'w') as f:
+            json.dump({'schema': 1, 'name': 'a_legacy', 'target': self.TARGET, 'steps': []}, f)
+        os.symlink(os.path.join(self.user, 'b_flow.json'), os.path.join(self.user, 'a_link.json'))
+        os.mkfifo(os.path.join(self.user, 'a_fifo.json'))
+        # A valid matching Flow, only too large to read here.
+        large = calculator_example(); large['name'] = 'a_large'
+        with open(os.path.join(self.user, 'a_large.json'), 'w') as f:
+            f.write(json.dumps(large) + ' ' * (1024 * 1024))
+        found = self.discover()
+        self.assertEqual(['a_flow', 'b_flow', 'c_flow'], [entry['name'] for entry in found['flows']])
+        self.assertEqual((self.TARGET, 'exact_target', True), (found['target'], found['match'], found['more']))
+        self.assertEqual({'name', 'source', 'steps', 'params', 'consequential_steps', 'content_sha256'},
+                         set(found['flows'][0]))
+        self.assertEqual(('user', 1), (found['flows'][0]['source'], found['flows'][0]['params']))
+        text = json.dumps(found)
+        for private in ('PRIVATE', self.root, 'AllClear'):
+            self.assertNotIn(private, text)
+
+    def test_a_saved_flow_with_a_bom_is_named_with_the_digest_of_its_bytes(self):
+        import hashlib
+        self.write(self.user, 'a_bom')
+        path = Path(self.user, 'a_bom.json')
+        path.write_bytes(b'\xef\xbb\xbf' + path.read_bytes())
+        found = self.discover()
+        self.assertEqual([('a_bom', hashlib.sha256(path.read_bytes()).hexdigest())],
+                         [(e['name'], e['content_sha256']) for e in found['flows']])
+
+    def test_bundled_flows_count_and_nothing_matches_loosely_or_is_created(self):
+        self.write(self.bundled, 'kept')
+        self.assertEqual([('kept', 'bundled')],
+                         [(e['name'], e['source']) for e in self.discover()['flows']])
+        for target in ('com.apple.Calculator', 'Calculator', 'com.apple', '{{app}}', 'com.apple.calculator '):
+            self.assertIsNone(self.discover(target=target))
+        missing = os.path.join(self.root, 'absent')
+        from haejo.flow_library import discover_for_target
+        self.assertIsNone(discover_for_target(self.TARGET, user_dir=missing, builtin_dir=missing))
+        self.assertFalse(os.path.exists(missing))
+
+    def test_a_folder_beyond_the_scan_bound_is_skipped_whole(self):
+        self.write(self.user, 'z_flow')
+        with patch('haejo.flow_library._DISCOVERY_NAMES', 1):
+            self.write(self.user, 'y_flow')
+            self.assertIsNone(self.discover())
+
+    def test_bundled_match_is_hidden_by_a_user_symlink_or_unscanned_file(self):
+        self.write(self.bundled, 'shared_flow')
+        self.write(self.user, 'different_flow', lambda flow: flow.update(target='com.apple.TextEdit'))
+        link = os.path.join(self.user, 'shared_flow.json')
+        os.symlink(os.path.join(self.user, 'different_flow.json'), link)
+        self.assertIsNone(self.discover())
+        os.unlink(link)
+        self.write(self.user, 'shared_flow', lambda flow: flow.update(target='com.apple.TextEdit'))
+        with patch('haejo.flow_library._DISCOVERY_NAMES', 1):
+            self.assertIsNone(self.discover())
+
+    def run_session_args(self, args, doc=None):
+        helper = FlowSessionTests('test_one_driver_is_reused_and_replay_refreshes_observations')
+        return helper.run_with(calculator_example() if doc is None else doc, args=args,
+                               saved_flows=(self.user, self.bundled))
+
+    def test_marker_follows_an_app_wide_guide_only_and_keeps_the_session(self):
+        self.write(self.user, 'saved_calc')
+        for steps in (False, True):
+            with self.subTest(steps=steps):
+                args = [self.TARGET, '--helper', '--guide'] + (['--steps'] if steps else [])
+                full = calculator_example()
+                doc = {'steps': full['steps']} if steps else full
+                result, app, make, messages = self.run_session_args(args, doc)
+                self.assertEqual((0, '408', 1), (result, app.value, make.call_count))
+                self.assertTrue(messages[0].startswith('HAEJO_FLOW_GUIDE'))
+                self.assertEqual('observation', json.loads(messages[1])['type'])
+                markers = [i for i, line in enumerate(messages) if line.startswith('HAEJO_SAVED_FLOWS ')]
+                self.assertEqual([2], markers)
+                self.assertTrue(messages[3].startswith('HAEJO_SESSION_READY'))
+                found = json.loads(messages[2].removeprefix('HAEJO_SAVED_FLOWS '))
+                candidate, = found['flows']
+                self.assertEqual('saved_calc', candidate['name'])
+                self.assertRegex(candidate['content_sha256'], r'^[0-9a-f]{64}$')
+                for private in ('PRIVATE', self.root, 'AllClear'):
+                    self.assertNotIn(private, messages[2])
+                for instruction in ('flows show <name> --json', 'exact target match', 'same content_sha256',
+                                    'absolute file path', 'flow.schema and flow.params', 'literal -p name=value',
+                                    'every changed input', 'saved defaults only when clearly intended',
+                                    'one shell argument', 'flow.literal_params', 'credential flow for secrets',
+                                    'out of command arguments',
+                                    '--flow-sha256', '--strict-params', '--helper --think 0',
+                                    'HAEJO_TASK_CONTINUE', 'compact steps'):
+                    self.assertIn(instruction, found['guidance'])
+
+    def test_saved_flow_discovery_is_skipped_for_excluded_scopes(self):
+        self.write(self.user, 'saved_calc')
+        guide = [self.TARGET, '--helper', '--guide', '--steps']
+        document = os.path.join(self.root, 'document.txt')
+        for args in ([self.TARGET, '--helper'], guide + ['--reuse-guide'],
+                     guide + ['--then', self.TARGET], guide + ['--window-id', '99'],
+                     guide + ['--save', os.path.join(self.root, 'new.json')],
+                     ['com.apple.TextEdit', *guide[1:], '--document', document]):
+            with (self.subTest(args=args),
+                  patch('haejo.window_scope.bind_window', return_value=None),
+                  patch('haejo.document_scope.DocumentScopedDriver', side_effect=lambda driver, *_: driver),
+                  patch('haejo.flow_library.discover_for_target') as discover):
+                _, _, _, messages = self.run_session_args(args)
+                self.assertTrue(any(line.startswith('HAEJO_SESSION_READY') for line in messages))
+                discover.assert_not_called()
+                self.assertFalse(any(line.startswith('HAEJO_SAVED_FLOWS') for line in messages))
+
+    def test_compact_guide_without_matches_still_accepts_steps(self):
+        result, app, make, messages = self.run_session_args([self.TARGET, '--helper', '--guide', '--steps'],
+                                                           {'steps': calculator_example()['steps']})
+        self.assertEqual((0, '408', 1), (result, app.value, make.call_count))
+        self.assertTrue(messages[2].startswith('HAEJO_SESSION_READY'))
+        self.assertFalse(any(line.startswith('HAEJO_SAVED_FLOWS') for line in messages))
+
+    def test_discovery_digest_rejects_changes_before_or_after_detail(self):
+        from pathlib import Path
+        from haejo import cli, flow_library
+        from haejo.store import FlowStore
+
+        path = Path(self.user) / 'saved_calc.json'
+        store = FlowStore(self.user, builtin_path=self.bundled)
+        original = dict(calculator_example(), name='saved_calc')
+        replaced = dict(original, target='com.example.OwnedFixture')
+        for when in ('before', 'after'):
+            with self.subTest(when=when):
+                path.write_text(json.dumps(original), encoding='utf-8')
+                hint, = self.discover()['flows']
+                if when == 'before':
+                    path.write_text(json.dumps(replaced), encoding='utf-8')
+                with patch.object(flow_library, '_readiness', return_value={}):
+                    shown = flow_library.detail('saved_calc', store)['flow']
+                self.assertEqual(when == 'after', shown['content_sha256'] == hint['content_sha256'])
+                self.assertEqual(when == 'after', shown['target'] == self.TARGET)
+                if when == 'after':
+                    path.write_text(json.dumps(replaced), encoding='utf-8')
+                with (patch.object(cli, '_make_driver') as make,
+                      contextlib.redirect_stderr(io.StringIO()) as stderr):
+                    self.assertEqual(2, cli._dispatch_command('run', [shown['path'], '--flow-sha256',
+                                                                    hint['content_sha256'], '--strict-params',
+                                                                    '--helper', '--think', '0']))
+                make.assert_not_called()
+                self.assertIn('flow_changed', stderr.getvalue())
+
+    def test_discovery_failure_leaves_the_session_unchanged(self):
+        with patch('haejo.flow_library.discover_for_target', side_effect=RuntimeError('boom')):
+            result, app, _, messages = self.run_session_args([self.TARGET, '--helper', '--guide'])
+        self.assertEqual((0, '408'), (result, app.value))
+        self.assertFalse(any(line.startswith('HAEJO_SAVED_FLOWS') for line in messages))
+
+    def test_saved_flow_handoff_closes_without_dispatch_or_false_failure(self):
+        self.write(self.user, 'saved_calc')
+        helper = FlowSessionTests('test_one_driver_is_reused_and_replay_refreshes_observations')
+        for guide in (True, False):
+            with self.subTest(guide=guide):
+                runner = Mock()
+                args = [self.TARGET, '--helper', '--steps'] + (['--guide'] if guide else [])
+                code, app, _, messages = helper.run_with({'end_for_saved_flow': True}, args=args,
+                                                        runner=runner, saved_flows=(self.user, self.bundled))
+                runner.assert_not_called()
+                app.close.assert_called_once()
+                self.assertEqual(0 if guide else 2, code)
+                self.assertEqual(guide, 'HAEJO_SESSION_CLOSED saved_flow_handoff' in messages)
+                self.assertEqual(not guide, any(line.startswith('session_invalid_flow:') for line in messages))

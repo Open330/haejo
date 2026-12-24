@@ -12,15 +12,19 @@ Flow before it replaces the file.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
+import stat
 import sys
 from datetime import datetime, timezone
+from pathlib import Path
 
 from .flow import Flow, every_step
 from .storage import write_private
 from .store import FlowStore
+from .task import _locked
 
 # Windows has no signed helper and refuses --helper; never suggest it there.
 _HELPER = '' if sys.platform == 'win32' else ' --helper'
@@ -30,6 +34,10 @@ ASKS = frozenset({'confirm', 'handoff', 'blocked'})
 MAX_INTENTS = 20
 MAX_TEXT = 500
 MAX_FILE = 4 * 1024 * 1024
+_BUNDLE_ID = re.compile(r'[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+')
+_CHECK_PREDICATES = ('equals', 'contains', 'absent', 'absent_role', 'exists')
+_SHA256 = re.compile(r'[0-9a-fA-F]{64}')
+_SET_DIGEST_ERROR = '--expected-sha256 accepts one 64-digit hexadecimal digest'
 
 
 class LibraryError(Exception):
@@ -59,12 +67,38 @@ def _user_path(store: FlowStore, name: str) -> str:
     return os.path.join(store.path, name + '.json')
 
 
-def _read_text(path: str) -> str:
-    with open(path, encoding='utf-8') as source:
+def _open_regular(path: str, flags: int) -> int:
+    flags |= getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
+    fd = os.open(path, flags)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise LibraryError('invalid_flow', 'a saved Flow must be a regular file')
+    except (OSError, LibraryError):
+        os.close(fd)
+        raise
+    return fd
+
+
+def _read_text(path: str, *, regular: bool = False) -> str:
+    # newline='' keeps the text byte-for-byte (a BOM stays as U+FEFF), so the
+    # digest of its UTF-8 encoding is the digest of the file's raw bytes.
+    with open(path, encoding='utf-8', newline='', opener=_open_regular if regular else None) as source:
         text = source.read(MAX_FILE + 1)
     if len(text) > MAX_FILE:
         raise LibraryError('flow_too_large', 'flow files are limited to 4 MiB')
     return text
+
+
+def _json(text: str):
+    # A leading BOM (Windows PowerShell 5) is not JSON, as in Flow.from_json;
+    # digests keep covering the text as written.
+    return json.loads(text[1:] if text.startswith('\ufeff') else text)
+
+
+def _content_sha256(text: str) -> str:
+    # Text read without newline translation re-encodes to the file's raw bytes,
+    # BOM and CRLF included; detail, discovery and the reviewed-run CLI agree.
+    return hashlib.sha256(text.encode('utf-8')).hexdigest()
 
 
 def _locate(store: FlowStore, name: str) -> tuple[str, str]:
@@ -101,7 +135,84 @@ def _label(step) -> str:
     return ''
 
 
-def _steps(flow: Flow) -> list[dict]:
+def _predicates(check) -> list[str]:
+    predicates = [key for key in _CHECK_PREDICATES if getattr(check, key) is not None]
+    if check.all_of:
+        predicates.append('all_of')
+    return predicates
+
+
+def _verification(step) -> dict:
+    """Describe saved checks without evaluating or copying their operands."""
+    checks = []
+    for kind in ('postcondition', 'until', 'skip_if'):
+        check = getattr(step, kind)
+        if check is not None:
+            checks.append({'kind': kind, 'predicates': _predicates(check)})
+    if step.expect is not None:
+        checks.append({'kind': 'expect', 'predicates': ['contains']})
+    if step.ready_when is not None:
+        checks.append({'kind': 'ready_when', 'predicates': ['equals']})
+    return {'outcome': 'not_run', 'checks': checks, 'unverified_ok': step.unverified_ok}
+
+
+def _app_readiness(target: str, backend) -> tuple[str, str, str]:
+    """Match the runtime's bundle/name precedence using a read-only snapshot."""
+    apps = [app for app in backend.workspace.runningApplications() if not app.isTerminated()]
+    if not apps:
+        # A process outside Aqua can receive an empty workspace list.
+        return 'unknown', 'workspace_unavailable', 'unknown'
+    want = target.lower()
+    matches = [app for app in apps if (app.bundleIdentifier() or '').lower() == want]
+    if not matches:
+        matches = [app for app in apps if app.activationPolicy() == 0
+                   and (app.localizedName() or '').lower() == want]
+    usable = [app for app in matches if app.processIdentifier() > 0]
+    preferred = [app for app in usable if app.activationPolicy() == 0] or usable
+    if len(preferred) > 1:
+        return 'unknown', 'app_resolution_ambiguous', 'unknown'
+    if preferred:
+        return 'available', 'target_running', 'running'
+    if matches:
+        return 'unknown', 'app_process_unavailable', 'unknown'
+    if not _BUNDLE_ID.fullmatch(target):
+        # Runtime display-name matching is limited to running regular apps.
+        return 'unknown', 'app_name_unresolved', 'unknown'
+    if backend.resolve(target) is not None:
+        return 'available', 'target_installed', 'installed'
+    return 'unknown', 'app_not_found', 'not_found'
+
+
+def _readiness(target) -> dict:
+    """Report target and console facts only. Never start a driver or an app."""
+    def result(status, reason, target_state='unknown'):
+        return {'status': status, 'reason': reason, 'target_state': target_state}
+
+    if not isinstance(target, str) or not target.strip():
+        return result('unknown', 'unsupported_target')
+    if '{{' in target:
+        return result('unknown', 'parameterized_target')
+    if any(char in target for char in ':/\\\x00'):
+        return result('unknown', 'unsupported_target')
+    if sys.platform != 'darwin':
+        return result('unknown', 'unsupported_platform')
+    try:
+        from .session import lock_state
+        state = lock_state()
+        if state.get('on_console') is not True:
+            return result('unknown', 'console_unavailable')
+        if state.get('locked') is True:
+            return result('blocked', 'screen_locked')
+        if state.get('locked') is not False or state.get('login_done') is not True:
+            return result('unknown', 'console_unavailable')
+        from .app_launch import NativeLaunchBackend
+        return result(*_app_readiness(target, NativeLaunchBackend()))
+    except Exception:
+        # Offline installations may lack AppKit or access to LaunchServices.
+        return result('unknown', 'target_resolution_unavailable')
+
+
+def _steps(flow: Flow, *, inspect: bool = False) -> list[dict]:
     from .contract import policy
     out = []
     for index, step in enumerate(every_step(flow.steps), 1):
@@ -114,10 +225,19 @@ def _steps(flow: Flow) -> list[dict]:
                     'effects': effects, 'policy': level, 'policy_reason': reason[:MAX_TEXT],
                     'consequential': level in ASKS,
                     'reads_value': bool(step.captures)})
+        if inspect:
+            out[-1]['verification'] = _verification(step)
     return out
 
 
-def _entry(store: FlowStore, name: str, *, steps: bool = False, builtins=None) -> dict:
+def writable_run_parameters(flow: Flow) -> set[str]:
+    """Names accepted as overrides by the strict reviewed-run path."""
+    read_only = (set(flow.literal_params) | set(flow.derived) | set(flow.tables)
+                 | flow.runtime_names() | {'__tables__'})
+    return flow.params.keys() - read_only
+
+
+def _entry(store: FlowStore, name: str, *, steps: bool = False, builtins=None, regular=False) -> dict:
     path, source = _locate(store, name)
     entry = {'name': name, 'source': source, 'path': path, 'editable': source == 'user',
              'shadowed_by_builtin': name in (_builtin_names() if builtins is None else builtins)}
@@ -127,8 +247,8 @@ def _entry(store: FlowStore, name: str, *, steps: bool = False, builtins=None) -
     except OSError:
         entry['modified'] = None
     try:
-        text = _read_text(path)
-        raw = json.loads(text)
+        text = _read_text(path, regular=regular)
+        raw = _json(text)
         if isinstance(raw, dict) and raw.get('schema') == 1:
             raise LibraryError('legacy_schema', 'schema 1 flow; migrate it before use')
         flow = Flow.from_json(text)
@@ -138,7 +258,7 @@ def _entry(store: FlowStore, name: str, *, steps: bool = False, builtins=None) -
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
         entry.update(ok=False, error='corrupt_flow', detail=str(exc)[:MAX_TEXT])
         return entry
-    walked = _steps(flow)
+    walked = _steps(flow, inspect=steps)
     entry.update(ok=True, target=flow.target, schema=flow.schema,
                  params={k: v for k, v in flow.params.items()},
                  literal_params=sorted(flow.literal_params),
@@ -149,6 +269,15 @@ def _entry(store: FlowStore, name: str, *, steps: bool = False, builtins=None) -
                  decisions=sum(s['action'] == 'decide' for s in walked))
     if steps:
         entry['steps'] = walked
+        entry['content_sha256'] = _content_sha256(text)
+        entry['readiness'] = _readiness(flow.target)
+        writable = writable_run_parameters(flow)
+        # A strict binding cannot fill a required but read-only name, or
+        # represent a name outside the CLI's key=value operand syntax.
+        if (all(value is not None or name in writable for name, value in flow.params.items())
+                and all(name and not name.startswith('-') and '=' not in name and '\0' not in name
+                        for name in writable)):
+            entry['strict_run_parameters'] = sorted(writable)
     return entry
 
 
@@ -166,17 +295,20 @@ def list_flows(store: FlowStore | None = None) -> dict:
     return {'ok': True, 'store': store.path, 'flows': flows}
 
 
-def detail(name: str, store: FlowStore | None = None) -> dict:
-    return {'ok': True, 'flow': _entry(store or FlowStore(), name, steps=True)}
+def detail(name: str, store: FlowStore | None = None, *, regular=False) -> dict:
+    return {'ok': True, 'flow': _entry(store or FlowStore(), name, steps=True, regular=regular)}
 
 
-def _editable(store: FlowStore, name: str) -> tuple[str, dict]:
+def _editable(store: FlowStore, name: str, *, expected_sha256: str | None = None) -> tuple[str, dict]:
     path, source = _locate(store, name)
     if source != 'user':
         raise LibraryError('flow_read_only', 'bundled flows cannot be changed; import a copy under a new name')
     if os.path.islink(path):
         raise LibraryError('flow_read_only', 'the saved flow is a symbolic link; edit its target directly')
-    raw = json.loads(_read_text(path))
+    text = _read_text(path, regular=True)
+    if expected_sha256 is not None and _content_sha256(text) != expected_sha256:
+        raise LibraryError('flow_changed', 'the saved Flow changed; refresh before saving')
+    raw = _json(text)
     if not isinstance(raw, dict) or raw.get('schema') == 1:
         raise LibraryError('legacy_schema', 'schema 1 flow; migrate it before editing')
     return path, raw
@@ -217,9 +349,22 @@ def _coerce(old, new: str):
 
 
 def set_fields(name: str, *, params: dict | None = None, intents: list | None = None,
+               expected_sha256: str | None = None,
                store: FlowStore | None = None) -> dict:
+    if expected_sha256 is not None:
+        if not isinstance(expected_sha256, str) or not _SHA256.fullmatch(expected_sha256):
+            raise LibraryError('invalid_flow_digest', _SET_DIGEST_ERROR)
+        expected_sha256 = expected_sha256.lower()
     store = store or FlowStore()
-    path, raw = _editable(store, name)
+    # Serialize the read, digest comparison, and replace among flows set callers.
+    with _locked(Path(store.path)):
+        path, raw = _editable(store, name, expected_sha256=expected_sha256)
+        _update_fields(raw, name, params, intents)
+        _commit(path, raw)
+        return detail(name, store, regular=True)
+
+
+def _update_fields(raw: dict, name: str, params: dict | None, intents: list | None) -> None:
     if params:
         current = raw.get('params') or {}
         unknown = sorted(set(params) - set(current))
@@ -241,30 +386,35 @@ def set_fields(name: str, *, params: dict | None = None, intents: list | None = 
             if missing:
                 raise LibraryError('invalid_intents', f"{{{{{missing[0]}}}}} is not a parameter of {name}")
         raw['intents'] = list(dict.fromkeys(cleaned))
-    _commit(path, raw)
-    return detail(name, store)
 
 
 def rename(old: str, new: str, store: FlowStore | None = None) -> dict:
     store = store or FlowStore()
-    path, raw = _editable(store, old)
-    target = _user_path(store, new)
-    if new == old:
-        return detail(old, store)
-    if os.path.lexists(target) or (store.builtin_path and os.path.exists(os.path.join(store.builtin_path, new + '.json'))):
-        raise LibraryError('flow_exists', f'{new} already exists')
-    raw['name'] = new
-    _commit(target, raw, overwrite=False)
-    os.unlink(path)
-    return detail(new, store)
+    # The same library lock as `set`: a guarded save must not rewrite the old
+    # path after it was renamed away.
+    with _locked(Path(store.path)):
+        path, raw = _editable(store, old)
+        target = _user_path(store, new)
+        if new == old:
+            return detail(old, store, regular=True)
+        if os.path.lexists(target) or (store.builtin_path and os.path.exists(os.path.join(store.builtin_path, new + '.json'))):
+            raise LibraryError('flow_exists', f'{new} already exists')
+        raw['name'] = new
+        _commit(target, raw, overwrite=False)
+        os.unlink(path)
+        # Read the receipt before releasing the lock, as `set` does, so it is
+        # this rename's revision and not a later writer's.
+        return detail(new, store, regular=True)
 
 
 def remove(name: str, store: FlowStore | None = None) -> dict:
     store = store or FlowStore()
-    path, source = _locate(store, name)
-    if source != 'user':
-        raise LibraryError('flow_read_only', 'bundled flows cannot be removed')
-    os.unlink(path)
+    # Serialized with `set`, so a save in progress cannot resurrect a removed flow.
+    with _locked(Path(store.path)):
+        path, source = _locate(store, name)
+        if source != 'user':
+            raise LibraryError('flow_read_only', 'bundled flows cannot be removed')
+        os.unlink(path)
     return {'ok': True, 'removed': name}
 
 
@@ -272,7 +422,7 @@ def import_file(source: str, *, name: str | None = None, force: bool = False,
                 store: FlowStore | None = None) -> dict:
     store = store or FlowStore()
     try:
-        raw = json.loads(_read_text(source))
+        raw = _json(_read_text(source))
     except OSError as exc:
         raise LibraryError('file_unavailable', exc.strerror or str(exc)) from None
     except ValueError as exc:
@@ -285,16 +435,145 @@ def import_file(source: str, *, name: str | None = None, force: bool = False,
     target = _user_path(store, str(name))
     if os.path.abspath(source) == os.path.abspath(target):
         return detail(str(name), store)
-    if os.path.islink(target):
-        raise LibraryError('flow_read_only', 'the saved flow is a symbolic link; replace it directly')
-    raw['name'] = name
-    _commit(target, raw, overwrite=force)
-    return detail(str(name), store)
+    # The source is read before the lock; only the library write is serialized.
+    with _locked(Path(store.path)):
+        if os.path.islink(target):
+            raise LibraryError('flow_read_only', 'the saved flow is a symbolic link; replace it directly')
+        raw['name'] = name
+        _commit(target, raw, overwrite=force)
+        return detail(str(name), store, regular=True)
 
 
-USAGE = """usage: haejo flows [--json]                         saved flows
+# Saved-Flow discovery for an app-wide `session --guide`. Read only and
+# bounded: it never creates the library folder, follows a link, opens a FIFO,
+# reads a large file or touches the app. It reports names, counts and digests.
+DISCOVERY_LIMIT = 3
+_DISCOVERY_NAMES = 1000      # a folder with more entries is skipped whole
+_DISCOVERY_PARSED = 24       # files parsed per folder, in name order
+_DISCOVERY_FILE = 128 * 1024
+_DISCOVERY_SKIPPED_ACTIONS = frozenset({'decide', 'visual', 'authenticate'})
+
+
+def _discovery_names(folder) -> list[str] | None:
+    """Sorted flow names of regular, non-link files; None when unreadable or too large."""
+    if not folder or os.path.islink(folder) or not os.path.isdir(folder):
+        return None
+    names = []
+    try:
+        with os.scandir(folder) as entries:
+            for count, entry in enumerate(entries, 1):
+                if count > _DISCOVERY_NAMES:
+                    return None
+                if (entry.name.endswith('.json') and valid_name(entry.name[:-5])
+                        and entry.is_file(follow_symlinks=False)):
+                    names.append(entry.name[:-5])
+    except OSError:
+        return None
+    return sorted(names)
+
+
+def _discovery_text(path: str) -> str | None:
+    """The file's text when it is still a small regular file (checked on the open descriptor)."""
+    try:
+        with open(path, 'rb', opener=_open_regular) as source:
+            if os.fstat(source.fileno()).st_size > _DISCOVERY_FILE:
+                return None
+            data = source.read(_DISCOVERY_FILE + 1)
+            if len(data) > _DISCOVERY_FILE:
+                return None
+            # Keep the bytes as written so the digest matches detail and the run CLI.
+            return data.decode('utf-8')
+    except (OSError, UnicodeDecodeError, LibraryError):
+        return None
+
+
+def _discoverable(flow: Flow, target: str) -> bool:
+    if flow.target != target or flow.window:
+        return False
+    for step in every_step(flow.steps):
+        if step.action in _DISCOVERY_SKIPPED_ACTIONS or step.on_uncertain:
+            return False
+        if 'input_method' in (step.params or {}):
+            return False
+        safety = step.safety
+        if safety is not None and 'credential' in set(safety.effects) | set(safety.data_classes):
+            return False
+    return True
+
+
+def discover_for_target(target, *, user_dir: str | None = None, builtin_dir: str | None = None,
+                        limit: int = DISCOVERY_LIMIT) -> dict | None:
+    """Up to `limit` saved Flows whose target is exactly `target`, or None.
+
+    Only a literal bundle ID is matched, by string equality. Shadowed names
+    (a user file over a bundled file or a built-in recipe), damaged files,
+    window-pinned Flows and Flows with credential, decision or visual steps
+    are left out. Each entry holds the name, source, counts and content digest."""
+    if not isinstance(target, str) or not _BUNDLE_ID.fullmatch(target):
+        return None
+    if user_dir is None or builtin_dir is None:
+        from .store import builtin_directory, default_directory
+        user_dir = default_directory() if user_dir is None else user_dir
+        builtin_dir = builtin_directory() if builtin_dir is None else builtin_dir
+    folders = [(user_dir, 'user', _discovery_names(user_dir)),
+               (builtin_dir, 'bundled', _discovery_names(builtin_dir))]
+    seen = [set(names or ()) for _, _, names in folders]
+    shadowed = (seen[0] & seen[1]) | _builtin_names()
+    from .contract import policy
+    found, more, truncated = [], False, False
+    for folder, source, names in folders:
+        if not names:
+            continue
+        parsed = 0
+        for name in names:
+            if name in shadowed:
+                continue
+            if source == 'bundled':
+                # A user path need not be a discovery candidate to win lookup.
+                # A link, damaged file, or unscanned entry still hides this name.
+                try:
+                    os.lstat(os.path.join(user_dir, name + '.json'))
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    continue
+                else:
+                    continue
+            if parsed >= _DISCOVERY_PARSED:
+                truncated = True
+                break
+            parsed += 1
+            text = _discovery_text(os.path.join(folder, name + '.json'))
+            if text is None:
+                continue
+            try:
+                raw = _json(text)
+                if not isinstance(raw, dict) or raw.get('schema') == 1:
+                    continue
+                flow = Flow.from_json(text)
+                if not _discoverable(flow, target):
+                    continue
+                steps = list(every_step(flow.steps))
+                lasting = sum(policy(s.safety).risk in ASKS for s in steps if s.safety is not None)
+            except Exception:
+                continue
+            if len(found) >= limit:
+                more = True
+                break
+            found.append({'name': name, 'source': source, 'steps': len(steps),
+                          'params': len(flow.params), 'consequential_steps': lasting,
+                          'content_sha256': _content_sha256(text)})
+        if more:
+            break
+    if not found:
+        return None
+    return {'target': target, 'match': 'exact_target', 'flows': found,
+            'more': more, 'truncated': truncated}
+
+
+USAGE = """usage: haejo flows [--json]                        saved flows
        haejo flows show <name> [--json]             parameters, sentences and steps
-       haejo flows set <name> [-p k=v ...] [--intent "..." ...] [--json]
+       haejo flows set <name> [-p k=v ...] [--intent "..." ...] [--expected-sha256 DIGEST] [--json]
                                                     change parameter defaults (empty = asked at run) / sentences
        haejo flows rename <name> <new-name> [--json]
        haejo flows rm <name> [--json]
@@ -356,7 +635,7 @@ def main(argv: list[str]) -> int:
             print(f"  run: haejo replay {entry['name']}{_HELPER}")
             return 0
         if verb == 'set' and rest:
-            name, params, intents, i = rest[0], {}, None, 1
+            name, params, intents, expected_sha256, i = rest[0], {}, None, None, 1
             while i < len(rest):
                 if rest[i] == '-p' and i + 1 < len(rest) and '=' in rest[i + 1]:
                     key, value = rest[i + 1].split('=', 1)
@@ -365,12 +644,16 @@ def main(argv: list[str]) -> int:
                     intents = (intents or []) + [rest[i + 1]]
                 elif rest[i] == '--clear-intents':
                     intents, i = [], i - 1
+                elif rest[i] == '--expected-sha256':
+                    if i + 1 >= len(rest) or expected_sha256 is not None:
+                        raise LibraryError('invalid_flow_digest', _SET_DIGEST_ERROR)
+                    expected_sha256 = rest[i + 1]
                 else:
                     raise LibraryError('invalid_arguments', USAGE)
                 i += 2
             if not params and intents is None:
                 raise LibraryError('invalid_arguments', 'nothing to change; add -p name=value or --intent "..."')
-            result = set_fields(name, params=params, intents=intents)
+            result = set_fields(name, params=params, intents=intents, expected_sha256=expected_sha256)
             if as_json:
                 return emit(result)
             print(f'  updated {name}')
@@ -409,7 +692,7 @@ def main(argv: list[str]) -> int:
             print(json.dumps({'ok': False, 'error': exc.code, 'detail': exc.detail}, ensure_ascii=False))
         else:
             print(f'{exc.code}: {exc.detail}', file=sys.stderr if exc.code != 'invalid_arguments' else sys.stdout)
-        return 2 if exc.code == 'invalid_arguments' else 1
+        return 2 if exc.code in ('invalid_arguments', 'invalid_flow_digest') else 1
     except OSError as exc:
         if as_json:
             print(json.dumps({'ok': False, 'error': 'library_unavailable', 'detail': str(exc)[:MAX_TEXT]}, ensure_ascii=False))

@@ -46,6 +46,7 @@ Usage:
        patterns already know, and an honest "I did not understand" otherwise)
   haejo do "<intent>" --trace run.json   # …and record a reproducible trace
   haejo run <flow.json> [--helper] [-p key=value] [--yes] [--timings]   # execute a Flow IR file directly (no intent step)
+      (--strict-params requires --flow-sha256 and accepts only declared writable parameters, once each)
       (--journal-dir /absolute/private/run-directory — do/run/replay: reserve input
        before dispatch; reuse this directory on restart to refuse duplicate input.
        This does not automatically resume.)
@@ -64,6 +65,10 @@ Usage:
   haejo replay <name>     # replay a saved flow by name
       (run/replay: --think N lets a step that declared a surprise ask N times;
        unset, a recipe promoted from a walk may ask once, a written one never)
+      (replay <name> --receipt /absolute/private/new.json: also write one
+       content-free outcome with the resolved recipe's identity to a new file in an
+       owner-only folder. Once, as two words (not --receipt=), and not with
+       --flow-sha256 or auto-repair. Without it replay is unchanged.)
   haejo candidates        # what a screen-loop run would like to
                                       # become a recipe, and why it is not yet
   haejo promote <name> [-p 25=n]
@@ -471,7 +476,7 @@ def _emit_pin_diagnostic(reason):
     if line is not None:print(line)
 
 
-def _run_flow(flow, argv, walked: bool = False, *, _driver=None, _confirm=None, _on_result=None, _result_observer=None, _result_presenter=None, _auto_params=None, _replay_seed=None, _replay_secrets=(), _replay_sensitive_names=frozenset()):
+def _run_flow(flow, argv, walked: bool = False, *, _driver=None, _confirm=None, _on_result=None, _result_observer=None, _result_presenter=None, _auto_params=None, _replay_seed=None, _replay_secrets=(), _replay_sensitive_names=frozenset(), _run_receipt=None, _run_state=None):
     """All direct replay commands use the same consent and trace path.
 
     And the same judgment as `haejo do`: a recipe promoted from a walk may ask
@@ -479,6 +484,11 @@ def _run_flow(flow, argv, walked: bool = False, *, _driver=None, _confirm=None, 
     `--think 0` turns it off. Before this, the same recipe re-aimed its way
     past Calculator's `Clear`/`All Clear` under `do` and failed under `replay`.
     """
+    # One typed outcome per run: a caller's state (batch, History) and an
+    # opt-in receipt read the same object; nothing classifies twice.
+    _run_state = _run_state_for(_run_receipt, _run_state)
+    if _run_state is not None:
+        _run_state.set('not_started', 'not_started', 'preflight_failed')
     if flow.target.startswith('ios:') and _driver is None:
         print(json.dumps({'type':'error','error':'ios_bridge_not_configured','effect':'not_started'}))
         return 2
@@ -491,6 +501,10 @@ def _run_flow(flow, argv, walked: bool = False, *, _driver=None, _confirm=None, 
         except (ValueError,TypeError,KeyError,ArithmeticError):
             print('invalid_parameters: provide defaults in params or -p name=value');return 2
         from .flow_batch import BatchDriver
+        # Repair segments run with their own evidence; this run does not
+        # classify them, so it claims nothing beyond "unknown".
+        if _run_state is not None:
+            _run_state.set('unknown', 'unknown', 'evidence_missing')
         driver=_driver if isinstance(_driver,BatchDriver) else BatchDriver(_driver or _make_driver(clean))
         try:
             code,_=automatic.run(flow,_auto_params or {},clean,driver=driver,run_flow=_run_flow,emit=print)
@@ -582,6 +596,8 @@ def _run_flow(flow, argv, walked: bool = False, *, _driver=None, _confirm=None, 
         from .menu_approval import plan as _menu_plan, RuntimeConfirm, PENDING_EXIT
         approvals, blocked, outcome = _menu_plan(flow, agent, window_id=window_id, approval_id=approval_id)
         if outcome is not None:
+            if _run_state is not None and not _run_state.approval(outcome['type']):
+                _run_state.set('not_started', 'not_started', 'approval_unavailable')
             from .access_log import record_failure
             record_failure(outcome['type'], 'authorize')
             print(json.dumps(outcome, ensure_ascii=False))
@@ -589,7 +605,21 @@ def _run_flow(flow, argv, walked: bool = False, *, _driver=None, _confirm=None, 
         confirmer = RuntimeConfirm(flow.target)
     else:
         confirmer = _confirmer(argv) if _confirm is None else _confirm
-        approvals, blocked = agent.authorize(flow, ask=confirmer)
+        ask = confirmer
+        if confirmer is not None and _run_state is not None:
+            import functools
+
+            def ask(description):
+                allowed = confirmer(description)
+                if not allowed:
+                    if getattr(confirmer, 'no_terminal', False) or getattr(confirmer, 'no_approver', False):
+                        _run_state.set('not_started', 'not_started', 'approval_unavailable')
+                    else:
+                        _run_state.approval('declined')
+                return allowed
+            # Keep the confirmer's markers (no_terminal, no_approver, ...).
+            functools.update_wrapper(ask, confirmer, assigned=(), updated=('__dict__',))
+        approvals, blocked = agent.authorize(flow, ask=ask)
     if blocked:
         from .access_log import record_failure
         record_failure('step_not_authorized', 'authorize')
@@ -631,9 +661,13 @@ def _run_flow(flow, argv, walked: bool = False, *, _driver=None, _confirm=None, 
     with _indicator_for(flow.target, argv):
         replay_started = time.monotonic()
         try:
+            if _run_state is not None:
+                _run_state.set('unknown', 'unknown', 'evidence_missing')
             result = replay(driver, flow, approvals=approvals,
                             narrate=lambda text: print(f"  … {text}"), decide=decider,
                             confirm=confirmer, escalate=judge, budget=think, **hooks)
+            if _run_state is not None:
+                _run_state.observe(result)
             if menu:
                 from .menu_approval import finish as _menu_finish
                 _menu_finish(approvals, result.ok)
@@ -730,6 +764,256 @@ def _run_flow(flow, argv, walked: bool = False, *, _driver=None, _confirm=None, 
         else:
             print(f"failed: {last}")
     return 0 if result.ok else 1
+
+
+def _invalid_run_parameters(message, receipt=None, state=None):
+    from .access_log import record_failure
+    record_failure('invalid_parameters', 'load')
+    if receipt is not None:
+        receipt.set('not_started', 'not_started', 'invalid_parameters')
+    elif state is not None:
+        state.set('not_started', 'not_started', 'invalid_parameters')
+    print('invalid_parameters: ' + message, file=sys.stderr)
+    return 2
+
+
+def _run_state_for(receipt, state):
+    """Share the caller's outcome with its receipt when both are present."""
+    if receipt is not None:
+        if state is not None:
+            receipt.state = state
+        return receipt.state
+    return state
+
+
+def _with_run_outcome(call, state=None):
+    from .access_log import current
+    from .execution_summary import RunOutcomeState
+    log = current.get()
+    if log is None or log.fd is None or log.command not in ('run', 'replay'):
+        return call(state)
+    if state is None:
+        state = RunOutcomeState()
+    try:
+        return call(state)
+    finally:
+        log.run_outcome(state.snapshot())
+
+
+def _run_file(rest, params, expected_digest, receipt=None, *, strict_params=False, state=None):
+    from .flow import Flow
+    state = _run_state_for(receipt, state)
+    try:
+        with open(rest[0], "rb") as fh:
+            data = fh.read()
+        source = data.decode("utf-8")
+        if expected_digest is not None:
+            import hashlib
+            # The reviewed digest covers the raw bytes, a BOM and CRLF included.
+            if hashlib.sha256(data).hexdigest() != expected_digest:
+                if state is not None:
+                    state.set('not_started', 'not_started', 'flow_changed')
+                print("flow_changed: the reviewed Flow changed; refresh before running", file=sys.stderr)
+                return 2
+        # The digest covers the file as written; a Windows PowerShell 5 BOM is
+        # not part of the JSON (upstream run reads with utf-8-sig).
+        flow = Flow.from_json(source[1:] if source.startswith("\ufeff") else source)
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        from .flow_errors import feedback
+        from .access_log import record_failure
+        record_failure('invalid_flow', 'load')
+        if state is not None:
+            state.set('not_started', 'not_started', 'invalid_flow')
+        print("invalid_flow: " + feedback(exc), file=sys.stderr)
+        return 2
+    if strict_params:
+        from .flow_library import writable_run_parameters
+        if not params.keys() <= writable_run_parameters(flow):
+            return _invalid_run_parameters('use only writable input names declared in the Flow params', receipt, state)
+    walked = bool(flow.intents)
+    from .task import note_flow       # source=file, ahead of replay's name-only note
+    if '--auto-repair' in rest:
+        note_flow(flow.name, 'file')
+        return _run_flow(flow, rest, walked=walked, _auto_params=params, _run_state=state)
+    if flow.params or flow.tables or flow.derived or params:
+        try:
+            flow = flow.bind(**params)
+        except (ValueError, TypeError, KeyError, ArithmeticError):
+            return _invalid_run_parameters('provide defaults in params or -p name=value; placeholders use {{name}}', receipt, state)
+    note_flow(flow.name, 'file')
+    options = {} if receipt is None else {'_run_receipt': receipt}
+    return _run_flow(flow, rest, walked=walked, _run_state=state, **options)
+
+
+def _replay_named(rest, params, receipt=None, state=None):
+    """`replay <name>`: one load by the named-recipe precedence, then one run."""
+    from .access_log import record_failure
+    state = _run_state_for(receipt, state)
+
+    def stopped(reason):
+        if state is not None:
+            state.set('not_started', 'not_started', reason)
+    try:
+        flow = _load_recipe(rest[0])
+    except FileNotFoundError:
+        # A wrong name used to end in a FileNotFoundError traceback.
+        record_failure('unknown_flow', 'load')
+        stopped('unknown_flow')
+        print(f"unknown_flow: no recipe named '{rest[0]}' — names: haejo list", file=sys.stderr)
+        return 2
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        record_failure('invalid_flow', 'load')
+        stopped('invalid_flow')
+        print(f"invalid_flow: {exc}", file=sys.stderr)
+        return 2
+    if receipt is not None:
+        # The unbound recipe, before -p values: the same recipe keeps one identity.
+        receipt.identify_recipe(flow)
+    walked = bool(flow.intents)      # binding drops it; decide first
+    if '--auto-repair' in rest:
+        return _run_flow(flow,rest,walked=walked,_auto_params=params,_run_state=state)
+    if flow.params or flow.tables or flow.derived or params:
+        try:
+            flow = flow.bind(**params)
+        except (ValueError, TypeError, KeyError, ArithmeticError):
+            record_failure('invalid_parameters', 'load')
+            stopped('invalid_parameters')
+            print(f"invalid_parameters: check the -p values against: haejo show {rest[0]}", file=sys.stderr)
+            return 2
+    options = {} if receipt is None else {'_run_receipt': receipt}
+    return _run_flow(flow, rest, walked=walked, _run_state=state, **options)
+
+
+_RECEIPT_INCOMPATIBLE = ('--flow-sha256', '--auto-repair', '--max-repairs', '--repair-timeout')
+# Options on the replay path that take the next word as their operand. A
+# `--receipt` right after one of them is that option's (missing) value, so the
+# pair is ambiguous and refused rather than reinterpreted by a later parser.
+_RECEIPT_OPERAND_OPTIONS = (
+    '-p', '--param',                                   # _params_from
+    '--task', '--goal', '--detail', '--why',           # task binding and prose
+    '--journal-dir',                                   # _journal_from
+    '--document', '--window-id', '--window-match',     # document and window scope
+    '--approval', '--repair-packet', '--trace', '--think',  # _run_flow options
+)
+_NAMED_RECEIPT_USAGE = ('invalid_run_receipt: use replay <name> --receipt /absolute/private/new.json '
+                        '(once, without --receipt=, --flow-sha256 or auto-repair)')
+
+
+_STRICT_PARAM_OPTION = '--strict-params'
+_STRICT_RUN_VALUE_OPTIONS = (frozenset(_RECEIPT_OPERAND_OPTIONS) - {'--think'}) | {
+    '--flow-sha256', '--receipt', '--provider',
+}
+_STRICT_RUN_INCOMPATIBLE = ('--auto-repair', '--max-repairs', '--repair-timeout')
+
+
+def _strict_run_requested(args):
+    return any(arg == _STRICT_PARAM_OPTION or arg.startswith(_STRICT_PARAM_OPTION + '=') for arg in args)
+
+
+def _valid_strict_run_arguments(args):
+    """Validate pairs before any parser can discard an intervening option."""
+    if (args.count(_STRICT_PARAM_OPTION) != 1 or args[0] == _STRICT_PARAM_OPTION
+            or args.count('--flow-sha256') != 1
+            or args[args.index(_STRICT_PARAM_OPTION) - 1] == '--think'
+            or any(arg.startswith((_STRICT_PARAM_OPTION + '=', '--receipt=', '--flow-sha256=', '-p=', '--param='))
+                   or any(arg == flag or arg.startswith(flag + '=') for flag in _STRICT_RUN_INCOMPATIBLE)
+                   for arg in args)):
+        return False
+    keys = set()
+    for index, option in enumerate(args):
+        if option not in _STRICT_RUN_VALUE_OPTIONS:
+            continue
+        operand = args[index + 1] if index + 1 < len(args) else ''
+        option_prefix = '--' if option in ('--goal', '--detail', '--why') else '-'
+        if not operand or operand.startswith(option_prefix):
+            return False
+        if option == '--flow-sha256' and (index == 0 or not re.fullmatch(r'[0-9a-f]{64}', operand)):
+            return False
+        if option in ('-p', '--param'):
+            key, separator, _ = operand.partition('=')
+            if not key or not separator or key in keys:
+                return False
+            keys.add(key)
+    return True
+
+
+def _publish_file_run_receipt(receipt):
+    try:
+        receipt.publish()
+    except OSError:
+        print('run_receipt_write_failed', file=sys.stderr)
+    finally:
+        receipt.close()
+
+
+def _invalid_strict_run_arguments(args):
+    message = 'use --strict-params once with --flow-sha256 DIGEST, without auto-repair, and give each -p name=value once'
+    # Report a not-started result only when the independent receipt and pin
+    # pairs are unambiguous even in the malformed original argument list.
+    options = ('--flow-sha256', '--receipt')
+    if (any(args.count(option) != 1 for option in options)
+            or any(arg.startswith(option + '=') for arg in args for option in options)
+            or any(arg == flag or arg.startswith(flag + '=') for arg in args for flag in _STRICT_RUN_INCOMPATIBLE)):
+        return _invalid_run_parameters(message)
+    indexes = [args.index(option) for option in options]
+    if any(index == 0 or index + 1 >= len(args) or args[index + 1].startswith('-')
+           or args[index - 1] in _STRICT_RUN_VALUE_OPTIONS for index in indexes):
+        return _invalid_run_parameters(message)
+    digest, path = (args[index + 1] for index in indexes)
+    if not re.fullmatch(r'[0-9a-f]{64}', digest):
+        return _invalid_run_parameters(message)
+    from .execution_summary import ReviewedRunReceipt
+    try:
+        receipt = ReviewedRunReceipt(path, digest)
+    except (OSError, ValueError):
+        return _invalid_run_parameters(message)
+    try:
+        return _invalid_run_parameters(message, receipt)
+    finally:
+        _publish_file_run_receipt(receipt)
+
+
+def _named_receipt_requested(args):
+    return any(arg == '--receipt' or arg.startswith('--receipt=') for arg in args)
+
+
+def _named_receipt_operand(args):
+    if (args.count('--receipt') != 1 or any(arg.startswith('--receipt=') for arg in args)
+            or any(arg == flag or arg.startswith(flag + '=')
+                   for arg in args for flag in _RECEIPT_INCOMPATIBLE)):
+        return None
+    index = args.index('--receipt')
+    if (index == 0 or index + 1 >= len(args) or not args[index + 1]
+            or args[index + 1].startswith('-')
+            or args[index - 1] in _RECEIPT_OPERAND_OPTIONS):
+        return None
+    return args[index + 1]
+
+
+def _replay_with_receipt(original, rest, params):
+    """Check the original option pair before anything loads or connects."""
+    path = _named_receipt_operand(original)
+    if path is None or _named_receipt_operand(rest) != path or rest[0].startswith('-'):
+        print(_NAMED_RECEIPT_USAGE, file=sys.stderr)
+        return 2
+    index = rest.index('--receipt')
+    from .execution_summary import ReviewedRunReceipt
+    try:
+        receipt = ReviewedRunReceipt(path, None, named=True)
+    except (OSError, ValueError):
+        print('invalid_run_receipt: use an absolute new path in a canonical owner-only directory',
+              file=sys.stderr)
+        return 2
+    del rest[index:index + 2]
+    try:
+        return _with_run_outcome(lambda state: _replay_named(rest, params, receipt, state), receipt.state)
+    finally:
+        try:
+            receipt.publish()
+        except OSError:
+            print('run_receipt_write_failed', file=sys.stderr)
+        finally:
+            receipt.close()
 
 
 def version_text(start=None):
@@ -862,6 +1146,13 @@ def _main(argv=None):
 
 
 def _dispatch(cmd, rest):
+    if cmd == 'run' and _strict_run_requested(rest) and not _valid_strict_run_arguments(rest):
+        return _invalid_strict_run_arguments(rest)
+    if cmd == 'replay' and _named_receipt_requested(rest) and _named_receipt_operand(rest) is None:
+        # Journal parsing below removes words; judge the receipt pair first,
+        # also when this entry is called directly rather than through main().
+        print(_NAMED_RECEIPT_USAGE, file=sys.stderr)
+        return 2
     try:
         directory, rest = _journal_from(rest)
     except ValueError as exc:
@@ -1733,73 +2024,71 @@ def _dispatch_command(cmd, rest):
     if cmd == "run":
         # Execute a Flow IR straight from a file — skips intent resolution
         # entirely, which is what you want for scripting/CI.
+        strict_params = _strict_run_requested(rest)
+        if strict_params and not _valid_strict_run_arguments(rest):
+            return _invalid_strict_run_arguments(rest)
         params, rest = _params_from(rest)
+        if strict_params:
+            rest.remove(_STRICT_PARAM_OPTION)
         if not rest or rest[0] in ("--help", "-h", "help"):
             # `--help` used to be opened as a file and crash with
             # FileNotFoundError — the first thing an agent tries (2026-10-07).
             print('usage: run <flow.json> [-p a=12 -p b=34] [--helper] [--yes] [--think N] [--document /absolute/path] [--journal-dir /absolute/private/run]\n'
+                  '  --strict-params requires --flow-sha256; use declared writable inputs with no duplicates\n'
+                  '  reviewed run receipt: --flow-sha256 DIGEST --receipt /absolute/private/new.json\n'
                   '  built-in recipes: haejo list · haejo show <name> · haejo replay <name> -p key=value')
             return 2 if not rest else 0
-        from .flow import Flow as _F, replay as _replay
-        try:
-            # utf-8-sig: Windows PowerShell 5 writes UTF-8 files with a BOM.
-            with open(rest[0], encoding="utf-8-sig") as fh:
-                flow = _F.from_json(fh.read())
-        except (OSError, ValueError, TypeError, KeyError) as exc:
-            # The author is a model reading this output; a traceback buries
-            # the one line that says which field is wrong.
-            from .flow_errors import feedback
-            from .access_log import record_failure
-            record_failure('invalid_flow', 'load')
-            print("invalid_flow: " + feedback(exc), file=sys.stderr)
-            return 2
-        walked = bool(flow.intents)
-        from .task import note_flow       # source=file, ahead of replay's name-only note
-        if '--auto-repair' in rest:
-            note_flow(flow.name, 'file')
-            return _run_flow(flow,rest,walked=walked,_auto_params=params)
-        if flow.params or flow.tables or flow.derived or params:
-            try:
-                flow = flow.bind(**params)
-            except (ValueError, TypeError, KeyError, ArithmeticError):
-                from .access_log import record_failure
-                record_failure('invalid_parameters', 'load')
-                print('invalid_parameters: provide defaults in params or -p name=value; placeholders use {{name}}', file=sys.stderr)
+        expected_digest = None
+        if "--flow-sha256" in rest:
+            index = rest.index("--flow-sha256")
+            if (index == 0 or index + 1 >= len(rest) or rest.count("--flow-sha256") != 1
+                    or not re.fullmatch(r"[0-9a-f]{64}", rest[index + 1])):
+                print("invalid_flow_digest: --flow-sha256 requires a SHA-256 digest", file=sys.stderr)
                 return 2
-        note_flow(flow.name, 'file')
-        return _run_flow(flow, rest, walked=walked)
+            expected_digest = rest[index + 1]
+            del rest[index:index + 2]
+        if '--receipt' not in rest:
+            return _with_run_outcome(lambda state: _run_file(rest, params, expected_digest,
+                                                              strict_params=strict_params, state=state))
+        index = rest.index('--receipt')
+        if (index == 0 or index + 1 >= len(rest) or rest.count('--receipt') != 1
+                or expected_digest is None or any(flag in rest for flag in
+                    ('--auto-repair', '--max-repairs', '--repair-timeout'))):
+            print('invalid_run_receipt: use one --receipt path with --flow-sha256 and without auto-repair',
+                  file=sys.stderr)
+            return 2
+        from .execution_summary import ReviewedRunReceipt
+        try:
+            receipt = ReviewedRunReceipt(rest[index + 1], expected_digest)
+        except (OSError, ValueError):
+            print('invalid_run_receipt: use an absolute new path in a canonical owner-only directory',
+                  file=sys.stderr)
+            return 2
+        del rest[index:index + 2]
+        try:
+            # The outcome is recorded before the receipt is published, so a
+            # receipt write failure never erases it.
+            return _with_run_outcome(lambda state: _run_file(rest, params, expected_digest, receipt,
+                                                              strict_params=strict_params, state=state),
+                                     receipt.state)
+        finally:
+            _publish_file_run_receipt(receipt)
 
     if cmd == "replay":
         if not rest:
             print("usage: replay <name>"); return 2
+        # Decide the opt-in on the original words: a -p/--param value must not
+        # be able to swallow --receipt (or a second one) unnoticed.
+        original = list(rest)
+        receipt_requested = _named_receipt_requested(original)
         params, rest = _params_from(rest)
         if not rest or rest[0] in ("--help", "-h", "help"):
             print("usage: replay <name> [-p a=12 -p b=34] [--helper] [--yes] [--think N] [--document /absolute/path] [--journal-dir /absolute/private/run]\n"
                   "  names: haejo list · inputs and steps: haejo show <name>")
             return 2 if not rest else 0
-        from .access_log import record_failure
-        try:
-            flow = _load_recipe(rest[0])
-        except FileNotFoundError:
-            # A wrong name used to end in a FileNotFoundError traceback.
-            record_failure('unknown_flow', 'load')
-            print(f"unknown_flow: no recipe named '{rest[0]}' — names: haejo list", file=sys.stderr)
-            return 2
-        except (OSError, ValueError, TypeError, KeyError) as exc:
-            record_failure('invalid_flow', 'load')
-            print(f"invalid_flow: {exc}", file=sys.stderr)
-            return 2
-        walked = bool(flow.intents)      # binding drops it; decide first
-        if '--auto-repair' in rest:
-            return _run_flow(flow,rest,walked=walked,_auto_params=params)
-        if flow.params or flow.tables or flow.derived or params:
-            try:
-                flow = flow.bind(**params)
-            except (ValueError, TypeError, KeyError, ArithmeticError):
-                record_failure('invalid_parameters', 'load')
-                print(f"invalid_parameters: check the -p values against: haejo show {rest[0]}", file=sys.stderr)
-                return 2
-        return _run_flow(flow, rest, walked=walked)
+        if receipt_requested:
+            return _replay_with_receipt(original, rest, params)
+        return _with_run_outcome(lambda state: _replay_named(rest, params, state=state))
 
     if cmd == "do":
         try:
@@ -2083,6 +2372,20 @@ def main(argv=None):
     from .access_log import current, AccessLog, COMMANDS
     from . import task as tasks
     arguments = list(sys.argv[1:] if argv is None else argv)
+    if arguments[:1] == ['run'] and _strict_run_requested(arguments[1:]):
+        if not _valid_strict_run_arguments(arguments[1:]):
+            return _invalid_strict_run_arguments(arguments[1:])
+    if arguments[:1] == ['replay'] and _named_receipt_requested(arguments[1:]):
+        # Task and journal parsing can remove words. Refuse malformed receipt
+        # requests while the CLI still has the operator's exact option pair.
+        if _named_receipt_operand(arguments[1:]) is None:
+            print(_NAMED_RECEIPT_USAGE, file=sys.stderr)
+            return 2
+    if arguments[:1] == ['session']:
+        from .flow_session import OUTCOME_RECEIPT_USAGE, outcome_receipt_index, outcome_receipt_requested
+        if outcome_receipt_requested(arguments[1:]) and outcome_receipt_index(arguments[1:]) is None:
+            print(OUTCOME_RECEIPT_USAGE, file=sys.stderr)
+            return 2
     binding, arguments, refused = _task_binding(arguments)
     if refused is not None:
         return refused

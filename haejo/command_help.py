@@ -227,11 +227,12 @@ def _specific_help(command, args):
         )
     if command == "batch":
         return (
-            'usage: haejo batch <flow.json> --helper [--yes] [--max-jobs 1..1000] [--idle-timeout 1..600] [--timings] [--repair-packet /absolute/new.json] [--auto-repair codex|claude] [--max-repairs 1..10] [--repair-timeout 1..120]\n'
+            'usage: haejo batch <flow.json | saved name> --helper [--yes] [--row-outcomes] [--max-jobs 1..1000] [--idle-timeout 1..600] [--timings] [--repair-packet /absolute/new.json] [--auto-repair codex|claude] [--max-repairs 1..10] [--repair-timeout 1..120]\n'
             'Wait for HAEJO_BATCH_READY; send one {"params":{"name":"value"}} JSON line per job.\n'
             'Pipe known JSONL rows once; for dependent jobs wait for each HAEJO_BATCH_RESULT.\n'
             'One template/connection; fresh checks per job. --auto-repair codex|claude enables bounded selector repair.\n'
             '--yes carries the user\'s approval to confirmation steps in every job.\n'
+            '--row-outcomes includes a typed result per attempted row and requires single-attempt rows.\n'
             'EOF ends it; default ten jobs, 90s idle. An unknown effect is not retried; inspect it.'
         )
     if command == "observe":
@@ -260,6 +261,9 @@ def _specific_help(command, args):
             "HAEJO_SESSION_READY. write_stdin: one compact Flow JSON line + newline, yield_time_ms=5000.\n"
             "Poll the same session. One flow then exit. --document pins one TextEdit file.\n"
             "--overview shows named regions. Follow the session prompt to inspect one by index.\n"
+            "Use --outcome-receipt /absolute/private/new.json for an app-wide --guide --steps session on Mac. "
+            "Use a new file in an owner-only directory. It records a typed replay outcome or a no-replay disposition.\n"
+            "In a guided Mac chain an app-wide --guide --steps stage needs a verified result before the next app starts.\n"
             "Use run --yes for steps the user already approved; use observe for a read-only check. "
             "Use run for judgment. Schema example: haejo session --help --example."
         )
@@ -267,6 +271,7 @@ def _specific_help(command, args):
         text = (
             "usage: haejo run <flow.json> --helper [-p key=value] [--think N] [--timings] "
             "[--document /absolute/path] [--repair-packet /absolute/new.json] [--journal-dir /absolute/private/run] [--yes] [--auto-repair codex|claude] [--max-repairs 1..10] [--repair-timeout 1..120]\n"
+            "--strict-params requires --flow-sha256; accept each declared writable input once, without auto-repair.\n"
             "Observe first; author a Flow using current selectors and result checks.\n"
             "Plain flows use no model judgment. --timings writes durations to stderr.\n"
             "Schema example: haejo run --help --example."

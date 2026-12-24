@@ -45,12 +45,19 @@ screen/task contents. See [memory](references/memory.md) for limits and storage.
 
 ## Start at the needed stage
 
-- **Do something in an app:** `haejo session <bundle-id> --helper --guide --steps`
+- **Do something in an app:** `haejo session <bundle-id> --helper --guide --steps --outcome-receipt <new-absolute-path>`
   (`exec_command tty:true, yield_time_ms:1000`). The command reads the app and
-  prints its controls and the Flow form; the app is touched only by the Flow
-  line you send. Wait for `HAEJO_SESSION_READY`, send one minified Flow JSON
-  line plus a newline (`write_stdin`, `yield_time_ms:5000`), then poll the same
-  session. `done — 결과: <value>` is the checked result: report it. The line,
+  prints its controls and the Flow form. Wait for `HAEJO_SESSION_READY` and
+  check for a saved Flow hint above it. If you are authoring, send one minified
+  Flow JSON line plus a newline (`write_stdin`, `yield_time_ms:5000`), then poll the same
+  session. For the receipt, use a new file in a fresh canonical directory you own
+  with mode 0700. After the command exits, check the exact file from this invocation.
+  Report the requested result as verified only when its receiving check covers the
+  goal and `run_outcome.outcome` is `verified`. Treat `done — 결과: <value>` as
+  an answer from a step. It can precede an unchecked change. If evidence is missing
+  or uncertain, inspect the receiving state before any retry. A `saved_flow_handoff`
+  receipt confirms the session closed for reuse. See [session receipts](references/session.md#guided-session-outcome-receipt).
+  The line,
   with this app's observed identifiers in place of the names here:
   `{"schema":2,"name":"task","target":"<bundle-id>","selector_defaults":{"role":"Button"},"check_defaults":{"field":{"identifier":"status"},"attribute":"Value"},"safety_defaults":{"effects":["write_ephemeral"],"reversibility":"reversible","resource":{"object_type":"entry","scope":"entry"}},"steps":[{"action":"set_value","selector":{"role":"TextField","identifier":"amount"},"params":{"value":"12"},"postcondition":{"field":{"identifier":"amount"},"equals":"12","attribute":"Value"}},{"action":"click","selector":{"role":"CheckBox","identifier":"agree"},"skip_if":{"field":{"identifier":"agree"},"equals":"1","attribute":"Value"},"postcondition":{"field":{"identifier":"agree"},"equals":"1","attribute":"Value"}},{"click":"compute","equals":"ready"},{"click":"submit","equals":"done","answers":true}]}`
   — `safety_defaults` states what the steps do (here, entries that last only
@@ -61,12 +68,34 @@ screen/task contents. See [memory](references/memory.md) for limits and storage.
   through accessibility, in the background.
 - **Several apps in order** (a value from one into the next): one session
   command, `--then <bundle-id> [--document …]` after the first app; the next
-  app's guide and observation follow the previous result on the same session.
+  app's guide and observation follow a verified app-wide `--guide --steps`
+  stage on Mac. After `HAEJO_SESSION_STOPPED`, inspect the receiving state
+  before deciding how to continue. See [chained sessions](references/session.md#several-apps-in-order).
 - **Read only:** `haejo observe <bundle-id> --helper --json`.
 - **One TextEdit file:** session with `--document /absolute/path --guide`;
   Save and attachments: [documents](references/documents.md).
-- **Saved flow / many items:** `haejo list`, `haejo replay <name> --helper`;
-  `haejo flows save <file>`; repeat with `haejo batch <name> --helper`
+- **Saved flow / many items:** an app-wide `--guide` session, including
+  `--guide --steps`, can print `HAEJO_SAVED_FLOWS` for the exact app. While the
+  session is open, inspect a candidate with `haejo flows show <name> --json`.
+  Require `ok: true` in the response and its `flow`, `flow.target` exactly matching the
+  session target, `flow.content_sha256` matching the hint, and an absolute
+  `flow.path`. Inspect `flow.schema` and `flow.params` for inputs and defaults.
+  Pass every requested changed input as a literal `-p name=value`. Keep each
+  `name=value` together as a single argument and shell-quote it when needed.
+  Use a saved default only when it matches the request. Keep
+  `flow.literal_params` fixed and use the [credential flow](references/credentials.md)
+  for secrets so they stay out of command arguments.
+  If the recipe and inputs fit the request, send `{"end_for_saved_flow":true}` on
+  its own line. After the session closes, run the inspected file with
+  `haejo run <quoted flow.path> --flow-sha256 <flow.content_sha256> --strict-params --helper --think 0`
+  with the required `-p` arguments. Strict mode accepts each writable input
+  declared in `flow.params` once.
+  Use the ID from `HAEJO_TASK_CONTINUE` on the same `--task <id>`, with
+  `--finish-task` on the final UI command. If inspection fails, the requested
+  inputs cannot be bound safely, or no suggestion fits, send the usual compact
+  steps or Flow on the open session. To look up Flows manually, use `haejo list`
+  and inspect a candidate with `haejo flows show <name> --json`.
+  Save a Flow with `haejo flows save <file>` and repeat it with `haejo batch <name> --helper`
   (`--yes` when the user approved the rows). [Batch](references/batch.md),
   [reuse](references/reuse.md).
 - **Several windows of one app, or 2–4 at once:** [windows](references/windows.md).

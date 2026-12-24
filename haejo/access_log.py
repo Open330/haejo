@@ -282,6 +282,7 @@ def recent_logs(root=None, limit=20):
 
 class AccessLog:
     def __init__(self, command, *, root=None, task=None):
+        self.command = command
         self.fd = None
         self.targets = set()
         self.last_failure = None
@@ -292,6 +293,7 @@ class AccessLog:
         self.started = time.monotonic()
         self.sequence = 0
         self.failure_recorded = False
+        self.run_outcome_recorded = False
         self.preferences = load_preferences((Path(root) if root is not None else log_directory()).parent)
         if not self.preferences['logging_enabled']:
             return
@@ -356,6 +358,19 @@ class AccessLog:
             self.failure_recorded = True
             self.last_failure = {k: fields[k] for k in ('error', 'stage') if k in fields}
         self.event('task_result', **fields)
+
+    def run_outcome(self, snapshot):
+        """One final typed outcome for a Flow replay: closed values only.
+
+        Written like the command end (past the size cap), so the terminal
+        state survives a long log; nothing outside the vocabulary is stored."""
+        from .execution_summary import valid_outcome
+        if (self.fd is None or self.finished or self.command not in ('run', 'replay', 'session')
+                or self.run_outcome_recorded or not valid_outcome(snapshot)):
+            return
+        self.run_outcome_recorded = True
+        self.event('run_outcome', force=True,
+                   **{key: snapshot[key] for key in ('outcome', 'effect', 'reason', 'step_index') if key in snapshot})
 
     def finish(self, exit_code):
         if not self.finished:

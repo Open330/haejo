@@ -85,3 +85,23 @@ class DayLogTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class RunOutcomeCompactionTests(unittest.TestCase):
+    def test_a_run_outcome_row_survives_merging_and_reads_back(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            now = time.mktime((2026, 11, 11, 12, 0, 0, 0, 0, -1))
+            name = 'haejo-20261110T010203040506Z-' + 'c' * 32 + '.jsonl'
+            rows = [{'schema': 1, 'sequence': 1, 'event': 'command_start', 'command': 'run'},
+                    {'schema': 1, 'sequence': 2, 'event': 'run_outcome', 'outcome': 'completed_unchecked',
+                     'effect': 'dispatched', 'reason': 'verification_missing'},
+                    {'schema': 1, 'sequence': 3, 'event': 'command_end', 'exit_code': 0}]
+            write_run(root, name, rows, now - 86400)
+            legacy = 'haejo-20261110T020203040506Z-' + 'd' * 32 + '.jsonl'
+            write_run(root, legacy, [rows[0], rows[2]], now - 86400)
+            self.assertEqual(2, al.compact(root, now=now))
+            back = [json.loads(l) for l in al.read_run(name, root=root).decode().splitlines()]
+            self.assertEqual(rows, back)
+            old = [json.loads(l) for l in al.read_run(legacy, root=root).decode().splitlines()]
+            self.assertFalse(any(r['event'] == 'run_outcome' for r in old))
