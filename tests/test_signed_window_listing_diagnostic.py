@@ -100,6 +100,7 @@ func record(_ name:String) {
 data=[1:["AXWindows":[] as CFArray]]
 record("empty")
 listError = .cannotComplete;record("transport");listError = .success
+listError = .apiDisabled;record("refused");listError = .success
 listNil=true;record("nil");listNil=false
 listError = .noValue;record("no_value");listError = .success
  data[1]!["AXWindows"]="PRIVATE_BAD_LIST" as CFString;record("wrong_array")
@@ -117,6 +118,9 @@ data[3]!["AXRole"]="AXHelpTag" as CFString
  data[4]!["AXPosition"]="INVALID_AX_VALUE" as CFString;record("wrong_geometry")
  data[4]!["AXPosition"]=size(66,20);record("wrong_geometry_type")
  data[4]!["AXPosition"]=point(Double.nan,20);record("nonfinite_geometry")
+var perApp=false
+if #available(macOS 27.3, *) { perApp=true }
+rows.append(["case":"os","perApp":perApp])
 print(String(data:try! JSONSerialization.data(withJSONObject:rows),encoding:.utf8)!)
 '''
         with tempfile.TemporaryDirectory() as directory:
@@ -127,6 +131,14 @@ print(String(data:try! JSONSerialization.data(withJSONObject:rows),encoding:.utf
             run=subprocess.run([str(exe)],capture_output=True,text=True,timeout=10)
             self.assertEqual(run.returncode,0,run.stderr)
         rows={r['case']:r for r in json.loads(run.stdout)}
+        # 27.3 is where macOS began to refuse single apps with this code.
+        per_app=rows.pop('os')['perApp']
+        for mode in ['required','optional']:
+            reply=rows['refused'][mode]
+            self.assertEqual(reply['error'],'app_control_not_allowed' if per_app else 'window_list_unavailable')
+            self.assertNotIn('reason',reply)
+            if per_app:
+                self.assertEqual(reply['effect'],'not_started');self.assertIn('Haejo Helper',reply['hint'])
         self.assertEqual(rows['empty']['diagnostic']['status'],'ok')
         for name,status in [('transport','ax_error'),('nil','no_value'),('no_value','no_value'),
                             ('wrong_array','malformed_array'),('wrong_member','malformed_array'),

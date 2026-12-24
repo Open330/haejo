@@ -270,7 +270,9 @@ func parallelWindowList(_ target:String) -> [String:Any] {
     }
     var diagnostic=WindowListingDiagnostic()
     let windows=realWindows(of:AXUIElementCreateApplication(pid),diagnostic:&diagnostic)
-    guard ["ok","no_value"].contains(diagnostic.status) else { return parallelRefusal("window_list_unavailable") }
+    guard ["ok","no_value"].contains(diagnostic.status) else {
+        return parallelRefusal(appControlRefused(diagnostic) ? "app_control_not_allowed" : "window_list_unavailable")
+    }
     let server=serverWindows(pid)
     var listed=Set<UInt32>()
     let rows=windows.prefix(128).compactMap { window -> [String:Any]? in

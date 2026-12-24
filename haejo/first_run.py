@@ -1,4 +1,5 @@
 """One fixed, model-free first task; input verification is not a Save receipt."""
+import sys
 import time
 import math
 from .app_launch import launch_app, present_app, activate_app
@@ -10,6 +11,13 @@ from .library import textedit_new_document
 
 TARGET = 'com.apple.TextEdit'
 TEXT = 'Hello, World!\nHaejo로 작성했습니다.'
+# macOS 27.3 asks the person about an app set to Ask First while the request
+# itself has already failed. Reading again is how the answer is noticed.
+PERMISSION_WAIT_SECONDS = 60.0
+
+
+def _say(text):
+    print(text, file=sys.stderr, flush=True)
 
 
 def _windows(observation):
@@ -91,7 +99,7 @@ def _new_document_route(tree):
     ]), 'new_document_button'
 
 
-def run_first_task(driver, *, launch=launch_app, execute=replay, present=None, activate=None):
+def run_first_task(driver, *, launch=launch_app, execute=replay, present=None, activate=None, say=_say):
     started = time.monotonic()
     recovery = []
     def result(status, stage, **extra):
@@ -114,6 +122,17 @@ def run_first_task(driver, *, launch=launch_app, execute=replay, present=None, a
     # Share replay's transport/malformed-read handling; never retry an input
     # because a later observation failed.
     before = _replay_observation(driver.observe, TARGET, 'tree_full', require_window=False, window_identity=True)
+    if before.get('error') == 'app_control_not_allowed':
+        # Only reads until the person answers: activating TextEdit could cover
+        # the macOS prompt, and nothing has been created or typed yet.
+        recovery.append('wait_for_app_permission')
+        say('macOS가 TextEdit 조작을 허용할지 물으면 허용을 누르세요. 최대 '
+            f'{PERMISSION_WAIT_SECONDS:.0f}초 기다립니다.')
+        until = time.monotonic() + PERMISSION_WAIT_SECONDS
+        while before.get('error') == 'app_control_not_allowed' and time.monotonic() < until:
+            time.sleep(1)
+            before = _replay_observation(driver.observe, TARGET, 'tree_full',
+                                         require_window=False, window_identity=True)
     if before.get('error') in ('window_list_unavailable', 'no_window_content'):
         focused = (activate or activate_app)(TARGET)
         recovery.append('activate_before_observation')
@@ -121,7 +140,9 @@ def run_first_task(driver, *, launch=launch_app, execute=replay, present=None, a
             before = _replay_observation(driver.observe, TARGET, 'tree_full',
                                          require_window=False, window_identity=True)
     if before.get('type') != 'observation' or before.get('truncated'):
-        return result('failed', 'observe', error=before.get('error', 'incomplete_observation'))
+        refused = before.get('error') == 'app_control_not_allowed' and isinstance(before.get('hint'), str)
+        return result('failed', 'observe', error=before.get('error', 'incomplete_observation'),
+                      **({'hint': before['hint']} if refused else {}))
     try:
         owner, old, _ = _windows(before)
     except ValueError as exc:

@@ -232,6 +232,35 @@ class FirstRunTests(unittest.TestCase):
         self.assertEqual(2, execute.call_count)
         activate.assert_called_once_with('com.apple.TextEdit')
 
+    def permission_case(self, reads, clock):
+        driver = Mock(); driver.observe.side_effect = reads
+        ok = SimpleNamespace(ok=True, log=[])
+        execute, activate, say = Mock(return_value=ok), Mock(return_value=dict(foreground_verified=True)), Mock()
+        now = [0.0]
+        def sleep(seconds): now[0] += seconds * clock
+        with patch('haejo.first_run.time.sleep', side_effect=sleep), \
+                patch('haejo.first_run.time.monotonic', side_effect=lambda: now[0]):
+            result = run_first_task(driver, launch=lambda _: dict(type='app_launch'), execute=execute,
+                                    activate=activate, say=say)
+        return result, driver, execute, activate, say
+
+    def test_ask_first_waits_for_the_answer_without_activating_or_writing(self):
+        refused = dict(type='error', error='app_control_not_allowed', effect='not_started', hint='HOW')
+        result, _, execute, activate, say = self.permission_case(
+            [refused, refused, refused, observation(OLD), observation(OLD+NEW), observation(OLD+DONE)], 1)
+        self.assertEqual('text_verified', result['status'])
+        self.assertEqual(['wait_for_app_permission'], result['recovery_steps'])
+        self.assertEqual(2, execute.call_count)
+        activate.assert_not_called(); say.assert_called_once()
+
+    def test_unanswered_permission_stops_in_time_and_says_how_to_allow(self):
+        refused = dict(type='error', error='app_control_not_allowed', effect='not_started', hint='HOW')
+        result, driver, execute, activate, _ = self.permission_case(lambda *a, **k: refused, 20)
+        self.assertEqual(('failed', 'observe', 'app_control_not_allowed', 'not_started', 'HOW'),
+                         tuple(result[key] for key in ('status', 'stage', 'error', 'effect', 'hint')))
+        self.assertEqual(4, driver.observe.call_count)
+        execute.assert_not_called(); activate.assert_not_called()
+
     def test_startup_picker_uses_observed_new_document_button_instead_of_disabled_menu(self):
         for title in ('New Document', '새로운 문서', '새 문서'):
             with self.subTest(title=title):

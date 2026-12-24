@@ -45,6 +45,7 @@ Inspect the verified/unverified result before requesting another compile.
 | `decision_unavailable` / `decision_invalid` / `decision_failed` | a `decide` step had no model, got an answer outside what it allows, or the call failed |
 | `decision_drives_consent` / `composed_text_aims` | a decided value would reach a consent step with no way to ask, or written text would aim at an element |
 | `branch_unwalked` / `branch_walk_failed` | a branch answer has no steps and no walker, or the walk did not get there |
+| `app_control_not_allowed` | macOS 27.3 or later has not allowed Haejo Helper to control this app. The app is not stuck; see below |
 | `window_list_unavailable` | AX window-list or role data could not be read reliably; this does not establish that a window is absent. Use the diagnostic guidance below |
 | `no_window_content` | no accessible window was observed; inspect the reported `reason` and follow the window diagnostics below. This alone does not prove a screen lock; continue with the diagnostics |
 | `screen_locked` | the Mac's screen is locked: nothing behind it can be read, launched or brought forward until it is unlocked; continue the screen steps after that. Before long unattended or remote work, `haejo keep-awake --minutes N` prevents the idle display and system sleep that commonly lead to the lock; it does not prevent a screen-saver, manual or policy lock (`--stop` ends it) |
@@ -100,6 +101,11 @@ for interpreting these refusals and the effect of earlier actions.
 - If observation succeeded but the expected dialog/control is missing, read
   `haejo observe <app> --helper --all-windows` once. File choosers can be separate
   windows; scope selectors to the intended dialog rather than another document.
+- `app_control_not_allowed` means the person has not allowed this app in macOS
+  27.3's per-app list (or it is set to Ask First and the prompt is unanswered or
+  was denied). Nothing was sent. Do not quit or reopen the app and do not click
+  the macOS prompt for the person: relay the reply's `hint`, and run the command
+  again after they have answered or added the app as **Always**.
 - `window_list_unavailable` means the window list is unreadable or malformed,
   rather than empty. Keep the signed backend; the windows still exist, so the fix is
   re-observation rather than `reopen_window`, unhide or new/open commands. The runtime's read-only
