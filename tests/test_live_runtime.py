@@ -923,11 +923,8 @@ class RealClassifierSelectorTests(SessionHarness):
     """The real deterministic Korean classifier and selector, unadapted."""
     def setUp(self):
         super().setUp()
-        try:
-            from haejo.live_intent import classify
-            from haejo.live_screen import select
-        except ImportError:
-            self.skipTest('live_intent/live_screen not integrated yet')
+        from haejo.live_intent import classify
+        from haejo.live_screen import select
         self.real = dict(classify=classify, select=select)
 
     def real_session(self, driver, **kw):
