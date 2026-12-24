@@ -58,11 +58,14 @@ import Foundation
   assert(!control.shouldHold(perApp: true, dialogOpen: false))
   assert(!control.shouldHold(perApp: false, dialogOpen: true))
   assert(!watch.shouldHold(perApp: true, dialogOpen: true))
-  // An open sheet outlasts the usual limit, but not forever.
+  // Working in Settings outlasts the usual limit, but not forever.
   let late = start.addingTimeInterval(PermissionWatch.limit)
-  assert(control.shouldContinue(at: late, state: SetupState(), dialogOpen: true))
   assert(!control.shouldContinue(at: late, state: SetupState()))
-  assert(!control.shouldContinue(at: start.addingTimeInterval(PermissionWatch.dialogLimit), state: SetupState(), dialogOpen: true))
+  var busy = control; busy.used(at: late)
+  assert(busy.shouldContinue(at: late.addingTimeInterval(PermissionWatch.limit - 1), state: SetupState()))
+  assert(!busy.shouldContinue(at: late.addingTimeInterval(PermissionWatch.limit), state: SetupState()))
+  let end = start.addingTimeInterval(PermissionWatch.longest); busy.used(at: end)
+  assert(!busy.shouldContinue(at: end, state: SetupState()))
   print("Permission watch: order, grant, open sheet and time limit PASS")
 
   // The helper panel sits beside System Settings and never off screen.

@@ -156,7 +156,7 @@ class SetupWindowLifecycleTests(unittest.TestCase):
         assert(watch != nil && permissionGuideID != nil && testReturns == returns, "Came back over the open sheet")
         assert(panel.state.stringValue.contains("완료"))
         // Slow steps (a second password prompt) do not end the wait.
-        watch = PermissionWatch(permission: .control, started: Date(timeIntervalSinceNow: -PermissionWatch.dialogLimit))
+        watch = PermissionWatch(permission: .control, started: Date(timeIntervalSinceNow: -PermissionWatch.longest))
         reportDirectory = receiptFolder; finishCheck(receipt, receiptFolder)
         assert(watch != nil && testReturns == returns, "The time limit came back over the open sheet")
         // A dialog under the guide hides it; one beside it does not.
@@ -179,7 +179,7 @@ class SetupWindowLifecycleTests(unittest.TestCase):
             startWatchTimer()
         }
         settingsDialogFrames = sheet; returns = testReturns
-        armTimer(granted: true, age: PermissionWatch.dialogLimit + 60)
+        armTimer(granted: true, age: PermissionWatch.longest + 60)
         watchTimer!.fire()
         assert(watch != nil && testReturns == returns, "A watch tick came back over the open sheet")
         // Later ticks leave the guide where the person scrolled it.
@@ -203,20 +203,33 @@ class SetupWindowLifecycleTests(unittest.TestCase):
         assert(watch != nil && permissionGuideID != nil, "Time ran out while the last check was running")
         reportDirectory = receiptFolder; finishCheck(receipt, receiptFolder)
         assert(guideClosed() && testReturns == returns + 1, "Closing the sheet did not return to setup")
-        // Not granted yet: an open sheet outlasts the usual limit, not its own.
-        settingsDialogFrames = sheet; returns = testReturns
+        // Not granted yet: someone still in System Settings keeps the guide
+        // past the usual limit, with or without a sheet, but not forever.
+        testSettingsFrontmost = true; returns = testReturns
+        armTimer(granted: false, age: PermissionWatch.limit + 1)
+        watchTimer!.fire()
+        assert(watch != nil && permissionGuideID != nil, "The guide left someone still reading its steps")
+        armTimer(granted: false, age: PermissionWatch.longest + 1)
+        watchTimer!.fire()
+        assert(guideClosed() && testReturns == returns, "Settings left in front keeps the wait forever")
+        // Somewhere else, the usual limit still ends it.
+        testSettingsFrontmost = false
+        armTimer(granted: false, age: PermissionWatch.limit + 1)
+        watchTimer!.fire()
+        assert(guideClosed() && testReturns == returns, "The usual limit no longer ends the wait")
+        settingsDialogFrames = sheet
         armTimer(granted: false, age: PermissionWatch.limit + 1)
         watchTimer!.fire()
         assert(watch != nil && permissionGuideID != nil, "The guide left the open sheet at the usual limit")
         settingsDialogFrames = []; watchTimer!.fire()
         assert(watch != nil, "The sheet closed without a last look")
         watchTimer!.fire()
-        assert(guideClosed() && testReturns == returns, "The usual limit no longer ends the wait")
+        assert(watch != nil && permissionGuideID != nil, "A sheet closed late took the guide with it")
         settingsDialogFrames = sheet
-        armTimer(granted: false, age: PermissionWatch.dialogLimit + 1)
+        armTimer(granted: false, age: PermissionWatch.longest + 1)
         watchTimer!.fire()
         assert(guideClosed() && testReturns == returns, "The wait for a sheet never ends")
-        settingsDialogFrames = []; helper = installedHelper; notice = nil
+        settingsDialogFrames = []; helper = installedHelper; notice = nil; testSettingsFrontmost = true
         perAppControl = false; returns = testReturns - 1
         // No watch (a background launch, a refresh, a closed setup window):
         // the same receipt changes the rows and leaves focus where it is.
