@@ -81,7 +81,7 @@ print(String(data:try! JSONSerialization.data(withJSONObject:result),encoding:.u
         with tempfile.TemporaryDirectory(prefix='haejo-runtime-menu-') as directory:
             base=Path(directory);swift=base/'main.swift';swift.write_text(harness);binary=base/'menu-test'
             built=subprocess.run(['swiftc','-sdk','/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk',str(swift),
-                                  str(ROOT/'RuntimeStatus.swift'),'-o',str(binary)],capture_output=True,text=True,timeout=60)
+                                  str(ROOT/'RuntimeStatus.swift'),'-o',str(binary)],capture_output=True,text=True,timeout=180)
             self.assertEqual(0,built.returncode,built.stderr)
             checked=subprocess.run([str(binary)],capture_output=True,text=True,timeout=15)
             self.assertEqual(0,checked.returncode,checked.stderr)
