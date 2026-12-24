@@ -831,8 +831,9 @@ def _neighbor(snap: _Snapshot, anchor: Candidate | None, *, direction: str) -> _
     if base.frame[2] <= 0 or base.frame[3] <= 0:
         raise _Refused('no_reference')
     options: list[tuple[float, _Item]] = []
+    unnamed: list[tuple[float, _Item]] = []
     for item in snap.items:
-        if item is base or not item.label or not _visible(item, snap.window):
+        if item is base or not _visible(item, snap.window):
             continue
         # Containers enclosing the base are not its neighbours.
         if _encloses(item.frame, base.frame):
@@ -840,14 +841,20 @@ def _neighbor(snap: _Snapshot, anchor: Candidate | None, *, direction: str) -> _
         gap = _gap(base.frame, item.frame, direction)
         if gap is None or gap < -FRAME_TOLERANCE:
             continue
-        options.append((gap, item))
+        (options if item.label else unnamed).append((gap, item))
     if not options:
         raise _Refused('not_found')
     options.sort(key=lambda pair: pair[0])
     if len(options) > 1 and options[1][0] - options[0][0] < NEIGHBOR_TIE:
         # Every element as near as the nearest could be the one meant.
         _refuse_tie([item for gap, item in options if gap - options[0][0] < NEIGHBOR_TIE])
-    return options[0][1]
+    nearest, target = options[0]
+    # An unnamed control in between is the neighbour a person sees: stop, as a kind's
+    # ordinal does, unless it is part of the named one (around it or inside it).
+    if any(gap - nearest < NEIGHBOR_TIE and not _encloses(item.frame, target.frame)
+           and not _encloses(target.frame, item.frame) for gap, item in unnamed):
+        raise _Refused('unlabeled')
+    return target
 
 
 def _encloses(outer: Frame, inner: Frame) -> bool:

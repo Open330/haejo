@@ -394,6 +394,19 @@ class LocateTests(unittest.TestCase):
         self.assertEqual(resolve(moved, Intent('locate', '옆에 거'), anchor=bold),
                          (None, 'anchor_unverified'))
 
+    def test_an_unnamed_nearest_neighbor_is_not_skipped(self):
+        def row(*extra):
+            return live([item(0, 'AXTextField', '검색어', (100, 10, 60, 20), focused=True), *extra,
+                         item(9, 'AXButton', '삭제', (600, 10, 60, 20))])
+        right = Intent('locate', '오른쪽 거')
+        icon = item(1, 'AXButton', '', (170, 10, 20, 20), identifier='icon')
+        self.assertEqual(resolve(row(icon), right), (None, 'unlabeled'))
+        self.assertEqual(resolve(row(dict(icon, frame=[599.5, 10, 20, 20])), right)[1], 'unlabeled')
+        # Farther away, on another line, or around/inside the named one: not in between.
+        for frame in ((700, 10, 20, 20), (170, 100, 20, 20), (590, 5, 80, 30), (600, 12, 10, 10)):
+            with self.subTest(frame=frame):
+                self.assertEqual(resolve(row(dict(icon, frame=list(frame))), right)[0].label, '삭제')
+
     def test_hold_previews_only_named_or_rowed_targets(self):
         target = select(expense_form(), Intent('hold', row=2))
         self.assertEqual((target.identifier, target.row), ('haejo-live-b-amount', 2))
