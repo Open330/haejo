@@ -239,7 +239,8 @@ class _BrowserCase:
         self.wait_for(lambda: self.status('food').inner_text() == '제출 결과 확인 불가')
         self.assertTrue(self.button('food').is_disabled())
         self.button('food').click(force=True)
-        self.settle()
+        self.settle()        # several polls later, the page still does not claim to know
+        self.assertEqual(self.status('food').inner_text(), '제출 결과 확인 불가')
         # Only the independent ledger tells that it was received, once.
         self.assertEqual([(r['value'], r['attempt']) for r in self.server.submissions('food')], [('18000', 1)])
         # The dropped reply is reported by some engines as a load failure; that one is expected.

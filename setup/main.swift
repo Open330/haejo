@@ -949,8 +949,10 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func startWatchTimer() {
         watchTimer?.invalidate()
         watchTimer = Timer.scheduledTimer(withTimeInterval: PermissionWatch.interval, repeats: true) { [weak self] _ in
-            guard let self, let watch = self.watch else { return }
+            guard let self, var watch = self.watch else { return }
             let dialogOpen = self.perAppControl && watch.permission == .control && self.settingsDialogOpen()
+            // The time limit is for a forgotten setup, not for someone still at it.
+            if dialogOpen || self.settingsInFront() { watch.used(at: Date()); self.watch = watch }
             // What the person did last in the sheet counts: when it closes, look
             // once more before saying it was allowed or that time ran out.
             if dialogOpen { self.sheetWasOpen = true }
@@ -958,7 +960,7 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 if !self.checkInFlight { self.sheetWasOpen = false; self.check() }
                 return
             }
-            if watch.shouldContinue(at: Date(), state: self.state, dialogOpen: dialogOpen) { self.check() }
+            if watch.shouldContinue(at: Date(), state: self.state) { self.check() }
             else if self.state.granted(watch.permission), self.holdForSheet(watch) { return }
             else if self.checkInFlight { return }  // its own deadline is 10 s
             else { self.endWatch(granted: self.state.granted(watch.permission)) }
@@ -980,10 +982,14 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return !settingsDialogFrames.isEmpty
     }
 
+    func settingsInFront() -> Bool {
+        NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.systempreferences"
+    }
+
     func placeAccessory() {
         guard permissionGuideID != nil else { return }
         // Authentication agents and other apps take precedence over our guide.
-        guard NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.systempreferences" else {
+        guard settingsInFront() else {
             panel.orderOut(nil)
             return
         }

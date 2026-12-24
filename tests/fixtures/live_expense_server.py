@@ -120,6 +120,8 @@ const STATUS = {sending: '제출 중', sent: '@@SENT@@', again: '중복 제출 �
   unknown: '제출 결과 확인 불가', stale: '초기화됨 · 새로 고침 필요'};
 // Reports go out one at a time, so the server sees them in event order.
 let chain = Promise.resolve();
+// Rows submitted from this page: their own reply decides what they show.
+const mine = new Set();
 function send(path, body) {
   const result = chain.then(() => fetch(path, {method: 'POST', credentials: 'omit', cache: 'no-store',
     headers: {'Content-Type': 'application/json'},
@@ -154,6 +156,7 @@ for (const row of document.querySelectorAll('li[data-key]')) {
   // leaves and stays locked whatever the result, until a reset.
   button.addEventListener('click', e => {
     if (stale || button.disabled) return;
+    mine.add(key);
     lock(key, STATUS.sending);
     send('/api/submit', {key, value: field.value, trusted: e.isTrusted})
       .then(r => { if (r.status === 409) goStale(); return r.ok ? r.json() : Promise.reject(); })
@@ -176,7 +179,7 @@ async function poll() {
   } catch (e) { return; } finally { if (inflight === controller) inflight = null; }
   if (stale || leaving) return;
   if (layout.generation !== GENERATION) { goStale(); return; }
-  for (const key of layout.submitted) lock(key, STATUS.sent);
+  for (const key of layout.submitted) if (!mine.has(key)) lock(key, STATUS.sent);
   if (layout.version <= applied) return;
   for (const w of layout.writes) if (w.version > applied) $('haejo-live-' + w.key + '-amount').value = w.value;
   const list = $('haejo-live-rows');

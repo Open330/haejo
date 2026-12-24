@@ -267,12 +267,21 @@ struct SetupState {
 struct PermissionWatch {
     let permission: Permission
     let started: Date
+    /// When the person was last seen working in System Settings.
+    private(set) var lastUsed: Date
+    /// How long the wait lasts once they are somewhere else.
     static let limit: TimeInterval = 180
-    /// Choosing apps and two password prompts can outlast `limit`.
-    static let dialogLimit: TimeInterval = 900
+    /// Reading the steps, choosing apps and two password prompts can outlast
+    /// `limit`; Settings left in front does not keep the wait forever.
+    static let longest: TimeInterval = 900
     static let interval: TimeInterval = 1.5
-    func shouldContinue(at now: Date, state: SetupState, dialogOpen: Bool = false) -> Bool {
-        !state.granted(permission) && now.timeIntervalSince(started) < (dialogOpen ? Self.dialogLimit : Self.limit)
+    init(permission: Permission, started: Date) {
+        self.permission = permission; self.started = started; lastUsed = started
+    }
+    mutating func used(at now: Date) { lastUsed = now }
+    func shouldContinue(at now: Date, state: SetupState) -> Bool {
+        !state.granted(permission) && now.timeIntervalSince(lastUsed) < Self.limit
+            && now.timeIntervalSince(started) < Self.longest
     }
     /// The per-app pane grants with the first app added, while its sheet still
     /// asks for more apps and "Always". Wait for that sheet to close, however
@@ -301,7 +310,8 @@ func launchSurface(background: Bool, resuming: Bool, connected: Bool) -> LaunchS
 struct SetupResume {
     let marker: URL
     /// A marker older than this is left over from an earlier session.
-    static let life: TimeInterval = 300
+    /// Dated when a wait starts, so it has to outlast the longest one.
+    static let life: TimeInterval = PermissionWatch.longest + 120
     /// $1 process ID, $2 marker, $3 app, $4 opener. Opening an app that macOS
     /// already reopened only asks the running one to show itself.
     static let relauncher = """
@@ -316,7 +326,10 @@ struct SetupResume {
     /// True when a relauncher was started; an armed process keeps its one.
     @discardableResult
     func arm(pid: Int32, app: URL, opener: String = "/usr/bin/open") -> Bool {
-        if owner == String(pid) { return false }
+        if owner == String(pid) {   // a new wait: its shell still runs, its time starts over
+            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: marker.path)
+            return false
+        }
         try? FileManager.default.createDirectory(at: marker.deletingLastPathComponent(), withIntermediateDirectories: true)
         guard (try? Data(String(pid).utf8).write(to: marker, options: .atomic)) != nil else { return false }
         let shell = Process(); shell.executableURL = URL(fileURLWithPath: "/bin/sh")
