@@ -4,12 +4,12 @@ Haejo 라이브는 메뉴 막대에서 열어 앱 창 하나에 글이나 말로
 
 ## 현재 상태
 
-- Apple Silicon Mac과 macOS 27.0 이상이 필요합니다(`signing.sh`의 `HAEJO_MACOS_TARGET`). 라이브는 [라이브를 켠 미리보기](#빌드별-라이브)에서만 쓸 수 있습니다. 지금 내려받을 수 있는 것은 GitHub 시험판 [1.0.9-preview.10](https://github.com/Open330/haejo/releases/tag/v1.0.9-preview.10)입니다. 공증은 받았지만 티켓을 앱에 붙이지 않아 첫 실행 때 인터넷 연결이 필요합니다. 정식판과 출시 후보판에는 라이브 메뉴가 없습니다.
+- Apple Silicon Mac과 macOS 27.0 이상이 필요합니다(`signing.sh`의 `HAEJO_MACOS_TARGET`). 라이브는 [라이브를 켠 미리보기](#빌드별-라이브)에서만 쓸 수 있습니다. [GitHub 릴리스 목록](https://github.com/Open330/haejo/releases)에서 이름에 `preview`가 붙은 1.0.9 이상 시험판을 내려받습니다. 공증 티켓이 앱에 붙어 있지 않으면 첫 실행 때 인터넷 연결이 필요합니다. 정식판과 출시 후보판에는 라이브 메뉴가 없습니다.
 - 자동 테스트에 쓰는 합성 화면·음원으로는 실제 앱에서의 동작을 확인할 수 없습니다. Safari와 다른 앱의 손쉬운 사용(AX) 정보, VoiceOver, 마이크, 테두리와 번호, 스크롤, 처리 시간은 [서명된 앱으로 따로 확인합니다](#서명된-mac-수동-검증).
 
 ## 처음 써 보기
 
-1. 라이브를 켠 미리보기 Haejo.app(예: 1.0.9-preview.10)을 엽니다. **Haejo Helper**의 손쉬운 사용 권한이 필요합니다.
+1. 라이브를 켠 미리보기 Haejo.app을 엽니다. **Haejo Helper**의 손쉬운 사용 권한이 필요합니다.
 2. 작업할 창을 맨 앞에 두고 메뉴 막대의 Haejo에서 **Haejo 라이브…**를 고릅니다. 패널 위쪽에서 대상 앱을 확인합니다. **대상 없음**이 보이면 창을 다시 맨 앞에 두고 **대상 지정**을 누릅니다.
 3. 예문 **이 화면에 뭐가 있어?**를 누르면 입력창에 문장만 채워집니다. 입력창에서 Return을 누르면 보이는 버튼, 링크, 입력칸 등의 개수가 나옵니다. 화면의 항목을 누르지는 않습니다.
 4. "버튼에 번호 붙여줘"를 보내면 버튼에 최대 5초 동안 번호가 붙습니다. 이어서 "두 번째 버튼 찾아줘"를 보내면 창을 새로 읽고 그 버튼에 테두리를 그립니다.
@@ -317,10 +317,10 @@ Haejo 라이브는 메뉴 막대에서 열어 앱 창 하나에 글이나 말로
 
 ### 내부 서명 미리보기 만들기
 
-`setup/build_live_preview.py`는 버전과 소스 커밋을 앱에 기록하고, 이전 빌드와 패키지·네이티브 파일 목록을 비교합니다. 모든 Mach-O 파일의 서명, 타임스탬프, 강화된 런타임(Hardened Runtime)을 검증합니다. 빌드 결과는 내부 시험에 쓰고, 따로 공증을 받아 GitHub 시험판으로 게시하기도 합니다(1.0.9-preview.10). 빌더 자체는 앱에 포함된 명령줄 도구를 검사하며 공증, 업로드, 설치, 메뉴 앱 실행은 하지 않습니다.
+`setup/build_live_preview.py`는 버전과 소스 커밋을 앱에 기록하고, 이전 빌드와 패키지·네이티브 파일 목록을 비교합니다. 모든 Mach-O 파일의 서명, 타임스탬프, 강화된 런타임(Hardened Runtime)을 검증합니다. 빌드 결과는 내부 시험에 쓰고, 따로 공증을 받아 GitHub 시험판으로 게시하기도 합니다. 빌더 자체는 앱에 포함된 명령줄 도구를 검사하며 공증, 업로드, 설치, 메뉴 앱 실행은 하지 않습니다.
 
 1. 모든 변경을 커밋한 작업 폴더에서 시작합니다. 비공개 스냅샷도 쓸 수 있습니다. 원본 커밋을 함께 기록하려면 `--source-base`에 상위 커밋의 전체 ID를 지정합니다. `HAEJO_SIGN_IDENTITY`에 Developer ID Application 서명 인증서 이름을, `HAEJO_TEAM_ID`에 해당 Apple 팀 ID(10자)를 지정합니다.
-2. `--tag`는 `vMAJOR.MINOR.PATCH-preview.N` 형식으로 지정합니다. 앞 세 숫자는 `pyproject.toml`의 기본 버전과 맞춥니다. 아래 태그는 예시입니다.
+2. `--tag`는 `vMAJOR.MINOR.PATCH-preview.N` 형식으로 지정합니다. 앞 세 숫자는 `pyproject.toml`의 기본 버전과 맞추고, `N`은 이전 미리보기보다 큰 번호로 정해 아래 명령의 태그를 바꿉니다.
 3. 기본 비교 대상은 같은 팀이 서명한 이전 `/Applications/Haejo.app`입니다. 다른 이전 앱이나 태그와 구성 목록이 있는 `SOURCE-MANIFEST.json`은 `--baseline`으로 지정합니다. 기본 버전이 같으면 이전 미리보기보다 빌드 번호가 커야 합니다. 정식판이나 출시 후보판과 같은 버전은 쓸 수 없습니다.
 4. 작업 폴더 밖에 본인만 접근할 수 있는 새 폴더를 만들고 앱과 보고서를 각각 새 경로에 저장합니다. 빌더가 helper도 다시 만듭니다.
 
@@ -329,7 +329,7 @@ uv sync --frozen --extra native-visual --extra web-bridge --no-dev &&
 haejo_preview_dir="$(mktemp -d /private/tmp/haejo-live.XXXXXX)" &&
 HAEJO_ENABLE_LIVE=1 .venv/bin/python -B setup/build_live_preview.py \
   --identity "$HAEJO_SIGN_IDENTITY" --team-id "$HAEJO_TEAM_ID" \
-  --tag v1.0.9-preview.10 \
+  --tag vMAJOR.MINOR.PATCH-preview.N \
   --output "$haejo_preview_dir/Haejo.app" \
   --report "$haejo_preview_dir/build-report.json"
 ```
