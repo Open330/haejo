@@ -581,24 +581,35 @@ do {
 
 // MARK: - The one write
 
-final class Log { var events: [String] = [] ; var writes: [Int] = [] ; var reads = 0 }
+final class Log { var events: [String] = [] ; var writes: [Int] = [] ; var reads = 0 ; var waits: [Double] = [] }
 func perform(_ action: HaejoLiveAction = .scrollVertical(index: 17, to: 520), from: Int = 420,
              recheck: String? = nil, halted: String? = nil, result: AXError = .success,
-             readBack: Int? = 520) -> [String: Any] {
+             readBack: Int? = 520, before: [Int?] = []) -> [String: Any] {
     let log = Log()
     let io = HaejoLiveScroll.IO(
         recheck: { log.events.append("RECHECK"); return recheck },
         halted: { log.events.append("HALTED"); return halted },
         write: { log.events.append("WRITE"); log.writes.append($0); return result },
-        read: { log.events.append("READ"); log.reads += 1; return readBack })
+        read: {
+            log.events.append("READ"); log.reads += 1
+            return log.reads <= before.count ? before[log.reads - 1] : readBack
+        },
+        // The bounded wait without its clock: at most five reads.
+        settle: { seconds, done in
+            log.waits.append(seconds)
+            for _ in 0..<5 where done() { return true }
+            return false
+        })
     let reply = HaejoLiveScroll.perform(action, from: from, epoch: E, obsID: "s1", io: io)
     let data = try! JSONSerialization.data(withJSONObject: reply, options: [.sortedKeys])
     return ["reply": try! JSONSerialization.jsonObject(with: data), "events": log.events, "writes": log.writes,
-            "reads": log.reads]
+            "reads": log.reads, "waits": log.waits]
 }
 do {
     var runs: [String: Any] = [:]
     runs["verified"] = perform()
+    // Safari's bar still says the old value, then nothing, then the new one.
+    runs["bar_lags"] = perform(before: [420, nil, 420])
     runs["within_tolerance"] = perform(readBack: 510)
     runs["outside_tolerance"] = perform(readBack: 531)
     runs["unread"] = perform(readBack: nil)

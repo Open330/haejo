@@ -155,6 +155,39 @@ class LiveScrollStructure(unittest.TestCase):
         self.assertEqual(outcome, case['outcome'], name)
         self.assertEqual([], case['areas'], name + ': an incomplete walk keeps no area')
 
+    def test_a_page_safari_has_not_given_yet_is_told_apart(self):
+        web = self.out['web_content']
+        for name in ('cold_group_without_children', 'web_area_without_content', 'unreadable_while_given'):
+            self.assertIs(True, web[name], name)
+        for name in ('long_page', 'short_page', 'start_page', 'other_shape', 'group_with_several'):
+            self.assertIs(False, web[name], name)
+        self.assertLess(web['long_page_reads'], 12, 'a page that is there costs a few reads')
+
+    def test_the_wait_for_a_page_only_reads_and_ends(self):
+        web = self.out['web_content']
+        self.assertEqual({'ready': True, 'asked': 1, 'waited': 0}, web['wait_at_once'])
+        self.assertIs(True, web['wait_measured']['ready'], 'macOS 27.3 took up to 1.45 s')
+        self.assertIs(False, web['wait_never']['ready'])
+        self.assertAlmostEqual(2.5, web['wait_never']['waited'], delta=0.1)
+        self.assertEqual((False, 3), (web['wait_stopped']['ready'], web['wait_stopped']['asked']))
+
+    def test_every_live_look_waits_and_a_missing_page_is_never_complete(self):
+        glue = (HELPER / 'HaejoHelper.swift').read_text()
+        look = _cut(glue, 'func liveObserve(', '\n}\n')
+        wait = look.index('let pageReady = livePageReady(scope)')
+        self.assertLess(look.index('ensureVisibleControl('), wait, 'the outline is up before any read')
+        self.assertLess(wait, look.index('let reply = observe('))
+        self.assertIn('var complete = pageReady && ', look)
+        scroll = _cut(glue, 'func liveScrollSnapshot(', '\n}\n')
+        wait = scroll.index('let pageReady = livePageReady(scope)')
+        self.assertLess(scroll.index('ensureVisibleControl('), wait)
+        self.assertLess(wait, scroll.index('HaejoLiveScroll.collect('))
+        self.assertIn('let walked = pageReady && structure.outcome == .complete', scroll)
+        page = _cut(glue, 'func livePageReady(', '\n}\n')
+        self.assertIn('stopped: liveReadStopped', page)
+        for word in ('SetAttribute', 'PerformAction', 'CGEvent'):
+            self.assertNotIn(word, page)
+
     def test_large_deep_and_wide_pages_are_read_whole(self):
         for name in ('large_page', 'wide_40'):
             case = self.cases[name]

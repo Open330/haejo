@@ -1482,7 +1482,9 @@ struct HaejoLiveIO {
     var write: (String) -> AXError
     var read: () -> String?
     var press: () -> AXError
-    var settle: (Double, () -> Bool) -> Bool = { seconds, done in
+    var settle: (Double, () -> Bool) -> Bool = HaejoLiveIO.bounded
+
+    static func bounded(_ seconds: Double, _ done: () -> Bool) -> Bool {
         let end = ProcessInfo.processInfo.systemUptime + seconds
         repeat {
             if done() { return true }
@@ -2989,12 +2991,19 @@ enum HaejoLiveScroll {
         var halted: () -> String?
         /// The one AX write of the bar the last recheck found, thousandths.
         var write: (Int) -> AXError
-        /// That bar's position read once, nil unless it is still the area's.
+        /// That bar's position as it reads now, nil unless it is still the area's.
         var read: () -> Int?
+        /// The read back's bounded wait, as the amount's: it only reads.
+        var settle: (Double, () -> Bool) -> Bool = HaejoLiveIO.bounded
     }
 
+    /// The read back is repeated this long. Safari's bar says its old value
+    /// for up to about 0.1 s after a write it already took.
+    static let readBackSeconds: Double = 0.4
+
     /// Exactly one AX write of one bar's value, never retried, never another
-    /// route; one read back. Verified only near the target and moved.
+    /// route; then only reads, until one is near the target and moved
+    /// (verified) or `readBackSeconds` passed (dispatched).
     static func perform(_ action: HaejoLiveAction, from: Int, epoch: String, obsID: String, io: IO) -> [String: Any] {
         func refused(_ code: String) -> [String: Any] {
             HaejoLiveDispatch.reply(action, epoch: epoch, obsID: obsID, outcome: "not_started", error: code)
@@ -3011,7 +3020,7 @@ enum HaejoLiveScroll {
                                            outcome: effect == "not_started" ? "not_started" : "unknown",
                                            error: "live_dispatch_failed", effect: effect)
         }
-        let moved = verified(from: from, to: to, after: io.read())
+        let moved = io.settle(readBackSeconds) { verified(from: from, to: to, after: io.read()) }
         return HaejoLiveDispatch.reply(action, epoch: epoch, obsID: obsID, outcome: moved ? "verified" : "dispatched")
     }
 
@@ -3029,6 +3038,72 @@ enum HaejoLiveScroll {
         var out = reply
         out.removeValue(forKey: coordinationKey)
         return out
+    }
+}
+
+/// Whether Safari has given its page to accessibility yet. A page nobody has
+/// asked about is an AXGroup with no children in the tab group (then a web
+/// area with none) until about 1.5 s after the first read: a walk of that is
+/// whole and still shows no page, so a count or "no scroll area" would be
+/// wrong. Only roles and child lists are read, and only down the path
+/// AXWindow > AXSplitGroup > AXTabGroup > AXGroup … > AXScrollArea > AXWebArea.
+/// Any other shape (the start page, another app) is not judged here: ready.
+enum HaejoLiveWebContent {
+    static let waitSeconds: Double = 2.5
+    static let pollSeconds: Double = 0.05
+    /// Children looked at under one node; the page is among the first.
+    static let breadth = 32
+    /// Groups between the tab group's own group and the scroll area.
+    static let groupDepth = 4
+
+    typealias Read<Node> = (Node) -> HaejoLiveScroll.StructureRead<Node>?
+
+    /// true: a page is there whose content is not. A failed read under the
+    /// tab group is one too (it changes while the page is being given).
+    static func pending<Node>(window: Node, read: Read<Node>) -> Bool {
+        func kids(_ node: Node, _ role: String) -> [Node] {
+            guard let found = read(node), found.role == role, case .list(let list) = found.children else { return [] }
+            return Array(list.prefix(breadth))
+        }
+        for split in kids(window, "AXWindow") {
+            for tabs in kids(split, "AXSplitGroup") {
+                for node in kids(tabs, "AXTabGroup") {
+                    guard let found = read(node) else { return true }
+                    if found.role == "AXGroup", empty(found, read: read, depth: 0) { return true }
+                }
+            }
+        }
+        return false
+    }
+
+    private static func empty<Node>(_ group: HaejoLiveScroll.StructureRead<Node>, read: Read<Node>, depth: Int) -> Bool {
+        guard case .list(let list) = group.children, !list.isEmpty else { return true }
+        // More than one child, or too deep: not the bare path to a page.
+        guard list.count == 1, depth < groupDepth else { return false }
+        guard let next = read(list[0]) else { return true }
+        if next.role == "AXGroup" { return empty(next, read: read, depth: depth + 1) }
+        guard next.role == "AXScrollArea" else { return false }
+        guard case .list(let inner) = next.children, !inner.isEmpty else { return true }
+        for node in inner.prefix(breadth) {
+            guard let found = read(node) else { return true }
+            guard found.role == "AXWebArea" else { continue }
+            if case .list(let content) = found.children, !content.isEmpty { continue }
+            return true
+        }
+        return false
+    }
+
+    /// Reads until the page is there (true), or a stop or the time (false).
+    /// The first read is what makes Safari start.
+    static func ready(pending: () -> Bool, now: () -> Double, stopped: () -> Bool,
+                      pause: () -> Void) -> Bool {
+        let end = now() + waitSeconds
+        while !stopped() {
+            if !pending() { return true }
+            guard now() < end else { return false }
+            pause()
+        }
+        return false
     }
 }
 
@@ -3134,7 +3209,7 @@ enum HaejoLiveScrollAX {
         key: { Int(bitPattern: CFHash($0)) },
         same: { CFEqual($0, $1) })
 
-    /// The bar's position read once after the write, only while its parent
+    /// The bar's position after the write, one read, only while its parent
     /// is still the area and it still says enabled (one batched read).
     static func readBack(_ bar: AXUIElement, area: AXUIElement) -> Int? {
         HaejoLiveReader.bounded(bar) {

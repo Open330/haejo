@@ -119,6 +119,11 @@ func check(_ condition: @autoclosure () -> Bool, _ message: @autoclosure () -> S
 }
 
 @MainActor func settle(_ ms: Int = 30) async { try? await Task.sleep(for: .milliseconds(ms)) }
+/// A real timer's end, however busy the machine is; then a moment for anything after it.
+@MainActor func ended(_ rig: Rig) async {
+    for _ in 0..<1_000 where rig.terminals.isEmpty { await settle(5) }
+    await settle()
+}
 
 @MainActor func run() async {
     // Happy path: partials preview, finals combine, exactly one final after release.
@@ -321,16 +326,16 @@ func check(_ condition: @autoclosure () -> Bool, _ message: @autoclosure () -> S
     // Timeouts and limits fail closed and suppress what arrives afterwards.
     do {
         let rig = Rig(); rig.prepareTimeout = .milliseconds(60); rig.configure = { $0.beginMode = .hang }
-        rig.start(); await settle(150); rig.pipeline.releaseBegin(); await settle()
+        rig.start(); await ended(rig); rig.pipeline.releaseBegin(); await settle()
         check(rig.events == [.preparing, .unavailable("timeout")], "prepare timeout \(rig.events)")
     }
     do {
-        let rig = Rig(); rig.recordingLimit = .milliseconds(60); rig.start(); await settle(150)
+        let rig = Rig(); rig.recordingLimit = .milliseconds(60); rig.start(); await ended(rig)
         check(rig.events == [.preparing, .listening, .unavailable("too_long")] && rig.pipeline.cancelled >= 1, "\(rig.events)")
     }
     do {
         let rig = Rig(); rig.finalizeTimeout = .milliseconds(60); rig.configure = { $0.finalizeHangs = true }
-        rig.start(); await settle(); rig.pipeline.say("끝", final: true); rig.speech.finish(); await settle(150)
+        rig.start(); await settle(); rig.pipeline.say("끝", final: true); rig.speech.finish(); await ended(rig)
         rig.pipeline.releaseFinalize(); await settle()
         check(rig.events == [.preparing, .listening, .partial("끝"), .unavailable("timeout")], "\(rig.events)")
     }
