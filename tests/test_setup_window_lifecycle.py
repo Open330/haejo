@@ -296,6 +296,14 @@ class SetupWindowLifecycleTests(unittest.TestCase):
         resume.disarm(pid: running.processIdentifier)
         end(running); settle(3)
         assert(opens().count == 1, "Reopened after the person quit")
+        // The longest wait, and the minute after its grant, still come back;
+        // pressing the button again starts that time over.
+        running = standIn()
+        assert(resume.arm(pid: running.processIdentifier, app: setupApp, opener: opener.path))
+        try! FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -SetupResume.life - 1)], ofItemAtPath: resume.marker.path)
+        assert(!resume.arm(pid: running.processIdentifier, app: setupApp, opener: opener.path), "Armed twice")
+        end(running)
+        assert(resume.consume(pid: getpid(), now: Date(timeIntervalSinceNow: PermissionWatch.longest + 60)), "The marker ran out before the wait")
         // A marker left by an earlier session starts nothing.
         try! Data("1".utf8).write(to: resume.marker)
         assert(!resume.consume(pid: getpid(), now: Date(timeIntervalSinceNow: SetupResume.life + 1)))

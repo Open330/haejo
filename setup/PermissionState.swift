@@ -310,7 +310,7 @@ func launchSurface(background: Bool, resuming: Bool, connected: Bool) -> LaunchS
 struct SetupResume {
     let marker: URL
     /// A marker older than this is left over from an earlier session.
-    /// The marker is written once, so it has to outlast the longest wait.
+    /// Dated when a wait starts, so it has to outlast the longest one.
     static let life: TimeInterval = PermissionWatch.longest + 120
     /// $1 process ID, $2 marker, $3 app, $4 opener. Opening an app that macOS
     /// already reopened only asks the running one to show itself.
@@ -326,7 +326,10 @@ struct SetupResume {
     /// True when a relauncher was started; an armed process keeps its one.
     @discardableResult
     func arm(pid: Int32, app: URL, opener: String = "/usr/bin/open") -> Bool {
-        if owner == String(pid) { return false }
+        if owner == String(pid) {   // a new wait: its shell still runs, its time starts over
+            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: marker.path)
+            return false
+        }
         try? FileManager.default.createDirectory(at: marker.deletingLastPathComponent(), withIntermediateDirectories: true)
         guard (try? Data(String(pid).utf8).write(to: marker, options: .atomic)) != nil else { return false }
         let shell = Process(); shell.executableURL = URL(fileURLWithPath: "/bin/sh")
