@@ -740,5 +740,87 @@ do {
     put("judged", judged)
 }
 
+// MARK: - Whether Safari has given its page yet (HaejoLiveWebContent)
+
+do {
+    /// AXWindow > AXSplitGroup > AXTabGroup, as macOS 27.3's Safari lists it.
+    func tabs() -> (w: World, tabs: Int) {
+        let w = World()
+        let split = w.add("AXSplitGroup", parent: w.add("AXWindow", parent: nil))
+        let tab = w.add("AXTabGroup", parent: split)
+        w.add("AXButton", parent: w.add("AXGroup", parent: split))
+        return (w, tab)
+    }
+    /// The page's path down to its web area, with `content` children in it.
+    func page(_ w: World, _ tab: Int, content: Int, bar: Bool) -> Int {
+        let area = w.add("AXScrollArea", parent: w.add("AXGroup", parent: w.add("AXGroup", parent: tab)))
+        let web = w.add("AXWebArea", parent: area)
+        for _ in 0..<content { w.add("AXStaticText", parent: web) }
+        if bar { w.add("AXScrollBar", parent: area) }
+        return area
+    }
+    func pending(_ w: World) -> Bool {
+        HaejoLiveWebContent.pending(window: 0) { node in
+            w.reads += 1
+            if w.failRole.contains(node) || w.reads >= w.stopAfterReads { return nil }
+            if w.failKids.contains(node) { return HaejoLiveScroll.StructureRead(role: w.role[node], children: .failed) }
+            return HaejoLiveScroll.StructureRead(role: w.role[node], children: w.kids[node].map { .list($0) } ?? .leaf)
+        }
+    }
+    var web: [String: Any] = [:]
+    let a = tabs(); a.w.add("AXGroup", parent: a.tabs)
+    web["cold_group_without_children"] = pending(a.w)
+    let b = tabs(); _ = page(b.w, b.tabs, content: 0, bar: false)
+    web["web_area_without_content"] = pending(b.w)
+    let c = tabs(); _ = page(c.w, c.tabs, content: 63, bar: true)
+    web["long_page"] = pending(c.w)
+    web["long_page_reads"] = c.w.reads
+    let d = tabs(); _ = page(d.w, d.tabs, content: 1, bar: false)
+    web["short_page"] = pending(d.w)
+    // The start page: a native scroll area and a button right in the tab group.
+    let e = tabs(); e.w.add("AXList", parent: e.w.add("AXScrollArea", parent: e.tabs)); e.w.add("AXButton", parent: e.tabs)
+    web["start_page"] = pending(e.w)
+    let f = tabs(); let fArea = page(f.w, f.tabs, content: 3, bar: true); f.w.failRole = [fArea]
+    web["unreadable_while_given"] = pending(f.w)
+    // A page that is there, but one of the nodes above it does not answer.
+    for (name, node) in [("unread_window", 0), ("unread_split", 1), ("unread_tabs", 2)] {
+        let up = tabs(); _ = page(up.w, up.tabs, content: 3, bar: true); up.w.failRole = [node]
+        web[name] = pending(up.w)
+    }
+    let listless = tabs(); _ = page(listless.w, listless.tabs, content: 3, bar: true); listless.w.failKids = [listless.tabs]
+    web["unread_tab_children"] = pending(listless.w)
+    let late = tabs(); _ = page(late.w, late.tabs, content: 3, bar: true); late.w.stopAfterReads = 1
+    web["late_reads"] = pending(late.w)
+    web["late_reads_count"] = late.w.reads
+    let g = World(); g.add("AXGroup", parent: g.add("AXWindow", parent: nil))
+    web["other_shape"] = pending(g)
+    // A page group that holds several things: not the bare path to a page.
+    let h = tabs(); let many = h.w.add("AXGroup", parent: h.tabs)
+    h.w.add("AXGroup", parent: many); h.w.add("AXGroup", parent: many)
+    web["group_with_several"] = pending(h.w)
+
+    func wait(readyAfter: Int, stopAt: Int = .max) -> [String: Any] {
+        var t = 0.0, asked = 0, left = HaejoLiveWebContent.waitSeconds
+        let ready = HaejoLiveWebContent.ready(left: &left, pending: { _ in asked += 1; return asked <= readyAfter }, now: { t },
+                                              stopped: { asked >= stopAt }, pause: { t += HaejoLiveWebContent.pollSeconds })
+        return ["ready": ready, "asked": asked, "waited": t]
+    }
+    web["wait_at_once"] = wait(readyAfter: 0)
+    web["wait_measured"] = wait(readyAfter: 29)
+    web["wait_never"] = wait(readyAfter: .max)
+    web["wait_stopped"] = wait(readyAfter: .max, stopAt: 3)
+    do {
+        var t = 0.0, left = HaejoLiveWebContent.waitSeconds, there = false
+        func look() -> Bool {
+            HaejoLiveWebContent.ready(left: &left, pending: { deadline in !there || t >= deadline }, now: { t },
+                                      stopped: { false }, pause: { t += HaejoLiveWebContent.pollSeconds })
+        }
+        let first = look(), second = look()
+        there = true
+        web["wait_shared"] = ["ready": [first, second, look()], "waited": t, "left": left]
+    }
+    put("web_content", web)
+}
+
 let data = try! JSONSerialization.data(withJSONObject: results, options: [.sortedKeys])
 FileHandle.standardOutput.write(data)
