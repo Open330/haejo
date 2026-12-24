@@ -126,6 +126,18 @@ class FlowCardTests(FlowHarness):
         self.assertFalse(os.path.exists(os.path.dirname(absent)))
         self.assertEqual(driver.calls, [])
 
+    def test_a_name_with_a_dash_is_held_before_any_read(self):
+        # A dash may be a minus or a range in speech; docs/haejo-live.md says to use "_".
+        for name, outcome in (('식비-수정', ('held', 'needs_clarification')), ('식비_수정', ('confirm', 'awaiting_flow_confirmation'))):
+            with self.subTest(name=name):
+                self.setUp()
+                self.save(dict(flow_json(), name=name), name=name)
+                driver = self.driver()
+                s = self.session(driver)
+                s._handle(req('final', f'{name} 플로우 실행해 줘'))
+                self.assertEqual(s.outcome, outcome)
+                self.assertEqual(driver.names(), [] if outcome[0] == 'held' else ['observe', 'release_targets'])
+
     def test_unsaved_or_unlisted_name_never_observes(self):
         driver = self.driver()
         s = self.session(driver, classify=classify_by({PHRASE: Intent('flow', flow_name=NAME)}),
