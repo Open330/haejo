@@ -745,9 +745,9 @@ final class HaejoLiveConnection {
     private(set) var processStart: Double?
     private var boundAt: Double?
     private var sawOrdinaryInput = false
-    /// Set only by a live observation on this connection.
     /// What is left of this directive's wait for a page (HaejoLiveWebContent).
     var pageWait = HaejoLiveWebContent.waitSeconds
+    /// Set only by a live observation on this connection.
     var snapshot: HaejoLiveSnapshot?
     let epochs: HaejoLiveEpochs
     let clock: () -> Double

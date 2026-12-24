@@ -46,7 +46,7 @@ def real_source():
         _cut(web, 'func webAreaAncestor(', "/// A page's text control whose value"),
         abort,
         *(function(name) for name in ('documentValidateElement', 'liveWindowFrame', 'liveWindowOnScreen',
-                                      'liveWindowFront', 'liveForeground', 'liveScrollAct')
+                                      'liveWindowFront', 'liveForeground', 'livePageReady', 'liveScrollAct')
           if name != 'liveWindowOnScreen'),
         next(line for line in helper.splitlines() if line.startswith('func liveWindowOnScreen(')),
         _cut(helper, 'enum LiveScrollObservation {', "/// The directive's one scroll:"),
