@@ -1939,6 +1939,13 @@ final class FlowLibraryPage: NSObject, NSTableViewDataSource, NSTableViewDelegat
         updateDefaultButton()
     }
 
+    /// Nothing was sent now, but an earlier run may have: its warning and its
+    /// buttons stay.
+    private func sayNotRun(_ name: String, _ reason: String) {
+        let left = unchecked[name]
+        say((current?.name == name ? "" : name + ": ") + reason + (left == nil ? "" : "\n" + FlowFailure.earlierWords), failure:left)
+    }
+
     private func updateDefaultButton() {
         // Return never runs a flow: it is also how an editor ends. After a run
         // that may have sent input it opens the app to check, as long as the
@@ -2097,7 +2104,11 @@ final class FlowLibraryPage: NSObject, NSTableViewDataSource, NSTableViewDelegat
         // is reported here, and names its flow.
         let switched = current?.name != flow.name
         current = flow; showDetail(flow)
-        if switched, status.stringValue.isEmpty, let left = unchecked[flow.name] { say(left.message, failure:left) }
+        // Under another message ("삭제했어요", a run that ended meanwhile) the
+        // warning is added, never dropped: 실행 is one click away.
+        if switched, let left = unchecked[flow.name], failure?.name != flow.name {
+            say((status.stringValue.isEmpty ? "" : status.stringValue + "\n") + left.message, failure:left)
+        }
     }
 
     private func updateReadiness(_ readiness: FlowReadiness?) {
@@ -2289,7 +2300,8 @@ final class FlowLibraryPage: NSObject, NSTableViewDataSource, NSTableViewDelegat
 
     @objc func runFlow() {
         guard let f = current, f.ok, !busy, !running,
-              filtered.indices.contains(table.selectedRow), filtered[table.selectedRow].name == f.name else { return }
+              filtered.indices.contains(table.selectedRow), filtered[table.selectedRow].name == f.name,
+              window?.attachedSheet == nil else { return }
         guard !f.contentDigest.isEmpty else {
             say("검토한 Flow를 확인할 수 없어요. 새로고침한 뒤 실행하세요.")
             return
@@ -2328,6 +2340,7 @@ final class FlowLibraryPage: NSObject, NSTableViewDataSource, NSTableViewDelegat
     }
 
     private func start(_ flow: FlowSummary, args: [String]) {
+        guard !running else { return }
         let name = flow.name
         running = true; updateButtons(); say("\(name) 실행 조건 확인 중…")
         queue.async { [weak self] in
@@ -2347,9 +2360,7 @@ final class FlowLibraryPage: NSObject, NSTableViewDataSource, NSTableViewDelegat
                 if let blocker {
                     self.running = false
                     self.updateButtons()
-                    // Nothing was sent now, but an earlier run may have.
-                    self.say((self.current?.name == name ? "" : name + ": ") + blocker
-                             + (self.unchecked[name] == nil ? "" : "\n" + FlowFailure.earlierWords))
+                    self.sayNotRun(name, blocker)
                 } else {
                     self.say("\(name) 실행 중… 메뉴바의 Haejo에서 중단할 수 있어요.")
                 }
@@ -2360,7 +2371,7 @@ final class FlowLibraryPage: NSObject, NSTableViewDataSource, NSTableViewDelegat
                 self.running = false; self.updateButtons()
                 switch outcome {
                 case .failure:
-                    self.say(flowErrorMessage("runtime_unavailable") + (self.unchecked[name] == nil ? "" : "\n" + FlowFailure.earlierWords))
+                    self.sayNotRun(name, flowErrorMessage("runtime_unavailable"))
                 case .success(let (code, data)):
                     // The end of the output says how the run finished.
                     let text = String(decoding:data.suffix(65536), as:UTF8.self)

@@ -614,7 +614,7 @@ func file(_ n:String)->String { try! String(contentsOfFile:W+"/"+n, encoding:.ut
 func flow(_ n:String)->[String:Any] { ["name":n,"target":"com.apple.finder","ok":true,"editable":true,"path":W+"/"+n+".json","content_sha256":String(repeating:"a",count:64),"readiness":["status":locked ? "blocked" : "available","reason":locked ? "screen_locked" : "target_running","target_state":"running"]] }
 let page=FlowLibraryPage(runner:{ args in
   if args.first == "run" { ran += 1; if mode=="throws" { throw NSError(domain:"x",code:1) }; return (mode=="ok" ? 0 : 1, Data((mode=="ok" ? "done" : file(mode)).utf8)) }
-  let object:[String:Any] = args[1]=="show" ? ["ok":true,"flow":flow(args[2])] : args[1]=="set" ? ["ok":true,"flow":flow(args[2])] : args[1]=="rename" ? { names=names.map { $0==args[2] ? args[3] : $0 }; return ["ok":true,"flow":flow(args[3])] }() : ["ok":true,"store":W,"flows":names.map(flow)]
+  let object:[String:Any] = args[1]=="show" ? ["ok":true,"flow":flow(args[2])] : args[1]=="set" ? ["ok":true,"flow":flow(args[2])] : args[1]=="rm" ? { names.removeAll { $0==args[2] }; return ["ok":true] }() : args[1]=="rename" ? { names=names.map { $0==args[2] ? args[3] : $0 }; return ["ok":true,"flow":flow(args[3])] }() : ["ok":true,"store":W,"flows":names.map(flow)]
   return (0, try JSONSerialization.data(withJSONObject:object))
 })
 func check(_ ok:Bool,_ what:String,line:Int=#line){ if !ok { print("FAILED line \(line): \(what) | \(page.status.stringValue.prefix(300))"); exit(1) } }
@@ -653,10 +653,15 @@ run("safe"); check(key("open-app")=="\r" && page.status.stringValue.contains("�
 run("throws"); check(page.status.stringValue.contains("앞선 실행에서"),"a runner error keeps the warning")
 // The check before a run refuses it: nothing runs, and the warning stays.
 let before=ran; locked=true; run("ok"); locked=false
-check(ran==before && page.status.stringValue.contains("잠겨") && page.status.stringValue.contains("앞선 실행에서"),"a refused run keeps the warning")
+check(ran==before && page.status.stringValue.contains("잠겨") && page.status.stringValue.contains("앞선 실행에서") && key("open-app")=="\r" && shown("failure-log"),"a refused run keeps the warning and its buttons")
 pick("two"); pick("one"); check(page.status.stringValue.contains("앞선 실행에서"),"and it is there on return")
 page.rename("one", to:"uno"); pump { page.status.stringValue.contains("바꿨어요") && !page.busy }; check(page.unchecked["uno"] != nil && page.unchecked["one"]==nil,"renaming keeps the warning")
 page.rename("uno", to:"one"); pump { page.current?.name=="one" && !page.busy }
+// Another flow is removed and this one is picked for the user: still warned.
+names=["one","aaa"]; page.reload(); pump { page.flows.count==2 && !page.busy }; pick("aaa")
+page.remove("aaa"); pump { page.current?.name=="one" && !page.busy }
+check(page.status.stringValue.contains("삭제했어요") && page.status.stringValue.contains("앞선 실행에서") && key("open-app")=="\r","a removal does not hide the warning")
+names=["one","two"]; page.reload(); pump { page.flows.count==2 && !page.busy }; pick("two"); pick("one")
 run("ok"); check(page.failureRow.isHidden && page.status.stringValue.contains("완료") && page.unchecked.isEmpty,"success clears the failure")
 run("safe"); check(page.unchecked.isEmpty && key("open-app")=="" && shown("open-app") && page.status.stringValue.contains("다시 실행해도 돼요"),"safe to repeat")
 run("mixed"); check(page.unchecked["one"] != nil,"one unsafe line is enough"); run("ok")

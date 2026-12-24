@@ -811,7 +811,9 @@ def _run_file(rest, params, expected_digest, receipt=None, *, strict_params=Fals
             if hashlib.sha256(data).hexdigest() != expected_digest:
                 if state is not None:
                     state.set('not_started', 'not_started', 'flow_changed')
+                from .failure_guidance import refused
                 print("flow_changed: the reviewed Flow changed; refresh before running", file=sys.stderr)
+                print(refused("검토한 뒤에 Flow 파일이 바뀌었어요. 새로고침해서 바뀐 내용을 확인하세요."), file=sys.stderr)
                 return 2
         # The digest covers the file as written; a Windows PowerShell 5 BOM is
         # not part of the JSON (upstream run reads with utf-8-sig).

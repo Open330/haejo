@@ -129,6 +129,11 @@ def retry_advice(result, *, earlier=False):
     return _RETRY.get(effect, _RETRY["unknown"])
 
 
+def refused(cause):
+    """The same line for a run refused before its first step."""
+    return f"다음에 할 일: {cause} {_RETRY['not_started']}"
+
+
 def next_step(result, *, earlier=False):
     """The line printed under `failed: {...}`; fixed words only."""
     row = result.log[-1] if result.log else {}
