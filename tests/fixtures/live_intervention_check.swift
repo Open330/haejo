@@ -50,6 +50,8 @@ extension LiveController {
     func interventionConfirmClicked() { confirmClicked() }
     func interventionRepin() { repinPressed() }
     var interventionDraft: String { field.stringValue }
+    /// The first suggestion's own action, as its button sends it.
+    func interventionSuggest() { suggestionPressed(suggestButtons[0]) }
     /// A keystroke's effect on the field: new text, then the delegate call.
     func interventionType(_ text: String) {
         field.stringValue = text
@@ -497,6 +499,25 @@ let tokenB = String(repeating: "b2", count: 16)
         c.close()
     }
 
+    // A tap, then a real hold inside the double-click interval: the second
+    // press listens too, once, and its release finishes it.
+    do {
+        let hold = LiveHoldControl(title: "누르고 말하기", symbol: nil)
+        hold.frame = NSRect(x: 0, y: 0, width: 120, height: 30)
+        var log: [String] = []
+        hold.onPress = { log.append("press") }; hold.onRelease = { log.append("release") }
+        hold.mouseDown(with: press(.leftMouseDown, on: hold)); hold.mouseUp(with: press(.leftMouseUp, on: hold))
+        hold.mouseDown(with: press(.leftMouseDown, on: hold, clicks: 2))
+        check(hold.isPressed && log == ["press", "release", "press"], "second quick hold listens: \(log)")
+        hold.mouseDown(with: press(.leftMouseDown, on: hold, clicks: 3))
+        check(log == ["press", "release", "press"], "a press already held never starts again: \(log)")
+        hold.mouseUp(with: press(.leftMouseUp, on: hold, clicks: 2))
+        check(!hold.isPressed && log == ["press", "release", "press", "release"], "second hold finishes once: \(log)")
+        hold.isEnabled = false
+        hold.mouseDown(with: press(.leftMouseDown, on: hold, clicks: 2))
+        check(!hold.isPressed && log.count == 4, "disabled hold still refuses")
+    }
+
     // A pointer press takes over from a held space; the space's release
     // no longer finishes it, the pointer's does.
     do {
@@ -524,6 +545,23 @@ let tokenB = String(repeating: "b2", count: 16)
     check(c.interventionHint.contains("Esc") && c.interventionStop.toolTip?.contains("Esc") == true, "Esc hint while key")
     c.interventionPanelKey(false)
     check(!c.interventionHint.contains("Esc"), "Esc hint gone after key loss")
+
+    // A suggestion fills the field while the target app still has the keyboard:
+    // the hint says to click the field before Return, until the text is gone.
+    do {
+        let (h, c) = mounted()
+        h.session.pin()
+        check(!c.interventionHint.contains("Return"), "no Return hint for an empty field")
+        c.interventionSuggest()
+        check(!c.interventionDraft.isEmpty && finals(h) == 0, "suggestion only fills")
+        check(c.interventionHint.contains("입력창 클릭 후 Return"), "filled field asks for a click first: \(c.interventionHint)")
+        c.interventionPanelKey(true)
+        check(!c.interventionHint.contains("클릭"), "no click asked once the panel has the keyboard: \(c.interventionHint)")
+        c.interventionPanelKey(false)
+        c.interventionStopPressed()
+        check(c.interventionDraft.isEmpty && !c.interventionHint.contains("Return"), "cleared field drops the hint: \(c.interventionHint)")
+        c.close()
+    }
 
     var phases: [LiveSession.Phase] = []
     func stopUsable() {

@@ -2725,7 +2725,8 @@ final class LiveHoldControl: LivePointerControl {
     override func viewDidHide() { super.viewDidHide(); cancelPress() }
     override func viewWillMove(toWindow newWindow: NSWindow?) { super.viewWillMove(toWindow: newWindow); cancelPress() }
     override func mouseDown(with event: NSEvent) {
-        guard isEnabled, event.clickCount == 1, !isHiddenOrHasHiddenAncestor else { return }
+        // A quick second press counts too: it only listens, it never approves.
+        guard isEnabled, !isPressed, !isHiddenOrHasHiddenAncestor else { return }
         isPressed = true
         onPress?()
     }
@@ -2958,6 +2959,9 @@ final class LiveConfirmControl: LivePointerControl {
     /// A menu reselect never re-pins or ends work in flight on an open panel.
     nonisolated static func keepsWork(visible: Bool, busy: Bool) -> Bool { visible && busy }
 
+    /// A directive or card is in flight; the menu's stop is usable then.
+    var isBusy: Bool { session?.isBusy == true }
+
     /// Stops everything, releases the target and hides the panel.
     func close() {
         removeWatchers()
@@ -3113,7 +3117,7 @@ final class LiveConfirmControl: LivePointerControl {
             button.controlSize = .small
             button.font = .systemFont(ofSize: 12)
             button.refusesFirstResponder = true
-            button.toolTip = "입력창에 채우기만 해요. Return을 눌러야 전달돼요"
+            button.toolTip = "입력창에 채우기만 해요. 입력창을 클릭한 뒤 Return을 눌러야 전달돼요"
             button.setAccessibilityHelp("입력창에 이 문장을 채웁니다. 보내지는 않습니다.")
         }
         suggestRow.setViews([suggestLead] + suggestButtons, in: .leading)
@@ -3663,7 +3667,11 @@ final class LiveConfirmControl: LivePointerControl {
             let ending = session?.isBusy == true
                 ? (panelKey ? "Esc로 중단" : "중단 버튼으로 멈춰요")
                 : (panelKey ? "지우기나 Esc로 비워요" : "지우기로 패널을 비워요")
+            // Text waits in the field but the target app still has the
+            // keyboard: Return would go there, so ask for the click first.
+            let unsent = session?.isBusy != true && !field.stringValue.isEmpty
             let lead = panelKey ? "빈 입력창에서 스페이스를 길게 눌러 말해요"
+                : unsent ? "입력창 클릭 후 Return을 눌러야 전달돼요"
                 : "입력창 클릭 후 스페이스를 길게 눌러 말해요"
             keyHint.stringValue = lead + " · " + ending
             help = session?.isBusy == true ? "진행 중인 요청을 멈춥니다." : "표시된 내용과 입력을 지웁니다. 이미 보낸 요청은 되돌리지 않아요."
@@ -3816,6 +3824,7 @@ final class LiveConfirmControl: LivePointerControl {
               sender.isEnabled, !sender.isHiddenOrHasHiddenAncestor, Self.suggestions(for: session).contains(sender.title) else { return }
         clearDraft()
         field.stringValue = sender.title
+        updateKeyHint(panelKey: panel?.isKeyWindow == true)
     }
     @objc private func stopPressed() {
         keyTalking = false
