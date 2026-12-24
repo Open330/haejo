@@ -9431,7 +9431,8 @@ if !AXIsProcessTrusted() {
     respond(["type": "error", "error": "accessibility_permission_missing",
              "detail": "System Settings > Privacy & Security > Accessibility "
                        + "(macOS 27: Device Control and Data Access) 에서 "
-                       + "'\(permissionHolderName)' 를 켜주세요"])
+                       + "'\(permissionHolderName)' 를 켜주세요. macOS 27.3부터는 "
+                       + "System & App Protection Override 에서 + 로 추가하고 조작할 앱을 고르세요"])
 }
 
 // MARK: - Socket mode (peer-authenticated)

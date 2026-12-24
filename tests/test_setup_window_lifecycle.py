@@ -147,6 +147,77 @@ class SetupWindowLifecycleTests(unittest.TestCase):
         armGuide(); state = SetupState(); reportDirectory = receiptFolder; returns = testReturns
         finishCheck(receipt, receiptFolder)
         assert(known && state.accessibility && guideClosed() && testReturns == returns + 1)
+        // The per-app pane (macOS 27.3) grants while its sheet still has steps
+        // left: setup waits for the sheet, then returns once.
+        perAppControl = true
+        armGuide(); state = SetupState(); reportDirectory = receiptFolder; returns = testReturns
+        settingsDialogFrames = [CGRect(x: 0, y: 0, width: 459, height: 342)]
+        finishCheck(receipt, receiptFolder)
+        assert(watch != nil && permissionGuideID != nil && testReturns == returns, "Came back over the open sheet")
+        assert(panel.state.stringValue.contains("완료"))
+        // Slow steps (a second password prompt) do not end the wait.
+        watch = PermissionWatch(permission: .control, started: Date(timeIntervalSinceNow: -PermissionWatch.dialogLimit))
+        reportDirectory = receiptFolder; finishCheck(receipt, receiptFolder)
+        assert(watch != nil && testReturns == returns, "The time limit came back over the open sheet")
+        // A dialog under the guide hides it; one beside it does not.
+        panel.setFrameOrigin(.zero); guideMovedByPerson = true
+        let ordersBesideSheet = testPanelOrders
+        placeAccessory()
+        assert(testPanelOrders == ordersBesideSheet, "The guide covered a dialog")
+        settingsDialogFrames = [CGRect(x: 3000, y: 0, width: 459, height: 342)]
+        placeAccessory()
+        assert(testPanelOrders == ordersBesideSheet + 1, "The guide left while its steps go on")
+        guideMovedByPerson = false
+        settingsDialogFrames = []; reportDirectory = receiptFolder; finishCheck(receipt, receiptFolder)
+        assert(guideClosed() && testReturns == returns + 1)
+        // The same through the watch timer itself, well past both limits.
+        let sheet = [CGRect(x: 3000, y: 0, width: 459, height: 342)]
+        func armTimer(granted: Bool, age: TimeInterval) {
+            armGuide(); watchTimer?.invalidate()
+            state = SetupState(); state.accessibility = granted
+            watch = PermissionWatch(permission: .control, started: Date(timeIntervalSinceNow: -age))
+            startWatchTimer()
+        }
+        settingsDialogFrames = sheet; returns = testReturns
+        armTimer(granted: true, age: PermissionWatch.dialogLimit + 60)
+        watchTimer!.fire()
+        assert(watch != nil && testReturns == returns, "A watch tick came back over the open sheet")
+        // Later ticks leave the guide where the person scrolled it.
+        let reviewScreen = panel.reviewScreen
+        panel.reviewScreen = CGRect(x: 0, y: 0, width: 1024, height: 360); panel.fitContent()
+        let clip = panel.scroll.contentView
+        clip.scroll(to: NSPoint(x: 0, y: 60))
+        let scrolled = clip.bounds.origin.y
+        assert(scrolled > 0, "The compact guide did not scroll")
+        watchTimer!.fire(); watchTimer!.fire()
+        assert(clip.bounds.origin.y == scrolled, "A watch tick scrolled the guide back")
+        panel.reviewScreen = reviewScreen
+        // Closing the sheet asks the helper once more; its answer decides.
+        let installedHelper = helper
+        helper = directory.appendingPathComponent("not-installed/Haejo Helper.app")
+        settingsDialogFrames = []; checkInFlight = true; watchTimer!.fire()
+        assert(watch != nil && sheetWasOpen, "An answer from before the sheet closed ended the wait")
+        checkInFlight = false; watchTimer!.fire()
+        assert(watch != nil && testReturns == returns && !state.accessibility, "Closing the sheet kept an old answer")
+        checkInFlight = true; watchTimer!.fire()
+        assert(watch != nil && permissionGuideID != nil, "Time ran out while the last check was running")
+        reportDirectory = receiptFolder; finishCheck(receipt, receiptFolder)
+        assert(guideClosed() && testReturns == returns + 1, "Closing the sheet did not return to setup")
+        // Not granted yet: an open sheet outlasts the usual limit, not its own.
+        settingsDialogFrames = sheet; returns = testReturns
+        armTimer(granted: false, age: PermissionWatch.limit + 1)
+        watchTimer!.fire()
+        assert(watch != nil && permissionGuideID != nil, "The guide left the open sheet at the usual limit")
+        settingsDialogFrames = []; watchTimer!.fire()
+        assert(watch != nil, "The sheet closed without a last look")
+        watchTimer!.fire()
+        assert(guideClosed() && testReturns == returns, "The usual limit no longer ends the wait")
+        settingsDialogFrames = sheet
+        armTimer(granted: false, age: PermissionWatch.dialogLimit + 1)
+        watchTimer!.fire()
+        assert(guideClosed() && testReturns == returns, "The wait for a sheet never ends")
+        settingsDialogFrames = []; helper = installedHelper; notice = nil
+        perAppControl = false; returns = testReturns - 1
         // No watch (a background launch, a refresh, a closed setup window):
         // the same receipt changes the rows and leaves focus where it is.
         reportDirectory = receiptFolder; finishCheck(receipt, receiptFolder)
@@ -310,6 +381,8 @@ class SetupWindowLifecycleTests(unittest.TestCase):
         instrumented = instrumented.replace('        NSApp.activate(ignoringOtherApps: true)', '        // Activation disabled in offscreen fixture.')
         instrumented = instrumented.replace('NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.systempreferences"', 'testSettingsFrontmost')
         instrumented = instrumented.replace('guard let settings = settingsWindowFrame() else {', 'guard let settings = testSettingsWindowFrame() else {')
+        self.assertEqual(1, instrumented.count('_ = settingsWindowFrame()'))
+        instrumented = instrumented.replace('_ = settingsWindowFrame()', '_ = testSettingsWindowFrame()')
         instrumented = instrumented.replace('if !panel.isVisible { panel.orderFrontRegardless() }', 'if !panel.isVisible { testPanelOrders += 1 }')
         for call in ('window.makeKeyAndOrderFront(nil)', 'NSApp.activate(ignoringOtherApps: true)'):
             self.assertIn(call, source.split('func returnToSetup(after permission: Permission) {')[1].split('\n    }')[0])

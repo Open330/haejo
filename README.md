@@ -138,7 +138,7 @@ A separate development test completed ten jobs with zero replay-time model calls
 
 1. [Download the notarized DMG](https://github.com/Open330/haejo/releases/download/v1.0.8/Haejo-1.0.8-arm64.dmg) ([release notes and validation](https://github.com/Open330/haejo/releases/tag/v1.0.8)).
 2. Open it, drag `Haejo.app` into `Applications`, then open Haejo from `Applications`.
-3. In **1. Mac permissions**, press **Open Settings** and allow app control for **Haejo Helper** (screen recording for **Haejo** is optional).
+3. In **1. Mac permissions**, press **Open Settings** and allow app control for **Haejo Helper** (screen recording for **Haejo** is optional). On macOS 27.3 or later, you also choose which apps Haejo may control; add **TextEdit** for the first task ([steps](docs/permission-onboarding.md#macos-273-이상-앱-조작-권한), Korean).
 4. Opening the app already linked the `haejo` command and skill for Claude Code and Codex (**2. Connect agent** shows it; press it again after moving the app).
 5. **3. First task** opens a fresh Claude Code or Codex conversation. Look for a new TextEdit document with the welcome text. This task checks the text in the open document. For a task that needs a file, ask for the full destination path and verify the saved file separately.
 

@@ -91,8 +91,10 @@ final class CenteredClipView: NSClipView {
 /// The helper's icon, draggable as its file URL into a System Settings list.
 final class HelperIcon: NSImageView, NSDraggingSource {
     var helperURL: URL?
+    /// Off where System Settings takes no dropped app.
+    var draggable = true { didSet { window?.invalidateCursorRects(for: self) } }
     override func mouseDown(with event: NSEvent) {
-        guard let item = draggingItem() else { return }
+        guard draggable, let item = draggingItem() else { return }
         beginDraggingSession(with: [item], event: event, source: self)
     }
     func draggingItem() -> NSDraggingItem? {
@@ -102,7 +104,7 @@ final class HelperIcon: NSImageView, NSDraggingSource {
         return item
     }
     func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation { .copy }
-    override func resetCursorRects() { addCursorRect(bounds, cursor: .openHand) }
+    override func resetCursorRects() { if draggable { addCursorRect(bounds, cursor: .openHand) } }
 }
 
 func label(_ text: String, size: CGFloat, weight: NSFont.Weight = .regular,
@@ -183,7 +185,7 @@ final class PermissionRow: SurfaceStack {
     }
     func showApp(_ app: URL) {
         detail.stringValue = "허용할 앱: " + permissionAppName(app)
-        detail.toolTip = permission.location
+        detail.toolTip = permission.location()
     }
     required init?(coder: NSCoder) { nil }
 
@@ -214,7 +216,8 @@ final class PermissionRow: SurfaceStack {
     }
 }
 
-/// The small window beside System Settings: drag this, flip that switch.
+/// The small window beside System Settings: drag this, flip that switch — or,
+/// from macOS 27.3, add this app with + and pick the apps it may control.
 final class AccessoryPanel: NSPanel {
     let heading = label("", size: 15, weight: .semibold, width: 268)
     let state = label("", size: 12, color: mutedText, width: 268)
@@ -226,7 +229,10 @@ final class AccessoryPanel: NSPanel {
     let dropArrow = NSImageView()
     var dropHeight: NSLayoutConstraint!
     let dropWhere = label("", size: 12, width: 204)
-    let dropHint = label("앱 이름과 스위치가 줄지어 있는 목록의 빈 곳이나 행 사이에 놓으세요.", size: 11, color: mutedText, width: 204)
+    let dropHint = label("", size: 11, color: mutedText, width: 204)
+    let source = label("", size: 13, weight: .semibold, width: 268)
+    let fallback = label("", size: 12, color: mutedText, width: 268)
+    private var helpTitle = ""
     var document: DocumentStack!
     var scroll: NSScrollView!
     var reviewScreen: CGRect?
@@ -249,10 +255,7 @@ final class AccessoryPanel: NSPanel {
         icon.imageScaling = .scaleProportionallyUpOrDown
         icon.widthAnchor.constraint(equalToConstant: 80).isActive = true
         icon.heightAnchor.constraint(equalToConstant: 80).isActive = true
-        icon.setAccessibilityLabel("Haejo 권한용 앱. 이 아이콘을 설정 창의 앱 목록으로 끌어다 놓으세요.")
-        icon.toolTip = "이 아이콘을 누른 채 설정 창의 앱 목록으로 옮긴 뒤 놓으세요."
         name.alignment = .center
-        let source = label("1. 이 앱 아이콘을 끌어오세요", size: 13, weight: .semibold, width: 268)
         source.alignment = .center
         dropArrow.image = symbol("arrow.left", coral, size: 24)
         dropArrow.widthAnchor.constraint(equalToConstant: 24).isActive = true
@@ -268,7 +271,7 @@ final class AccessoryPanel: NSPanel {
         dropBox.layer?.cornerRadius = 10
         dropBox.fill = adaptive(NSColor(srgbRed: 1, green: 0.94, blue: 0.89, alpha: 1),
                                 NSColor(srgbRed: 0.25, green: 0.17, blue: 0.12, alpha: 1))
-        helpButton = NSButton(title: "드래그가 안 되나요? 다른 방법 보기", target: nil, action: nil)
+        helpButton = NSButton(title: "", target: nil, action: nil)
         helpButton.target = self; helpButton.action = #selector(toggleHelp)
         helpButton.bezelStyle = .rounded
         let reveal = NSButton(title: "Finder에서 이 앱 보기", target: nil, action: nil)
@@ -277,8 +280,6 @@ final class AccessoryPanel: NSPanel {
         let copy = NSButton(title: "이 앱 위치 복사", target: nil, action: nil)
         copy.target = self; copy.action = #selector(copyHelperPath)
         copy.bezelStyle = .rounded
-        let fallback = label("Finder에서 선택된 앱을 끌어다 놓아도 됩니다.\n+ 버튼을 쓸 때는 ‘이 앱 위치 복사’를 누르고, 파일 선택 창에서 Shift + Command + G를 누른 다음 Command + V → Return으로 이동해 ‘열기’를 누르세요.",
-                             size: 12, color: mutedText, width: 268)
         let approval = label("암호나 Touch ID를 요청하면 Mac 로그인에 쓰는 방법으로 승인하세요. macOS가 앱 재시작을 요청하면 안내를 따라 주세요.", size: 11, color: mutedText, width: 268)
         heading.alignment = .center; state.alignment = .center
         alternative = NSStackView(views: [reveal, copy, fallback])
@@ -302,7 +303,7 @@ final class AccessoryPanel: NSPanel {
     }
     @objc func toggleHelp() {
         alternative.isHidden.toggle()
-        helpButton.title = alternative.isHidden ? "드래그가 안 되나요? 다른 방법 보기" : "다른 방법 접기"
+        helpButton.title = alternative.isHidden ? helpTitle : "다른 방법 접기"
         fitContent()
     }
     func fitContent() {
@@ -338,27 +339,55 @@ final class AccessoryPanel: NSPanel {
     func pointTowardSettings(_ frame: CGRect) {
         let direction = frame.midX < self.frame.midX ? "arrow.left" : "arrow.right"
         dropArrow.image = symbol(direction, coral, size: 24)
-        dropArrow.setAccessibilityLabel("옆의 시스템 설정 창에 있는 앱 목록으로 옮기세요")
+        dropArrow.setAccessibilityLabel("옆의 시스템 설정 창에서 진행하세요")
     }
-    func show(for permission: Permission, app: URL) {
+    /// The grant registered, but the sheet that chooses the apps is still open.
+    func showGrantedInSheet() {
+        // Asked on every watch tick; fitting again would scroll the steps away.
+        let text = "앱이 추가됐어요. 3번까지 마치고 ‘완료’를 누르면 Haejo로 돌아갑니다."
+        guard state.stringValue != text else { return }
+        state.stringValue = text
+        fitContent()
+    }
+    func show(for permission: Permission, app: URL, perApp: Bool) {
+        let choosing = permission == .control && perApp
         self.app = app
         icon.helperURL = app
         icon.image = NSWorkspace.shared.icon(forFile: app.path)
-        icon.setAccessibilityLabel("\(permissionAppName(app)). 이 아이콘을 옆 시스템 설정 창의 앱 목록으로 끌어다 놓으세요.")
+        icon.draggable = !choosing
+        icon.setAccessibilityLabel(choosing
+            ? "\(permissionAppName(app)). 시스템 설정의 + 메뉴에서 이 이름을 고르세요."
+            : "\(permissionAppName(app)). 이 아이콘을 옆 시스템 설정 창의 앱 목록으로 끌어다 놓으세요.")
+        icon.toolTip = choosing ? nil : "이 아이콘을 누른 채 설정 창의 앱 목록으로 옮긴 뒤 놓으세요."
+        source.stringValue = choosing ? "1. 목록 아래 +를 누르고 이 앱을 고르세요" : "1. 이 앱 아이콘을 끌어오세요"
         name.stringValue = permissionAppName(app)
-        identity.stringValue = permission == .control
+        identity.stringValue = choosing
+            ? "+ 메뉴의 ‘최근 요청(Recently Requested)’ 아래에 있어요."
+            : permission == .control
             ? "Haejo의 앱 조작 도우미입니다. 아래 앱 이름을 설정 목록에서 찾아 허용하세요."
             : "이 Haejo 앱에 화면 기록을 허용합니다. 같은 앱이 있으면 스위치만 켜세요."
-        dropWhere.stringValue = permission == .screen
+        dropWhere.stringValue = choosing
+            ? "2. ‘앱 선택(Choose Apps)’을 누르고, 새 창의 +로 Haejo가 조작할 앱을 추가하세요."
+            : permission == .screen
             ? "2. 옆의 ‘시스템 설정’ 창\n위쪽 ‘화면 및 시스템 오디오 기록’의 앱 목록 안에 놓으세요."
             : "2. 옆의 ‘시스템 설정’ 창\n‘손쉬운 사용 / Device Control and Data Access’의 앱 목록 안에 놓으세요."
-        dropWhere.invalidateIntrinsicContentSize()
+        dropHint.stringValue = choosing
+            ? "첫 작업에는 텍스트 편집기(TextEdit)가 필요해요. 앱을 하나도 추가하지 않고 닫으면 권한이 켜지지 않아요."
+            : "앱 이름과 스위치가 줄지어 있는 목록의 빈 곳이나 행 사이에 놓으세요."
+        dropWhere.invalidateIntrinsicContentSize(); dropHint.invalidateIntrinsicContentSize()
         dropHeight.constant = dropWhere.fittingSize.height + dropHint.fittingSize.height + 30
-        steps.stringValue = "3. ‘\(permissionAppName(app))’ 옆 스위치를 켜세요."
+        steps.stringValue = choosing
+            ? "3. 앱 옆 ‘먼저 물어보기(Ask First)’를 ‘항상(Always)’으로 바꾸고 ‘완료(Done)’를 누르세요. 그대로 두면 macOS가 다시 물을 때 작업이 멈춰요."
+            : "3. ‘\(permissionAppName(app))’ 옆 스위치를 켜세요."
+        fallback.stringValue = (choosing
+            ? "+ 메뉴에서 ‘앱 선택…(Choose App…)’을 누르세요. 먼저 ‘이 앱 위치 복사’를 누르고, "
+            : "Finder에서 선택된 앱을 끌어다 놓아도 됩니다.\n+ 버튼을 쓸 때는 ‘이 앱 위치 복사’를 누르고, ")
+            + "파일 선택 창에서 Shift + Command + G를 누른 다음 Command + V → Return으로 이동해 ‘\(choosing ? "추가" : "열기")’를 누르세요."
+        helpTitle = choosing ? "메뉴에 없나요? 다른 방법 보기" : "드래그가 안 되나요? 다른 방법 보기"
         heading.stringValue = "\(permission.title) 권한 켜기"
-        state.stringValue = "스위치가 켜지면 자동으로 확인합니다."
+        state.stringValue = choosing ? "앱을 추가하면 자동으로 확인합니다." : "스위치가 켜지면 자동으로 확인합니다."
         alternative.isHidden = true
-        helpButton.title = "드래그가 안 되나요? 다른 방법 보기"
+        helpButton.title = helpTitle
         fitContent()
         state.textColor = mutedText
     }
@@ -449,6 +478,10 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var settingsWindowSeen = false
     // Set when the person drags the guide; it then stays where they put it.
     var guideMovedByPerson = false
+    /// Dialogs open over System Settings' main window (Cocoa coordinates).
+    var settingsDialogFrames: [CGRect] = []
+    var perAppControl = controlIsPerApp()
+    var sheetWasOpen = false
     var resume = SetupResume(marker: FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/Haejo/resume-setup"))
     var resumeDisarmID: UUID?
@@ -901,7 +934,7 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
         settingsWindowSeen = false
         guideMovedByPerson = false
         if !NSWorkspace.shared.open(permission.settingsURL) { notice = settingsWaitHint }
-        panel.show(for: permission, app: appFor(permission))
+        panel.show(for: permission, app: appFor(permission), perApp: perAppControl)
         permissionGuideID = UUID()
         watch = PermissionWatch(permission: permission, started: Date())
         // macOS may quit the app whose screen capture switch changes.
@@ -917,9 +950,34 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
         watchTimer?.invalidate()
         watchTimer = Timer.scheduledTimer(withTimeInterval: PermissionWatch.interval, repeats: true) { [weak self] _ in
             guard let self, let watch = self.watch else { return }
-            if watch.shouldContinue(at: Date(), state: self.state) { self.check() }
+            let dialogOpen = self.perAppControl && watch.permission == .control && self.settingsDialogOpen()
+            // What the person did last in the sheet counts: when it closes, look
+            // once more before saying it was allowed or that time ran out.
+            if dialogOpen { self.sheetWasOpen = true }
+            else if self.sheetWasOpen {
+                if !self.checkInFlight { self.sheetWasOpen = false; self.check() }
+                return
+            }
+            if watch.shouldContinue(at: Date(), state: self.state, dialogOpen: dialogOpen) { self.check() }
+            else if self.state.granted(watch.permission), self.holdForSheet(watch) { return }
+            else if self.checkInFlight { return }  // its own deadline is 10 s
             else { self.endWatch(granted: self.state.granted(watch.permission)) }
         }
+    }
+
+    /// Coming back early would cover the sheet the person is still working in.
+    /// If they opened Haejo themselves, there is nothing to wait for.
+    func holdForSheet(_ watch: PermissionWatch) -> Bool {
+        guard !NSApp.isActive, watch.shouldHold(perApp: perAppControl, dialogOpen: settingsDialogOpen()) else { return false }
+        panel.showGrantedInSheet()
+        return true
+    }
+
+    /// Read afresh: the guide stops tracking while another app is in front,
+    /// and Settings may have quit since.
+    func settingsDialogOpen() -> Bool {
+        _ = settingsWindowFrame()
+        return !settingsDialogFrames.isEmpty
     }
 
     func placeAccessory() {
@@ -944,6 +1002,7 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
             panel.setFrameOrigin(accessoryOrigin(settings: settings, panel: panel.frame.size, screen: screen))
         }
         panel.pointTowardSettings(settings)
+        if guideCovers(panel.frame, dialogs: settingsDialogFrames) { panel.orderOut(nil); return }
         if !panel.isVisible { panel.orderFrontRegardless() }
     }
 
@@ -951,6 +1010,7 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// Bounds and
     /// owner need no Screen Recording grant; window titles would.
     func settingsWindowFrame() -> CGRect? {
+        settingsDialogFrames = []
         guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.systempreferences").first,
               let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
                 as? [[String: Any]],
@@ -965,8 +1025,8 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         guard let selected = settingsMainWindow(candidates, anchoredID: settingsAnchorID) else { return nil }
         settingsAnchorID = selected.id
-        // Hidden while a password sheet is up, so the guide never covers it.
-        if settingsModalOpen(candidates) { return nil }
+        settingsDialogFrames = settingsDialogs(candidates, main: selected.id)
+            .map { cocoaRect(fromWindowList: $0, primaryHeight: primary) }
         return cocoaRect(fromWindowList: selected.bounds, primaryHeight: primary)
     }
 
@@ -976,7 +1036,7 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
         permissionGuideID = nil
         watchTimer?.invalidate(); watchTimer = nil; watch = nil
         placeTimer?.invalidate(); placeTimer = nil
-        settingsAnchorID = nil; settingsWindowSeen = false
+        settingsAnchorID = nil; settingsWindowSeen = false; settingsDialogFrames = []; sheetWasOpen = false
         panel.orderOut(nil)
     }
 
@@ -1061,7 +1121,10 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
         checkInFlight = false
         known = state.refresh(data, expected: "open330.haejo.helper")
         notice = known ? nil : "권한 상태를 확인하지 못했어요. ‘상태 새로고침’을 눌러 다시 확인하세요. 계속 실패하면 Haejo를 닫고 다시 열어 주세요."
-        if let watching = watch, state.granted(watching.permission) { endWatch(granted: true); return }
+        if let watching = watch, state.granted(watching.permission) {
+            if holdForSheet(watching) { render() } else { endWatch(granted: true) }
+            return
+        }
         render()
     }
 
@@ -1365,7 +1428,10 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
         state = snapshotState; known = true
         permissionDetails = CommandLine.arguments.contains("--permission-details")
         let permission = waiting ?? state.nextNeeded ?? .control
-        panel.show(for: permission, app: appFor(permission))
+        if let i = CommandLine.arguments.firstIndex(of: "--control-pane"), i + 1 < CommandLine.arguments.count {
+            perAppControl = CommandLine.arguments[i + 1] == "per-app"
+        }
+        panel.show(for: permission, app: appFor(permission), perApp: perAppControl)
         if let waiting { watch = PermissionWatch(permission: waiting, started: Date()) }
         if CommandLine.arguments.contains("--show-help") { panel.toggleHelp() }
         if CommandLine.arguments.contains("--check-failed") {

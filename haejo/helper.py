@@ -655,7 +655,8 @@ class HelperDriver:
                 raise HelperUnavailable(
                     "도우미에 접근성 권한이 없습니다 — 시스템 설정 > 개인정보 보호 및 "
                     "보안 > 손쉬운 사용 에서 'Haejo Helper' 를 켜주세요 "
-                    "(macOS 27 에서는 'Device Control and Data Access')")
+                    "(macOS 27 에서는 'Device Control and Data Access', 27.3 부터는 "
+                    "'System & App Protection Override' 에서 + 로 추가하고 조작할 앱을 고르세요)")
             from .helper_identity import parse_helper_identity, HelperIdentityError
             try:
                 self.helper_process_identity = parse_helper_identity(pong.get('helper_process'), pong.get('helper_peer'))
