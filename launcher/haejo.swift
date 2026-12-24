@@ -1016,6 +1016,8 @@ atexit { unlink(rendezvousPath); rmdir(runDir) }
 // the helper's place, and only the peer check stood between us and it.
 
 var helperRunning: NSRunningApplication?
+/// Entered while LaunchServices is opening the helper and `helperRunning` is not known yet.
+let helperOpening = DispatchGroup()
 
 /// The listening end of the rendezvous, bound before anything is launched.
 @Sendable func openRendezvous() -> Int32? {
@@ -1112,12 +1114,15 @@ var helperRunning: NSRunningApplication?
         return nil
     }
     defer { close(listener) }
-    guard let app = launchHelper() else {
+    helperOpening.enter()
+    let opened = launchHelper()
+    helperRunning = opened
+    helperOpening.leave()
+    guard let app = opened else {
         FileHandle.standardError.write(Data(
             "haejo: \(helperApp.path) 을 열지 못했습니다\n".utf8))
         return nil
     }
-    helperRunning = app
     guard let conn = acceptWithin(listener, seconds: 20) else {
         app.forceTerminate()
         helperRunning = nil
@@ -1186,6 +1191,13 @@ if let liveDirective {
                              helperPeer: { fd in
                                  peerToken(fd).map { ["pid": Int($0.val.5), "pid_version": Int($0.val.7)] as [String: Any] }
                              })
+    // Ended while the helper was still being opened: wait briefly to learn
+    // which one it is, or it would stay until its own rendezvous times out.
+    // Short, because the menu kills this launcher two seconds after a stop.
+    let openingEnds = ProcessInfo.processInfo.systemUptime + 1
+    while helperOpening.wait(timeout: .now()) == .timedOut, ProcessInfo.processInfo.systemUptime < openingEnds {
+        _ = CFRunLoopRunInMode(CFRunLoopMode.defaultMode, 0.05, false)
+    }
     if let app = helperRunning, !app.isTerminated {
         app.terminate()
         let deadline = ProcessInfo.processInfo.systemUptime + 2
