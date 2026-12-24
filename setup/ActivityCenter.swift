@@ -1965,9 +1965,12 @@ final class FlowLibraryPage: NSObject, NSTableViewDataSource, NSTableViewDelegat
         NSWorkspace.shared.openApplication(at:failedApp, configuration:NSWorkspace.OpenConfiguration())
     }
 
+    /// A refused run has no log of its own: this is the last one that started.
+    let failureLogTitle = "마지막으로 실행한 기록"
+
     @objc func showFailureLog() {
         guard let failure, let window else { return }
-        let alert = NSAlert(); alert.messageText = "이번 실행의 자세한 기록"
+        let alert = NSAlert(); alert.messageText = failureLogTitle
         alert.informativeText = "화면에서 읽은 글자가 들어 있을 수 있으니, 복사해 보내기 전에 확인하세요."
         let scroll = NSScrollView(frame:NSRect(x:0,y:0,width:460,height:220)); scroll.hasVerticalScroller = true; scroll.borderType = .bezelBorder
         let text = NSTextView(frame:NSRect(origin:.zero,size:scroll.contentSize)); text.isEditable = false
@@ -2107,7 +2110,10 @@ final class FlowLibraryPage: NSObject, NSTableViewDataSource, NSTableViewDelegat
         // Under another message ("삭제했어요", a run that ended meanwhile) the
         // warning is added, never dropped: 실행 is one click away.
         if switched, let left = unchecked[flow.name], failure?.name != flow.name {
-            say((status.stringValue.isEmpty ? "" : status.stringValue + "\n") + left.message, failure:left)
+            let earlier = status.stringValue
+            say((earlier.isEmpty ? "" : earlier + "\n") + left.message, failure:left)
+            // Two messages do not fit the limit for one.
+            if !earlier.isEmpty { status.maximumNumberOfLines = 0 }
         }
     }
 

@@ -654,6 +654,7 @@ run("throws"); check(page.status.stringValue.contains("앞선 실행에서"),"a 
 // The check before a run refuses it: nothing runs, and the warning stays.
 let before=ran; locked=true; run("ok"); locked=false
 check(ran==before && page.status.stringValue.contains("잠겨") && page.status.stringValue.contains("앞선 실행에서") && key("open-app")=="\r" && shown("failure-log"),"a refused run keeps the warning and its buttons")
+check(page.failureLogTitle=="마지막으로 실행한 기록","the log is the last run's, not the refused one's")
 pick("two"); pick("one"); check(page.status.stringValue.contains("앞선 실행에서"),"and it is there on return")
 page.rename("one", to:"uno"); pump { page.status.stringValue.contains("바꿨어요") && !page.busy }; check(page.unchecked["uno"] != nil && page.unchecked["one"]==nil,"renaming keeps the warning")
 page.rename("uno", to:"one"); pump { page.current?.name=="one" && !page.busy }
@@ -673,6 +674,10 @@ for m in ["safe","sent"] {
   check(page.status.stringValue.hasPrefix("two 실패") && key("run")=="" && key("open-app")=="","late failure names its flow")
 }
 pick("two"); warned("the late failure is still there")
+// Its guidance and this flow's own warning are both read whole.
+pick("one"); run("bare"); check(page.status.maximumNumberOfLines==4,"raw output is cut")
+pick("two"); mode="sent"; page.runFlow(); pick("one")
+check(page.status.stringValue.hasPrefix("two 실패") && page.status.stringValue.contains("Traceback") && page.status.maximumNumberOfLines==0,"two messages are not cut")
 print("flow-failure-pass")
 ''')
             built = subprocess.run(['swiftc', 'ActivityCenter.swift', 'main.swift', '-o', 'check'], cwd=folder, capture_output=True, text=True, timeout=180)
