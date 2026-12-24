@@ -343,7 +343,10 @@ final class AccessoryPanel: NSPanel {
     }
     /// The grant registered, but the sheet that chooses the apps is still open.
     func showGrantedInSheet() {
-        state.stringValue = "앱이 추가됐어요. 3번까지 마치고 ‘완료’를 누르면 Haejo로 돌아갑니다."
+        // Asked on every watch tick; fitting again would scroll the steps away.
+        let text = "앱이 추가됐어요. 3번까지 마치고 ‘완료’를 누르면 Haejo로 돌아갑니다."
+        guard state.stringValue != text else { return }
+        state.stringValue = text
         fitContent()
     }
     func show(for permission: Permission, app: URL, perApp: Bool) {

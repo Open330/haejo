@@ -178,7 +178,7 @@ Haejo는 실행할 때 대상을 새 관찰에서 찾고 결과 조건을 검사
 
 1. [공증된 DMG 다운로드](https://github.com/Open330/haejo/releases/download/v1.0.8/Haejo-1.0.8-arm64.dmg) ([릴리스 안내와 검증 결과](https://github.com/Open330/haejo/releases/tag/v1.0.8))
 2. DMG를 열어 `Haejo.app`을 `Applications`로 끌어다 놓고, `Applications`에서 Haejo를 엽니다.
-3. **1. Mac 권한**에서 **설정 열기**를 눌러 앱 조작을 **Haejo Helper**에 허용합니다(화면 기록은 **Haejo**에, 선택).
+3. **1. Mac 권한**에서 **설정 열기**를 눌러 앱 조작을 **Haejo Helper**에 허용합니다(화면 기록은 **Haejo**에, 선택). macOS 27.3 이상에서는 Haejo가 조작할 앱도 고릅니다. 첫 작업에는 **텍스트 편집기(TextEdit)**를 추가하세요([순서](docs/permission-onboarding.md#macos-273-이상-앱-조작-권한)).
 4. 앱을 열면 Claude Code·Codex에 `haejo` 명령과 스킬이 바로 연결됩니다(**2. 에이전트 연결**에서 확인하고, 앱을 옮긴 뒤에는 다시 누르세요).
 5. **3. 첫 작업**을 누르면 새 Claude Code·Codex 대화가 TextEdit에 환영 메모를 만듭니다. 새 문서에 환영 문구가 표시되는지 확인하세요. 파일이 필요한 업무라면 전체 저장 경로를 지정하고 디스크에 저장된 결과를 별도로 확인하세요.
 

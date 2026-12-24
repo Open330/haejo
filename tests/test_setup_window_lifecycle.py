@@ -170,6 +170,44 @@ class SetupWindowLifecycleTests(unittest.TestCase):
         guideMovedByPerson = false
         settingsDialogFrames = []; reportDirectory = receiptFolder; finishCheck(receipt, receiptFolder)
         assert(guideClosed() && testReturns == returns + 1)
+        // The same through the watch timer itself, well past both limits.
+        let sheet = [CGRect(x: 3000, y: 0, width: 459, height: 342)]
+        func armTimer(granted: Bool, age: TimeInterval) {
+            armGuide(); watchTimer?.invalidate()
+            state = SetupState(); state.accessibility = granted
+            watch = PermissionWatch(permission: .control, started: Date(timeIntervalSinceNow: -age))
+            startWatchTimer()
+        }
+        settingsDialogFrames = sheet; returns = testReturns
+        armTimer(granted: true, age: PermissionWatch.dialogLimit + 60)
+        watchTimer!.fire()
+        assert(watch != nil && testReturns == returns, "A watch tick came back over the open sheet")
+        // Later ticks leave the guide where the person scrolled it.
+        let reviewScreen = panel.reviewScreen
+        panel.reviewScreen = CGRect(x: 0, y: 0, width: 1024, height: 360); panel.fitContent()
+        let clip = panel.scroll.contentView
+        clip.scroll(to: NSPoint(x: 0, y: 60))
+        let scrolled = clip.bounds.origin.y
+        assert(scrolled > 0, "The compact guide did not scroll")
+        watchTimer!.fire(); watchTimer!.fire()
+        assert(clip.bounds.origin.y == scrolled, "A watch tick scrolled the guide back")
+        panel.reviewScreen = reviewScreen
+        settingsDialogFrames = []; watchTimer!.fire()
+        assert(guideClosed() && testReturns == returns + 1, "Closing the sheet did not return to setup")
+        // Not granted yet: an open sheet outlasts the usual limit, not its own.
+        let installedHelper = helper
+        helper = directory.appendingPathComponent("not-installed/Haejo Helper.app")
+        settingsDialogFrames = sheet; returns = testReturns
+        armTimer(granted: false, age: PermissionWatch.limit + 1)
+        watchTimer!.fire()
+        assert(watch != nil && permissionGuideID != nil, "The guide left the open sheet at the usual limit")
+        settingsDialogFrames = []; watchTimer!.fire()
+        assert(guideClosed() && testReturns == returns, "The usual limit no longer ends the wait")
+        settingsDialogFrames = sheet
+        armTimer(granted: false, age: PermissionWatch.dialogLimit + 1)
+        watchTimer!.fire()
+        assert(guideClosed() && testReturns == returns, "The wait for a sheet never ends")
+        settingsDialogFrames = []; helper = installedHelper; notice = nil
         perAppControl = false; returns = testReturns - 1
         // No watch (a background launch, a refresh, a closed setup window):
         // the same receipt changes the rows and leaves focus where it is.

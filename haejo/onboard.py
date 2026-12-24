@@ -47,9 +47,10 @@ def check_all() -> list[Check]:
         # macOS 27 renamed this pane: Privacy & Security > Accessibility is now
         # "Device Control and Data Access". The deep link below still resolves,
         # but a person reading only the old name cannot find it (measured on
-        # 26A428), so both are said.
-        Check("accessibility", ax, "앱 조작 권한(손쉬운 사용 / Device Control and Data Access)",
-              "목록에서 이 앱을 켜주세요. 그러면 버튼을 대신 눌러드릴 수 있어요.",
+        # 26A428), so both are said. 27.3 renamed it again and replaced the
+        # switch with a list of apps the person picks.
+        Check("accessibility", ax, "앱 조작 권한(손쉬운 사용 / Device Control and Data Access / System & App Protection Override)",
+              "목록에서 이 앱을 켜주세요(macOS 27.3부터는 + 로 추가하고 조작할 앱을 고릅니다). 그러면 버튼을 대신 눌러드릴 수 있어요.",
               "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"),
         Check("screen_recording", sr, "화면 읽기 권한(화면 기록)",
               "목록에서 이 앱을 켜주세요. 스크린샷이 필요한 앱에서만 씁니다.",
@@ -365,6 +366,7 @@ def run_helper_onboarding(narrate=print, *, interactive=True, status=None) -> bo
     narrate("   이전 버전에서 허용했더라도, 지금 표시된 앱의 권한을 다시 확인해 주세요.")
     narrate("   시스템 설정 > 개인정보 보호 및 보안 > 손쉬운 사용 에서 켜주세요.")
     narrate("   (macOS 27 에서는 같은 자리가 'Device Control and Data Access' 입니다.)")
+    narrate("   (macOS 27.3 부터는 'System & App Protection Override' 입니다. 스위치 대신 + 로 추가하고 조작할 앱을 고릅니다.)")
     if st.get("why"):
         narrate(f"   ({st['why'].splitlines()[0]})")
     if interactive:
