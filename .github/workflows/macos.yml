@@ -18,8 +18,9 @@ jobs:
   unit:
     # Native tests needing a signing identity or an interactive GUI still skip.
     # Install the Chromium revision from the lockfile for browser regression tests.
-    runs-on: macos-latest
-    timeout-minutes: 30
+    # Haejo Live compiles against the macOS 27 SDK, which macos-latest (macOS 26) lacks.
+    runs-on: xcode-27
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: astral-sh/setup-uv@v10.2.0

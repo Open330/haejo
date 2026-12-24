@@ -23,6 +23,7 @@ from pathlib import Path, PurePosixPath
 import plistlib
 import re
 import subprocess
+import tomllib
 
 import build_standalone_preview as preview
 
@@ -280,8 +281,29 @@ def require_minimum_macos(app):
     return target
 
 
+def require_no_live(environ=None):
+    """Haejo Live is an internal opt-in; a public distribution never carries it."""
+    if preview.live_mode(environ):
+        raise RuntimeError(preview.LIVE_SWITCH+'=1 is for internal standalone previews; '
+                           'public distributions never include Haejo Live')
+    return False
+
+
+def require_public_tag(tag):
+    """A public tag is this source's own version: 1.0.9 -> v1.0.9, 1.0.9rc4 -> v1.0.9-rc.4."""
+    version,number=release_version(tag)
+    if '-preview.' in tag:
+        raise ValueError('preview tags are for Haejo Live previews; use build_live_preview.py')
+    with (ROOT/'pyproject.toml').open('rb') as stream:
+        project=tomllib.load(stream)['project']['version']
+    if project!=(version+'rc'+number if number else version):
+        raise ValueError(f'tag {tag} does not match version {project} in pyproject.toml')
+    return version,number
+
+
 def build(output,identity,tag,*,baseline=None,initial_distribution=False,removal_allowlist=None):
-    version,preview_number=release_version(tag)
+    require_no_live()
+    version,rc_number=require_public_tag(tag)
     before=committed_sources()
     source_packages=require_release_environment()
     previous=read_baseline(baseline,initial_distribution=initial_distribution)
@@ -293,7 +315,7 @@ def build(output,identity,tag,*,baseline=None,initial_distribution=False,removal
     for script in ('helper/build.sh','helper/bundle.sh'):
         subprocess.run(['bash',str(ROOT/script)],cwd=ROOT,env=environment,check=True,capture_output=True)
     output=Path(output).absolute()
-    report=preview.build(output,identity)
+    report=preview.build(output,identity,live=False)
     inventory=app_inventory(output)
     omitted={name for name,version in source_packages.items() if inventory['distributions'].get(name)!=version}
     if omitted:
@@ -308,8 +330,8 @@ def build(output,identity,tag,*,baseline=None,initial_distribution=False,removal
     info_path=output/'Contents/Info.plist'
     info=plistlib.loads(info_path.read_bytes())
     info.update(CFBundleShortVersionString=version,
-                CFBundleVersion=preview_number or subprocess.check_output(['git','rev-list','--count','HEAD'],cwd=ROOT,text=True).strip(),
-                HaejoReleaseTag=tag,HaejoBuildVariant=tag.split('-',1)[1] if preview_number else 'release',
+                CFBundleVersion=rc_number or subprocess.check_output(['git','rev-list','--count','HEAD'],cwd=ROOT,text=True).strip(),
+                HaejoReleaseTag=tag,HaejoBuildVariant=tag.split('-',1)[1] if rc_number else 'release',
                 HaejoSourceCommit=before['workspace_commit'],HaejoOnboardingSourceDigest=before['digest'])
     info_path.write_bytes(plistlib.dumps(info))
 
@@ -333,6 +355,7 @@ def build(output,identity,tag,*,baseline=None,initial_distribution=False,removal
                             (output,'open330.haejo.app')):
         sign(path,identifier)
     subprocess.run(['codesign','--verify','--deep','--strict',str(output)],check=True,capture_output=True)
+    audio=preview.require_audio_policy(output,False)
     if before != committed_sources():
         raise RuntimeError('source tree changed during distribution build')
     site=next((runtime/'.venv/lib').glob('python*/site-packages'))
@@ -347,7 +370,7 @@ def build(output,identity,tag,*,baseline=None,initial_distribution=False,removal
             'source_digest':before['digest'],'all_inputs_match_commit':True,
             'signed_with_timestamp':True,'minimum_macos':macos_target,'native_runtime_files_timestamped':len(native),
             'all_packaged_macho_timestamped':True,'packaged_macho_count':len(all_native),
-            'private_paths_absent':True,'scanned_files':scanned,
+            'private_paths_absent':True,'scanned_files':scanned,'audio_policy':audio,
             'release_extras_verified':list(RELEASE_EXTRA_NAMES),'distribution_inventory':inventory,
             'inventory_compatibility':compatibility}
 
@@ -362,6 +385,10 @@ if __name__=='__main__':
     parser.add_argument('--initial-distribution',action='store_true',help='explicitly establish the first inventory without a previous release')
     parser.add_argument('--removal-allowlist',type=Path,help='JSON distributions/native_paths maps of exact removed names to reasons')
     args=parser.parse_args()
+    try:
+        require_no_live()
+        require_public_tag(args.tag)
+    except (RuntimeError,ValueError) as error:parser.error(str(error))
     fd=os.open(args.report,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
     with os.fdopen(fd,'w') as stream:
         try:

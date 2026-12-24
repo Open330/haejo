@@ -98,6 +98,7 @@ class RawByteDigestTests(unittest.TestCase):
                         contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
                     self.assertEqual(2, cli.main(['run', str(path), '--flow-sha256', given]))
                 self.assertEqual(changed, 'flow_changed' in err.getvalue())
+                self.assertEqual(changed, '다시 실행해도 돼요' in err.getvalue())
             self.assertEqual([text], seen)
 
             # The raw-byte digest a reviewer holds is the one flows set accepts.

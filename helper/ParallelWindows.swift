@@ -40,6 +40,16 @@ func parallelRefusal(_ code: String) -> [String:Any] {
 func windowScopePointerRefusal() -> [String:Any]? {
     ParallelWindowState.shared.current == nil ? nil : parallelRefusal("window_scope_requires_ax")
 }
+/// An admitted Live scroll act and nothing else: the marker `serve` attached
+/// to the request being served right now (JSON cannot make one), naming this
+/// same area. A flow or a parallel run never has it.
+func windowScopeLiveScroll(_ msg:[String:Any]) -> Bool {
+    let (route,context)=HaejoLiveContext.route(msg,inFlight:HaejoLiveInFlight.shared.current)
+    guard route == .live,case .scrollVertical(let index,_)?=context?.request.action,
+          let action=msg["action"] as? [String:Any],action["name"] as? String==HaejoLiveScroll.actionName,
+          HaejoLive.wholeNumber(action["element_index"])==index else { return false }
+    return true
+}
 func windowScopeActionProblem(_ msg:[String:Any], _ scope:ParallelWindowScope) -> String? {
     guard ["observe","act","probe","tab_select"].contains(msg["type"] as? String ?? ""),
           msg["document_token"] == nil else { return "window_scope_requires_app" }
@@ -47,7 +57,7 @@ func windowScopeActionProblem(_ msg:[String:Any], _ scope:ParallelWindowScope) -
     guard msg["credential_origin"] == nil, msg["sensitive_input_authorized"] == nil, msg["save_panel_token"] == nil,
           let action=msg["action"] as? [String:Any],
           let name=action["name"] as? String,
-          ["read","click","set_value","type_text","select_option","scroll","choose_files"].contains(name), action["point"] == nil,
+          ["read","click","set_value","type_text","select_option","scroll","choose_files"].contains(name) || windowScopeLiveScroll(msg), action["point"] == nil,
           let raw=action["element_index"] as? NSNumber,
           CFGetTypeID(raw) != CFBooleanGetTypeID(), raw.doubleValue==Double(raw.intValue),
           latestObsID==msg["obs_id"] as? String, latestTargetPID==scope.pid,
@@ -70,6 +80,9 @@ func windowScopeActionProblem(_ msg:[String:Any], _ scope:ParallelWindowScope) -
     // takes the shared input lease for anything past accessibility).
     let role=str(element,kAXRoleAttribute as String) ?? ""
     let web=webAreaAncestor(element) != nil
+    // Live's approved scroll writes this area's own bar once, native or web
+    // (liveScrollAct checks area, bar and binding again before the write).
+    if name==HaejoLiveScroll.actionName { return role==HaejoLiveScroll.areaRole ? nil : "window_scope_requires_app" }
     // Scrolling writes this window's own scroll bar value.
     if name=="scroll" { return web ? nil : "window_scope_requires_app" }
     if name=="select_option" {

@@ -189,7 +189,7 @@ class DeliveryReceiptIntegrationTests(unittest.TestCase):
 
     def test_actual_attachment_bytes_have_receiving_manifest(self):
         self.upload_owned_attachment()
-        result=self.run_delivery(timeout_seconds=1.5)
+        result=self.run_delivery()
         self.assertTrue(result.ok,result.log)
         self.assertEqual(1,self.posts)
         self.assertEqual(self.manifest(self.attachment_payload),result.commit_evidence[result.events[0]['event_id']].evidence.attachments)
@@ -201,7 +201,7 @@ class DeliveryReceiptIntegrationTests(unittest.TestCase):
         self.assertEqual(1,self.posts)
         self.assertIn('unverified',str(result.log))
 
-    def run_delivery(self, approve=True, *, timeout_seconds=.15):
+    def run_delivery(self, approve=True, *, timeout_seconds=1.5):
         receipt = DeliveredMessageReceipt(target='page', account='fixture-sender',
             recipient='fixture-recipient', text=self.text, attachments=self.manifest(self.attachment_payload), bind_request=self.bind,
             read_inbox=self.read_inbox, timeout_seconds=timeout_seconds, poll_interval=.01)

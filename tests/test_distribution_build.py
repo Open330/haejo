@@ -16,6 +16,14 @@ from build_distribution import release_version,committed_sources,require_timesta
 import build_standalone_preview as preview
 import build_distribution as distribution
 
+
+def current_tag():
+    """The public tag this checkout's pyproject.toml belongs to."""
+    import re, tomllib
+    version=tomllib.loads((ROOT/'pyproject.toml').read_text())['project']['version']
+    return 'v'+re.sub(r'rc([0-9]+)$',r'-rc.\1',version)
+
+
 class DistributionBuildTests(unittest.TestCase):
     def test_release_tags_are_closed(self):
         self.assertEqual(('0.1.0','15'),release_version('v0.1.0-preview.15'))
@@ -24,6 +32,41 @@ class DistributionBuildTests(unittest.TestCase):
         for tag in ('main','../v0.1.0','v0.1.0-preview.0','v0.1.0-preview.01','v0.1.0; echo bad',
                     'v1.0.0-rc.0','v1.0.0-rc.01','v1.0.0-beta.1','v1.0.0-rc.4; echo bad'):
             with self.subTest(tag=tag),self.assertRaises(ValueError):release_version(tag)
+    def test_public_tag_must_be_the_version_in_pyproject(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            def accepts(project,tag):
+                (root/'pyproject.toml').write_text(f'[project]\nname = "x"\nversion = "{project}"\n')
+                with mock.patch.object(distribution,'ROOT',root), \
+                     mock.patch.dict(os.environ,{},clear=False), \
+                     mock.patch.object(distribution,'committed_sources',side_effect=EOFError('build started')) as sources:
+                    os.environ.pop('HAEJO_ENABLE_LIVE',None)
+                    try:distribution.build('unused.app','unused',tag)
+                    except EOFError:return True
+                    except ValueError:
+                        sources.assert_not_called()
+                        return False
+            for project,tag in (('1.0.8','v1.0.8'),('1.0.9rc3','v1.0.9-rc.3'),('1.0.9rc12','v1.0.9-rc.12')):
+                self.assertTrue(accepts(project,tag),(project,tag))
+            for project,tag in (('1.0.9rc3','v1.0.9-rc.4'),('1.0.9rc3','v1.0.9'),('1.0.9','v1.0.9-rc.3'),
+                                ('1.0.9rc3','v1.0.8'),('1.0.10rc3','v1.0.9-rc.3'),
+                                # A preview without Live would carry the Live preview's name.
+                                ('1.0.9rc3','v1.0.9-preview.11'),('1.0.9','v1.0.9-preview.3')):
+                self.assertFalse(accepts(project,tag),(project,tag))
+
+    def test_wrong_tag_cli_exits_before_the_report_exists(self):
+        with tempfile.TemporaryDirectory() as folder:
+            env={key:item for key,item in os.environ.items() if key!='HAEJO_ENABLE_LIVE'}
+            for tag in ('v1.0.9-preview.11','v0.0.1'):
+                result=subprocess.run([sys.executable,'-B',str(ROOT/'setup/build_distribution.py'),
+                                       '--output',str(Path(folder)/'Haejo.app'),'--identity','unused',
+                                       '--tag',tag,'--report',str(Path(folder)/'report.json'),
+                                       '--baseline',str(Path(folder)/'missing')],
+                                      env=env,capture_output=True,text=True,timeout=60,cwd=folder)
+                self.assertEqual(2,result.returncode,result.stderr)
+                self.assertIn('build_live_preview.py' if 'preview' in tag else 'pyproject.toml',result.stderr)
+            self.assertEqual([],list(Path(folder).iterdir()))
+
     def test_dirty_or_untracked_sources_cannot_claim_a_commit(self):
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder)
@@ -129,13 +172,41 @@ class DistributionInventoryTests(unittest.TestCase):
              mock.patch.object(distribution.preview,'build') as builder, \
              mock.patch.object(distribution.subprocess,'run') as run:
             with self.assertRaisesRegex(RuntimeError,'extras'):
-                distribution.build('unused.app','unused','v0.1.0-preview.19')
+                distribution.build('unused.app','unused',current_tag())
             builder.assert_not_called();run.assert_not_called()
         with tempfile.TemporaryDirectory() as folder:
             python=Path(folder)/'.venv/bin/python';python.parent.mkdir(parents=True);python.touch()
             run=mock.Mock(side_effect=[subprocess.CompletedProcess([],0,'',''),subprocess.CompletedProcess([],1,'','missing playwright')])
             with self.assertRaisesRegex(RuntimeError,'uv sync --frozen --extra native-visual --extra web-bridge'):
                 distribution.require_release_environment(Path(folder),run)
+
+    def test_live_opt_in_or_invalid_switch_stops_before_any_build_step(self):
+        for value,error in (('1',RuntimeError),('true',ValueError),('',ValueError),('2',ValueError)):
+            with self.subTest(value=value), \
+                 mock.patch.dict(os.environ,{'HAEJO_ENABLE_LIVE':value}), \
+                 mock.patch.object(distribution,'committed_sources') as sources, \
+                 mock.patch.object(distribution,'require_release_environment') as environment, \
+                 mock.patch.object(distribution.preview,'build') as builder, \
+                 mock.patch.object(distribution.subprocess,'run') as run:
+                with self.assertRaises(error):
+                    distribution.build('unused.app','unused',current_tag())
+                for step in (sources,environment,builder,run):step.assert_not_called()
+        self.assertFalse(distribution.require_no_live({'HAEJO_ENABLE_LIVE':'0'}))
+        self.assertFalse(distribution.require_no_live({}))
+
+    def test_live_opt_in_cli_exits_before_the_report_exists(self):
+        with tempfile.TemporaryDirectory() as folder:
+            report=Path(folder)/'report.json'
+            for value in ('1','yes'):
+                env={key:item for key,item in os.environ.items() if key!='HAEJO_ENABLE_LIVE'}
+                env['HAEJO_ENABLE_LIVE']=value
+                result=subprocess.run([sys.executable,'-B',str(ROOT/'setup/build_distribution.py'),
+                                       '--output',str(Path(folder)/'Haejo.app'),'--identity','unused',
+                                       '--tag','v1.0.0','--report',str(report)],
+                                      env=env,capture_output=True,text=True,timeout=60,cwd=folder)
+                self.assertEqual(2,result.returncode,result.stderr)
+                self.assertIn('HAEJO_ENABLE_LIVE',result.stderr)
+            self.assertEqual([],list(Path(folder).iterdir()))
 
     def test_package_deletion_still_fails_before_final_timestamp_signing(self):
         packaged=self.inventory();del packaged['distributions']['playwright']
@@ -146,7 +217,7 @@ class DistributionInventoryTests(unittest.TestCase):
              mock.patch.object(distribution,'app_inventory',return_value=packaged), \
              mock.patch.object(distribution.subprocess,'run') as run:
             with self.assertRaisesRegex(RuntimeError,'playwright'):
-                distribution.build('unused.app','unused','v0.1.0-preview.19')
+                distribution.build('unused.app','unused',current_tag())
             builder.assert_called_once()
             self.assertEqual(2,run.call_count)
             self.assertTrue(all(call.args[0][0]=='bash' for call in run.call_args_list))
@@ -249,7 +320,7 @@ class DistributionInventoryTests(unittest.TestCase):
                  mock.patch.object(distribution.preview,'build',return_value={}) as builder, \
                  mock.patch.object(distribution.subprocess,'run') as run:
                 with self.assertRaisesRegex(RuntimeError,'packaged distributions|native_paths'):
-                    distribution.build('unused.app','unused','v0.1.0-preview.19')
+                    distribution.build('unused.app','unused',current_tag())
                 builder.assert_called_once()
                 self.assertEqual(2,run.call_count)
                 self.assertTrue(all(call.args[0][0]=='bash' for call in run.call_args_list))
@@ -259,8 +330,11 @@ class DistributionInventoryTests(unittest.TestCase):
             root=Path(folder);output=root/'result.app'
             (root/'haejo').mkdir();(root/'haejo/__init__.py').write_text('x = 1\n')
             for name in ('README.md','README.ko.md'):(root/name).write_text('guide')
+            (root/'pyproject.toml').write_text('[project]\nversion = "1.0.0rc4"\n')
             before={'schema':1,'workspace_commit':'a'*40,'files':{},'digest':'b'*64}
-            def fake_build(app,identity):
+            built={}
+            def fake_build(app,identity,live):
+                built['live']=live
                 runtime=app/'Contents/Resources/runtime'
                 self.package(runtime/'.venv')
                 self.package(runtime/'.venv','pip','26.2.1')
@@ -273,8 +347,12 @@ class DistributionInventoryTests(unittest.TestCase):
                     path=app/name;path.parent.mkdir(parents=True,exist_ok=True)
                     path.write_bytes(next(iter(preview.MAGICS))+b'\0'*16)
                 (app/'Contents/Info.plist').write_bytes(distribution.plistlib.dumps({}))
+                (runtime/'helper/Haejo Helper.app/Contents/Info.plist').write_bytes(distribution.plistlib.dumps({}))
                 return {'mock_build':True}
+            signed=[]
             def fake_run(args,**kwargs):
+                if args[:2]==['codesign','--force']:
+                    signed.append(args)
                 if args[0]=='codesign':
                     sealed=json.loads((output/'Contents/Resources/first-run-source.json').read_text())
                     self.assertIn('distribution_inventory',sealed)
@@ -293,9 +371,20 @@ class DistributionInventoryTests(unittest.TestCase):
                  mock.patch.object(distribution.preview,'requirement',return_value='fixture'), \
                  mock.patch.object(distribution.subprocess,'run',side_effect=fake_run), \
                  mock.patch.object(distribution,'require_minimum_macos',return_value='27.0') as floor, \
+                 mock.patch.object(distribution.preview,'require_audio_policy',wraps=preview.require_audio_policy) as audio, \
+                 mock.patch.dict(os.environ,{},clear=False), \
                  mock.patch.object(distribution,'require_timestamps',side_effect=lambda paths:timestamps(paths,run=fake_run)):
+                os.environ.pop('HAEJO_ENABLE_LIVE',None)
                 report=distribution.build(output,'fixture','v1.0.0-rc.4')
             floor.assert_called_once_with(output)
+            self.assertEqual(False,built['live'])
+            # The real no-Live audio check ran on the final bundle (fixture signatures hold no entitlements).
+            audio.assert_called_once_with(output,False)
+            self.assertEqual({'live_enabled':False,'audio_input':'absent'},report['audio_policy'])
+            # Public re-signing never grants entitlements, to Haejo.app, helper or launcher.
+            self.assertLessEqual({'HaejoSetup','result.app','haejo','HaejoHelper','Haejo Helper.app'},
+                                 {Path(args[-1]).name for args in signed})
+            self.assertFalse(any('--entitlements' in args for args in signed))
             self.assertEqual('27.0',report['minimum_macos'])
             sealed=json.loads((output/'Contents/Resources/first-run-source.json').read_text())
             info=distribution.plistlib.loads((output/'Contents/Info.plist').read_bytes())
@@ -358,6 +447,6 @@ class DistributionInventoryTests(unittest.TestCase):
                  mock.patch.object(distribution,'app_inventory',return_value=current), \
                  mock.patch.object(distribution.subprocess,'run') as run:
                 with self.assertRaisesRegex(RuntimeError,missing):
-                    distribution.build('unused.app','fixture','v0.1.0-preview.19')
+                    distribution.build('unused.app','fixture',current_tag())
                 self.assertEqual(2,run.call_count)
                 self.assertTrue(all(call.args[0][0]=='bash' for call in run.call_args_list))
