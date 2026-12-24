@@ -2959,6 +2959,9 @@ final class LiveConfirmControl: LivePointerControl {
     /// A menu reselect never re-pins or ends work in flight on an open panel.
     nonisolated static func keepsWork(visible: Bool, busy: Bool) -> Bool { visible && busy }
 
+    /// A directive or card is in flight; the menu's stop is usable then.
+    var isBusy: Bool { session?.isBusy == true }
+
     /// Stops everything, releases the target and hides the panel.
     func close() {
         removeWatchers()

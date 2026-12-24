@@ -58,6 +58,14 @@ class LiveControllerSourceTests(unittest.TestCase):
         self.assertNotIn('showLive', launch)
         self.assertNotIn('liveController', launch)
 
+    def test_menu_stop_follows_live_work(self):
+        # The menu's stop is usable from preparing on, and its stop-all reaches the session.
+        self.assertIn('MainActor.assumeIsolated { live.isBusy }', live_blocks(self.main)[0])
+        self.assertIn('var isBusy: Bool { session?.isBusy == true }',
+                      self.source.split('final class LiveController', 1)[1])
+        stop = self.main.split('@objc func stopRuntime() {', 1)[1].split('\n    }\n', 1)[0]
+        self.assertIn('HaejoRuntimeStatus.stopAll', stop)
+
     def test_panel_never_activates_or_steals_focus(self):
         for required in ('.nonactivatingPanel', 'becomesKeyOnlyIfNeeded = true', 'hidesOnDeactivate = false',
                          'orderFrontRegardless()', 'canBecomeMain: Bool { false }'):

@@ -462,6 +462,13 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
 #if HAEJO_LIVE
     /// Created on the first menu choice only; never at launch.
     var liveController: LiveController?
+    /// Live work the menu can stop, also before a helper reports a run.
+    var liveBusy: Bool {
+        guard let live = liveController else { return false }
+        return MainActor.assumeIsolated { live.isBusy }   // menu updates run on the main thread
+    }
+#else
+    var liveBusy: Bool { false }
 #endif
     var snapshot: (URL, SetupState, Permission?)?
 
@@ -1182,9 +1189,10 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
         runtimeRuns = runtimeRuns.filter { Date().timeIntervalSince($0.value.1) < 4 && kill($0.value.0.pid,0) == 0 }
         let runs = runtimeRuns.values.map { $0.0 }
         let names = Array(Set(runs.map { $0.target })).sorted().joined(separator:", ")
-        let title = runs.isEmpty ? "진행 중인 작업 없음" : (runs.allSatisfy { $0.stopped } ? "중단됨 · " : "작업 중 · ") + names
+        let live = liveBusy
+        let title = runs.isEmpty ? (live ? "라이브 지시 진행 중" : "진행 중인 작업 없음") : (runs.allSatisfy { $0.stopped } ? "중단됨 · " : "작업 중 · ") + names
         runtimeMenuTitle?.title = title
-        runtimeStop?.isEnabled = runs.contains { !$0.stopped }
+        runtimeStop?.isEnabled = live || runs.contains { !$0.stopped }
         runtimeStop?.title = runs.count > 1 ? "모든 작업 중단" : "현재 작업 중단"
         statusItem?.button?.toolTip = runs.isEmpty ? "Haejo · " + badge.stringValue : title + " · Esc로 중단"
         updateRuntimeRunItems()
