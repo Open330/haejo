@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 KINDS = frozenset({'hold', 'locate', 'set_amount', 'submit', 'stop', 'undo', 'flow', 'scroll', 'survey'})
 EFFECTFUL_KINDS = frozenset({'set_amount', 'submit', 'undo', 'flow', 'scroll'})
@@ -55,6 +55,9 @@ class LiveIntent:
     role_label: str = ''
     # ``scroll`` only: one of SCROLL_CODES, set by the exact final grammar and nothing else.
     scroll: str = ''
+    # Named locate only (read-only): punctuation was written before the end ("내보내기… 어디야"),
+    # so a label that differs from another only by punctuation is not picked over it.
+    punctuated: bool = False
 
     def __post_init__(self):
         if self.kind not in KINDS:
@@ -80,6 +83,9 @@ class LiveIntent:
             raise ValueError('invalid live intent ordinal')
         if type(self.role_label) is not str:
             raise ValueError('invalid live intent role label')
+        if type(self.punctuated) is not bool or (self.punctuated and (
+                self.kind not in ('locate', 'hold') or not self.query or self.relative or self.deictic)):
+            raise ValueError('invalid live intent punctuation')
         typed = self.ordinal is not None or self.position or self.role_label
         if (typed and not self.role) or (self.role and self.kind not in ('locate', 'hold', 'survey')) \
                 or (self.ordinal is not None and self.position) \
@@ -95,7 +101,7 @@ class LiveIntent:
                 f'submit_forbidden={self.submit_forbidden!r}, deictic={self.deictic!r}, '
                 f'spoken=<{len(self.spoken)} chars>, role={self.role!r}, ordinal={self.ordinal!r}, '
                 f'position={self.position!r}, role_label=<{len(self.role_label)} chars>, '
-                f'scroll={self.scroll!r})')
+                f'scroll={self.scroll!r}, punctuated={self.punctuated!r})')
 
     __str__ = __repr__
 
@@ -188,6 +194,17 @@ def _normalize(text):
     t = _SOFT_SEP.sub(' ', t)
     t = _HARD_SEP.sub(' ', t)
     return ' '.join(t.split()), question
+
+
+def spoken_form(label):
+    """A screen label as ``classify`` would leave it had a person said it ("저장…" -> "저장")."""
+    return _normalize(label)[0]
+
+
+def _punctuated(text):
+    """Punctuation that ``_normalize`` drops, anywhere but at the end of the utterance."""
+    t = unicodedata.normalize('NFKC', text).rstrip(' \t\r\n.,!?;:~。、…·؟‽¿⁉')
+    return bool(_SOFT_SEP.search(t) or _HARD_SEP.search(t))
 
 
 def _compact(s):
@@ -964,6 +981,8 @@ def _classify_final(text, flows):
         return _hold('question', corrected=result.corrected, submit_forbidden=guarded)
     if quoted and result.kind in EFFECTFUL_KINDS:
         return _hold('quoted', corrected=result.corrected, submit_forbidden=guarded)
+    if result.kind == 'locate' and result.query and not (result.relative or result.deictic) and _punctuated(text):
+        return replace(result, punctuated=True)
     return result
 
 
@@ -989,7 +1008,8 @@ def classify(text: str, *, final: bool = True, flows=()) -> LiveIntent:
                           corrected=result.corrected, reason='partial', relative=result.relative,
                           submit_forbidden=result.submit_forbidden, deictic=result.deictic,
                           spoken=result.spoken, role=result.role, ordinal=result.ordinal,
-                          position=result.position, role_label=result.role_label)
+                          position=result.position, role_label=result.role_label,
+                          punctuated=result.punctuated)
     return _hold('partial', row=_partial_row(text, result), corrected=result.corrected,
                  submit_forbidden=result.submit_forbidden)
 
