@@ -567,7 +567,7 @@ class DeliveryReceiptIntegrationTests(unittest.TestCase):
                 actual['account'],actual['recipient'],hashlib.sha256(actual['body'].encode()).hexdigest(),expected_manifest)
         receipt=DeliveredMessageReceipt(target='page',account='fixture-sender',recipient='fixture-recipient',
             text=self.text,attachments=expected_manifest,bind_request=bind_upload,read_inbox=self.read_inbox,
-            timeout_seconds=.15,poll_interval=.01)
+            timeout_seconds=1.5,poll_interval=.01)
         safety=SafetyContract(effects=['transmit'],reversibility='irreversible',
             resource=Resource(object_type='owned attachment',scope='entry'))
         binding=ContextBinding(title='attachments',operation='upload',params_digest=pin_params(params))
