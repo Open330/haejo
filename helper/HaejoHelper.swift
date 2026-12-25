@@ -9324,7 +9324,9 @@ if CommandLine.arguments.contains("--screen-capture-preflight") {
     // question that says whether attribution is one rule or two — and it is the
     // question a grant that silently moved would otherwise hide.
     let allowed = CGPreflightScreenCaptureAccess()
-    let answer = "{\"screen_capture_preflight\": \(allowed), "
+    // The first task uses TextEdit; setup says so when macOS does not allow it yet.
+    let firstTask = appControlAllowed("com.apple.TextEdit").map { "\"first_task_app_allowed\": \($0), " } ?? ""
+    let answer = "{\"screen_capture_preflight\": \(allowed), " + firstTask
         + "\"accessibility_trusted\": \(AXIsProcessTrusted()), "
         + "\"binary\": \"\(Bundle.main.executablePath ?? "unknown")\", "
         + "\"bundle_id\": \"\(Bundle.main.bundleIdentifier ?? "none")\", "

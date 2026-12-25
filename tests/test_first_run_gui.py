@@ -69,6 +69,25 @@ class FirstRunGUIStateTests(unittest.TestCase):
         assert(!firstRunLaunchControls.isHidden && startFirstRunButton.isEnabled)
         assert(agentGuideButton.isHidden)
         assert(firstRunHint.stringValue.contains("TextEdit"))
+        assert(allowFirstTaskAppButton.isHidden)
+        // macOS 27.3: allowed, but not for the first task's app. Ask First
+        // still works from here, so starting stays possible.
+        state.firstTaskAppRefused = true
+        message.stringValue = Self.connectedBeforeGrant
+        render(); contentStack.layoutSubtreeIfNeeded()
+        assert(!allowFirstTaskAppButton.isHidden && startFirstRunButton.isEnabled)
+        assert(message.isHidden, "Still says to turn on a permission that is on")
+        assert(firstRunHint.stringValue.contains(allowFirstTaskAppButton.title))
+        assert(allowFirstTaskAppButton.frame.width + 1 >= allowFirstTaskAppButton.fittingSize.width)
+        assert(firstRunHint.frame.height + 1 >= firstRunHint.fittingSize.height)
+        if let i = CommandLine.arguments.firstIndex(of:"--no-agent-shot") {
+            let rep = contentStack.bitmapImageRepForCachingDisplay(in:contentStack.bounds)!
+            contentStack.cacheDisplay(in:contentStack.bounds, to:rep)
+            try! rep.representation(using:.png, properties:[:])!.write(to:URL(fileURLWithPath:CommandLine.arguments[i+1] + ".refused.png"))
+        }
+        state.firstTaskAppRefused = false
+        render()
+        assert(allowFirstTaskAppButton.isHidden)
         let pending = directory.appendingPathComponent("owned-launch.command")
         try! Data().write(to:pending)
         firstRunStartedAt=Date(); firstRunLauncher=pending

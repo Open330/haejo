@@ -17,9 +17,15 @@ import Foundation
     assert(state.captureReady == (ax && screen))
    }
   }
+  // macOS 27.3: the grant can be on without the first task's app.
+  for (extra, refused) in [("", false), (",\"first_task_app_allowed\":true", false), (",\"first_task_app_allowed\":false", true)] {
+   assert(state.receive(json("{\"accessibility_trusted\":true,\"screen_capture_preflight\":true,\"bundle_id\":\"open330.haejo.helper\",\"pid\":123\(extra)}"),expected:"open330.haejo.helper"))
+   assert(state.ready && state.firstTaskAppRefused == refused)
+   assert(state.firstTaskHint.contains("‘TextEdit 허용’") == refused)
+  }
   assert(state.ready)
   assert(!state.refresh(nil, expected: "open330.haejo.helper"))
-  assert(!state.ready && !state.accessibility && !state.screen)
+  assert(!state.ready && !state.accessibility && !state.screen && !state.firstTaskAppRefused)
   state.accessibility = true; state.screen = true
   assert(!state.refresh(json("{}"), expected: "open330.haejo.helper"))
   assert(!state.ready)
