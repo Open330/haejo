@@ -174,7 +174,7 @@ Haejo는 실행할 때 대상을 새 관찰에서 찾고 결과 조건을 검사
 
 ## 첫 작업 시작하기
 
-**Haejo 1.0.8**입니다(Apple Silicon · macOS 27.0 이상).
+**Haejo 1.0.8**입니다(Apple Silicon · macOS 27.0 이상). 요청을 받을 **Claude Code나 Codex** 중 하나가 필요합니다([없다면 먼저 설치](docs/installation.md#agent-setup)).
 
 1. [공증된 DMG 다운로드](https://github.com/Open330/haejo/releases/download/v1.0.8/Haejo-1.0.8-arm64.dmg) ([릴리스 안내와 검증 결과](https://github.com/Open330/haejo/releases/tag/v1.0.8))
 2. DMG를 열어 `Haejo.app`을 `Applications`로 끌어다 놓고, `Applications`에서 Haejo를 엽니다.
