@@ -402,7 +402,9 @@ def live_snapshot(reply, args: LiveArgs, *, scroll=False) -> tuple[str | None, d
     malformed: a scroll block never rides on an item snapshot.
     """
     if not isinstance(reply, dict) or reply.get('type') != 'observation':
-        return None, None, 'observe_failed'
+        # macOS 27.3: the person has not allowed this app yet. Say that, not "failed".
+        refused = isinstance(reply, dict) and reply.get('error') == 'app_control_not_allowed'
+        return None, None, 'app_control_not_allowed' if refused else 'observe_failed'
     obs_id = reply.get('obs_id')
     live = reply.get('live')
     if not isinstance(obs_id, str) or not obs_id or not 0 < (_utf8_size(obs_id) or 0) <= MAX_OBS_ID_BYTES:
@@ -788,6 +790,7 @@ class LiveSession:
         # relative words does not walk further. Never used for a mutation.
         self.anchor = None
         self._cache = None          # (taken_at, live) for previews only
+        self._app_refused = False   # macOS did not allow the app during a preview
         self._pinned = True         # run_live scoped the window before the session began
         self.outcome = None         # (state, reason) of the last reply
 
@@ -1036,6 +1039,11 @@ class LiveSession:
             # Nothing found earlier to correct from: no highlight, and no observation for it.
             self._say('preview', 'target_not_found')
             return
+        if self._app_refused:
+            # Each read opens the macOS prompt again, even right after "Not Now".
+            # The final reads once more, in case the person allowed the app.
+            self._say('preview', 'app_control_not_allowed')
+            return
         now = self.clock()
         if self._cache is None or now - self._cache[0] > PREVIEW_CACHE_SECONDS:
             # One read, no settle or window-list retry: a busy app must not hold
@@ -1048,6 +1056,7 @@ class LiveSession:
                 raise _LeaseLost('release_failed')
             if problem is not None:
                 self._cache = None
+                self._app_refused = problem == 'app_control_not_allowed'
                 self._say('preview', problem)
                 return
             self._cache = (now, live)

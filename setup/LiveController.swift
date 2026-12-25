@@ -1366,6 +1366,8 @@ enum LiveNotice: Equatable {
         case "launch_failed", "helper_unavailable", "observe_failed", "release_failed", "channel_closed",
              "input_closed", "internal_error", "live_internal_error", "invalid_target", "epoch_unavailable":
             return "Haejo 라이브를 시작하지 못했어요. 잠시 뒤 다시 시도해 주세요."
+        case "app_control_not_allowed":
+            return "macOS가 이 앱의 조작을 아직 허용하지 않았어요. 묻는 창이 있으면 허용한 뒤 다시 말해 주세요. 없으면 시스템 설정에서 Haejo Helper에 이 앱을 추가하세요."
         case "reference_stale": return "앞서 찾은 항목이 바뀌어 옆 항목을 찾지 않았어요. 항목 이름을 다시 말해 주세요."
         case "flow_unavailable": return "저장된 Flow를 쓸 수 없어요. Flow 이름을 확인해 주세요."
         case "session_locked": return "다른 Haejo 작업이 진행 중이에요. 끝난 뒤 다시 시도해 주세요."

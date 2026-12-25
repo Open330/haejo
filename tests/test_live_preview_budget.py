@@ -65,6 +65,9 @@ def observation(value, y=60):
                      'complete': True, 'items': items}}
 
 
+REFUSED = {'type': 'error', 'error': 'app_control_not_allowed', 'effect': 'not_started'}
+
+
 class Clock:
     def __init__(self):
         self.now = 1000.0
@@ -203,6 +206,25 @@ class PreviewBudgetTests(unittest.TestCase):
         self.assertEqual(fields['target_frame'], [10.0, 90.0, 100.0, 22.0])
         self.assertNotIn('_settle_after_action', json.dumps(wire.sent))
         self.assertEqual(wire.kinds()[-1], 'release_targets')             # the card yields the app
+
+    def test_refused_app_is_named_and_partials_ask_once(self):
+        wire = Wire(self.clock, [REFUSED, REFUSED, observation('3400')])
+        s = self.session(wire)
+        for _ in range(3):
+            s._handle({'type': 'partial', 'text': 'p'})
+            self.clock.now += 2.5
+        self.assertEqual(len(self.observes(wire)), 1)      # every read opens the macOS prompt again
+        self.assertEqual(self.channel.replies, [('preview', 'app_control_not_allowed', {})] * 3)
+        self.assertTrue(s._handle({'type': 'final', 'text': 'l'}))
+        self.assertEqual(len(self.observes(wire)), 2)      # once more, and no window-list retry
+        self.assertEqual(self.channel.replies[-1][:2], ('error', 'app_control_not_allowed'))
+
+    def test_final_after_the_person_allowed_the_app_goes_on(self):
+        wire = Wire(self.clock, [REFUSED, observation('3400')])
+        s = self.session(wire)
+        s._handle({'type': 'partial', 'text': 'p'})
+        s._handle({'type': 'final', 'text': 'f'})
+        self.assertEqual(self.channel.replies[-1][:2], ('confirm', 'awaiting_confirmation'))
 
     def test_final_alone_keeps_the_window_list_retry(self):
         wire = Wire(self.clock, [BUSY])

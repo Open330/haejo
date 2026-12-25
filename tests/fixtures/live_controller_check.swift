@@ -1638,6 +1638,7 @@ let digest = String(repeating: "0123456789abcdef", count: 4)
               "no deadline after a synchronous error")
         fe.advance(31)
         check(fe.session.notice == .error("observe_failed"), "error stands")
+        check(LiveNotice.surveyHeldText("app_control_not_allowed").contains("허용하지 않았어요"), "refused app is named")
         // final answered at once with a card: only the card's own timers.
         let fc = Harness(); fc.session.pin()
         fc.channel.replyInFinal = reply("confirm", reason: "awaiting_confirmation", kind: "set_amount", token: token, label: "금액",
