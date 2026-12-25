@@ -1165,6 +1165,14 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
         installConnection(automatic: false)
     }
 
+    /// Names the place to fix; the installer's own output is not shown.
+    func connectionFailure() -> String {
+        if connection == .conflict { return "기존 파일과 겹쳐 연결을 끝내지 못했어요. ‘충돌 위치 보기’에서 위치를 확인해 주세요." }
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        return agentConnectionBlocker(root: root, home: home, environment: ProcessInfo.processInfo.environment)?.text(home: home)
+            ?? "연결을 끝내지 못했어요. 다시 연결해 보고, 계속 실패하면 Haejo를 닫고 다시 열어 주세요."
+    }
+
     func installConnection(automatic: Bool) {
         guard !installing else { return }
         installing = true; connectButton.title = "연결 중…"
@@ -1184,7 +1192,7 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 } else {
                     self.message.stringValue = ok && self.connection == .current
                         ? "연결했어요. Claude Code나 Codex에서 새 대화를 열고 맡길 일을 말한 뒤 ‘해줘’라고 요청하세요."
-                        : "연결을 끝내지 못했어요. 기존 설치 경로나 파일 충돌을 확인해주세요."
+                        : self.connectionFailure()
                 }
                 self.render()
             }
