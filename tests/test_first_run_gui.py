@@ -49,9 +49,25 @@ class FirstRunGUIStateTests(unittest.TestCase):
         render()
         assert(firstRunLaunchControls.isHidden && !exampleButton.isHidden && exampleButton.isEnabled)
         assert(firstRunHint.stringValue.contains("첫 요청을 복사해"))
+        assert(firstRunHint.stringValue.contains("찾지 못했어요") && firstRunHint.stringValue.contains("먼저 설치"))
+        assert(!agentGuideButton.isHidden && agentGuideButton.isEnabled)
+        contentStack.layoutSubtreeIfNeeded()
+        assert(firstRunHint.frame.height + 1 >= firstRunHint.fittingSize.height)
+        assert(agentGuideButton.frame.width + 1 >= agentGuideButton.fittingSize.width)
+        testAgentGuideOpens = false
+        agentGuideButton.performClick(nil)
+        assert(message.stringValue.contains(agentGuideURL.absoluteString), "A guide that cannot open must name its address")
+        message.stringValue = ""
+        if let i = CommandLine.arguments.firstIndex(of:"--no-agent-shot") {
+            contentStack.layoutSubtreeIfNeeded()
+            let rep = contentStack.bitmapImageRepForCachingDisplay(in:contentStack.bounds)!
+            contentStack.cacheDisplay(in:contentStack.bounds, to:rep)
+            try! rep.representation(using:.png, properties:[:])!.write(to:URL(fileURLWithPath:CommandLine.arguments[i+1]))
+        }
         detectedAgents = [FirstRunAgent(name:"Codex", executable:URL(fileURLWithPath:"/usr/bin/false"))]
         render()
         assert(!firstRunLaunchControls.isHidden && startFirstRunButton.isEnabled)
+        assert(agentGuideButton.isHidden)
         assert(firstRunHint.stringValue.contains("TextEdit"))
         let pending = directory.appendingPathComponent("owned-launch.command")
         try! Data().write(to:pending)
@@ -85,6 +101,7 @@ class FirstRunGUIStateTests(unittest.TestCase):
             external='NSWorkspace.shared.open([command],'
             self.assertEqual(1,source.count(external))
             stub=r'''var testTerminalOpenCount = 0
+var testAgentGuideOpens = true
 func testTerminalOpen(_ urls:[URL], withApplicationAt app:URL,
                       configuration:NSWorkspace.OpenConfiguration,
                       completionHandler:(Any?,Error?)->Void) {
@@ -94,6 +111,9 @@ func testTerminalOpen(_ urls:[URL], withApplicationAt app:URL,
 }
 '''
             instrumented=source.replace(external,'testTerminalOpen([command],')
+            opener='NSWorkspace.shared.open(agentGuideURL)'
+            self.assertEqual(1,instrumented.count(opener))
+            instrumented=instrumented.replace(opener,'testAgentGuideOpens')
             instrumented=instrumented.replace('final class Setup:',stub+'final class Setup:')
             (folder/'main.swift').write_text(instrumented.replace(anchor,fixture+'\n'+anchor))
             (folder/'PermissionState.swift').write_bytes((ROOT/'setup/PermissionState.swift').read_bytes())

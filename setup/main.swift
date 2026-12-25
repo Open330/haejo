@@ -420,6 +420,7 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var installing = false
     var refreshButton: NSButton!
     var exampleButton: NSButton!
+    var agentGuideButton: NSButton!
     var firstRequest: String {
         let launcher = root?.appendingPathComponent("launcher/haejo").path ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/haejo").path
         return """
@@ -669,7 +670,11 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
         exampleButton = NSButton(title: "첫 요청 복사", target: self, action: #selector(copyFirstRequest))
         exampleButton.bezelStyle = .rounded
         exampleButton.setAccessibilityIdentifier("haejo.copy-first-request")
-        let firstRunHeader = NSStackView(views: [firstRunTitle, NSView(), exampleButton])
+        agentGuideButton = NSButton(title: "에이전트 설치 안내", target: self, action: #selector(openAgentGuide))
+        agentGuideButton.bezelStyle = .rounded
+        agentGuideButton.setAccessibilityIdentifier("haejo.agent-install-guide")
+        agentGuideButton.setAccessibilityLabel("Claude Code·Codex 설치 안내 열기")
+        let firstRunHeader = NSStackView(views: [firstRunTitle, NSView(), agentGuideButton, exampleButton])
         firstRunHeader.orientation = .horizontal; firstRunHeader.alignment = .centerY
         firstRunHeader.widthAnchor.constraint(equalToConstant: contentWidth - 32).isActive = true
         agentPicker = NSPopUpButton(frame: .zero, pullsDown: false)
@@ -743,6 +748,8 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
         desktopStatus.stringValue = controlReady && !setupComplete ? (desktop.blocker ?? "") : ""
         desktopStatus.isHidden = desktopStatus.stringValue.isEmpty
         firstRunLaunchControls.isHidden = detectedAgents.isEmpty
+        // Haejo does nothing without an agent, so say so before the permissions too.
+        agentGuideButton?.isHidden = !detectedAgents.isEmpty
         if checkInFlight {
             firstRunHint.stringValue = "Mac 권한을 확인하는 중이에요."
         } else if installing {
@@ -756,7 +763,7 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
         } else if let blocker = desktop.blocker {
             firstRunHint.stringValue = blocker
         } else if detectedAgents.isEmpty {
-            firstRunHint.stringValue = "첫 요청을 복사해 사용 중인 에이전트의 새 대화에 붙여넣으세요."
+            firstRunHint.stringValue = "Claude Code나 Codex를 찾지 못했어요. 쓰고 있다면 첫 요청을 복사해 새 대화에 붙여넣고, 없다면 둘 중 하나를 먼저 설치하세요."
         } else {
             firstRunHint.stringValue = "TextEdit에서 예제 문서를 만들고 입력 결과를 확인해요."
         }
@@ -915,6 +922,13 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
         render()
     }
     @objc func refreshAll() { refreshConnection(); check() }
+    let agentGuideURL = URL(string: "https://github.com/Open330/haejo/blob/main/docs/installation.md#agent-setup")!
+    @objc func openAgentGuide() {
+        // Back in Haejo, the agents are looked up again (applicationDidBecomeActive).
+        if !NSWorkspace.shared.open(agentGuideURL) {
+            message.stringValue = "설치 안내를 열지 못했어요. 브라우저에서 \(agentGuideURL.absoluteString)을 열어 주세요."; render()
+        }
+    }
     @objc func copyFirstRequest() {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(firstRequest, forType: .string)

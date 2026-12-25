@@ -136,6 +136,8 @@ A separate development test completed ten jobs with zero replay-time model calls
 
 **Haejo 1.0.8 for Apple Silicon Macs. Requires macOS 27.0 or later.**
 
+You also need **Claude Code or Codex** to take your requests ([install one first](docs/installation.md#agent-setup), Korean).
+
 1. [Download the notarized DMG](https://github.com/Open330/haejo/releases/download/v1.0.8/Haejo-1.0.8-arm64.dmg) ([release notes and validation](https://github.com/Open330/haejo/releases/tag/v1.0.8)).
 2. Open it, drag `Haejo.app` into `Applications`, then open Haejo from `Applications`.
 3. In **1. Mac permissions**, press **Open Settings** and allow app control for **Haejo Helper** (screen recording for **Haejo** is optional). On macOS 27.3 or later, you also choose which apps Haejo may control; add **TextEdit** for the first task ([steps](docs/permission-onboarding.md#macos-273-이상-앱-조작-권한), Korean).
