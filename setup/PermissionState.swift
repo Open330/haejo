@@ -237,6 +237,8 @@ struct PermissionReceipt: Decodable {
     let screen_capture_preflight: Bool
     let bundle_id: String
     let pid: Int
+    /// Absent when macOS has no per-app answer.
+    let first_task_app_allowed: Bool?
     func valid(for expected: String) -> Bool { bundle_id == expected && pid > 0 }
 }
 
@@ -285,6 +287,15 @@ enum Permission: CaseIterable {
 struct SetupState {
     var accessibility = false
     var screen = false
+    /// On 27.3 the helper can hold the grant for other apps only.
+    var firstTaskAppRefused = false
+    /// macOS answers the same for an app set to Ask First and one not added,
+    /// so the text covers both.
+    var firstTaskHint: String {
+        firstTaskAppRefused
+            ? "TextEdit 조작이 아직 허용되지 않았어요. ‘TextEdit 허용’을 누르고 Haejo Helper 옆의 ⓘ에서 추가하세요. 이미 추가했다면 시작한 뒤 묻는 창에서 허용하면 돼요."
+            : "TextEdit에서 예제 문서를 만들고 입력 결과를 확인해요."
+    }
     var ready: Bool { accessibility }
     var captureReady: Bool { accessibility && screen }
     func granted(_ permission: Permission) -> Bool {
@@ -295,14 +306,15 @@ struct SetupState {
     /// A failed refresh invalidates old grants: never offer connection from a
     /// stale successful receipt after helper launch, timeout or decoding failure.
     mutating func refresh(_ data: Data?, expected: String) -> Bool {
-        guard let data else { accessibility = false; screen = false; return false }
+        guard let data else { self = SetupState(); return false }
         return receive(data, expected: expected)
     }
     mutating func receive(_ data: Data, expected: String) -> Bool {
         guard let receipt = try? JSONDecoder().decode(PermissionReceipt.self, from: data),
               receipt.valid(for: expected) else {
-            accessibility = false; screen = false; return false
+            self = SetupState(); return false
         }
+        firstTaskAppRefused = receipt.accessibility_trusted && receipt.first_task_app_allowed == false
         accessibility = receipt.accessibility_trusted
         screen = receipt.screen_capture_preflight
         return true

@@ -421,6 +421,7 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var refreshButton: NSButton!
     var exampleButton: NSButton!
     var agentGuideButton: NSButton!
+    var allowFirstTaskAppButton: NSButton!
     var firstRequest: String {
         let launcher = root?.appendingPathComponent("launcher/haejo").path ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/haejo").path
         return """
@@ -674,7 +675,11 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
         agentGuideButton.bezelStyle = .rounded
         agentGuideButton.setAccessibilityIdentifier("haejo.agent-install-guide")
         agentGuideButton.setAccessibilityLabel("Claude Code·Codex 설치 안내 열기")
-        let firstRunHeader = NSStackView(views: [firstRunTitle, NSView(), agentGuideButton, exampleButton])
+        allowFirstTaskAppButton = NSButton(title: "TextEdit 허용", target: self, action: #selector(openControlSettings))
+        allowFirstTaskAppButton.bezelStyle = .rounded
+        allowFirstTaskAppButton.setAccessibilityIdentifier("haejo.allow-first-task-app")
+        allowFirstTaskAppButton.setAccessibilityLabel("TextEdit을 허용할 시스템 설정 열기")
+        let firstRunHeader = NSStackView(views: [firstRunTitle, NSView(), agentGuideButton, allowFirstTaskAppButton, exampleButton])
         firstRunHeader.orientation = .horizontal; firstRunHeader.alignment = .centerY
         firstRunHeader.widthAnchor.constraint(equalToConstant: contentWidth - 32).isActive = true
         agentPicker = NSPopUpButton(frame: .zero, pullsDown: false)
@@ -750,6 +755,8 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
         firstRunLaunchControls.isHidden = detectedAgents.isEmpty
         // Haejo does nothing without an agent, so say so before the permissions too.
         agentGuideButton?.isHidden = !detectedAgents.isEmpty
+        // One next step at a time: the agent comes first.
+        allowFirstTaskAppButton?.isHidden = !(firstRunReady && state.firstTaskAppRefused && !detectedAgents.isEmpty)
         if checkInFlight {
             firstRunHint.stringValue = "Mac 권한을 확인하는 중이에요."
         } else if installing {
@@ -765,7 +772,7 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
         } else if detectedAgents.isEmpty {
             firstRunHint.stringValue = "Claude Code나 Codex를 찾지 못했어요. 쓰고 있다면 첫 요청을 복사해 새 대화에 붙여넣고, 없다면 둘 중 하나를 먼저 설치하세요."
         } else {
-            firstRunHint.stringValue = "TextEdit에서 예제 문서를 만들고 입력 결과를 확인해요."
+            firstRunHint.stringValue = state.firstTaskHint
         }
         let launch = firstRunLaunch
         if firstRunReady && !detectedAgents.isEmpty {
@@ -789,6 +796,7 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
             else { look = row.permission == .control ? .current : .needed }
             row.show(look)
         }
+        if controlReady && message.stringValue == Self.connectedBeforeGrant { message.stringValue = "" }
         message.isHidden = message.stringValue.isEmpty
         connectButton.isEnabled = !checkInFlight && !installing && connection != .current
         refreshButton.isEnabled = !checkInFlight && !installing
@@ -928,6 +936,11 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if !NSWorkspace.shared.open(agentGuideURL) {
             message.stringValue = "설치 안내를 열지 못했어요. 브라우저에서 \(agentGuideURL.absoluteString)을 열어 주세요."; render()
         }
+    }
+    /// The helper already holds the grant, so there is no switch to wait for:
+    /// coming back to Haejo reads the state again (applicationDidBecomeActive).
+    @objc func openControlSettings() {
+        if !NSWorkspace.shared.open(Permission.control.settingsURL) { notice = settingsWaitHint; render() }
     }
     @objc func copyFirstRequest() {
         NSPasteboard.general.clearContents()
@@ -1173,6 +1186,8 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
             ?? "연결을 끝내지 못했어요. 다시 연결해 보고, 계속 실패하면 Haejo를 닫고 다시 열어 주세요."
     }
 
+    static let connectedBeforeGrant = "Claude Code·Codex에 연결했어요. 권한을 켜면 바로 작업할 수 있어요."
+
     func installConnection(automatic: Bool) {
         guard !installing else { return }
         installing = true; connectButton.title = "연결 중…"
@@ -1188,7 +1203,7 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
             DispatchQueue.main.async {
                 self.installing = false; self.refreshConnection()
                 if automatic && ok && self.connection == .current {
-                    self.message.stringValue = "Claude Code·Codex에 연결했어요. 권한을 켜면 바로 작업할 수 있어요."
+                    self.message.stringValue = Self.connectedBeforeGrant
                 } else {
                     self.message.stringValue = ok && self.connection == .current
                         ? "연결했어요. Claude Code나 Codex에서 새 대화를 열고 맡길 일을 말한 뒤 ‘해줘’라고 요청하세요."
