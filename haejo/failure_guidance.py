@@ -43,6 +43,8 @@ _WORDS = {
     "action_failed": ("동작을 실행하는 중 오류가 났어요.", ""),
     "driver_exception": ("동작을 실행하는 중 오류가 났어요.", ""),
     "wait_timeout": ("기다린 내용이 시간 안에 화면에 나타나지 않았어요.", "기다리는 화면이 열려 있는지 확인하세요."),
+    "app_control_not_allowed": ("macOS가 이 앱의 조작을 허용하지 않았어요.",
+                                "시스템 설정의 Haejo Helper 앱 목록에 이 앱을 추가하고 ‘항상’으로 바꾸세요."),
     "window_list_unavailable": ("앱이 창 목록을 알려 주지 않았어요.",
                                 "계속되면 저장하지 않은 작업을 확인한 뒤 앱을 종료했다가 다시 여세요."),
     "application_process_unavailable": ("macOS가 그 앱의 실행 정보를 알려 주지 않았어요.",
@@ -83,6 +85,8 @@ def _code_and_detail(row):
     if isinstance(detail, dict):
         if detail.get("reason") == "screen_locked":
             code = "screen_locked"
+        elif code == "wait_observation_failed":
+            code = detail.get("error") or code
         code = code or detail.get("error")
         detail = detail.get("detail")
     return code if isinstance(code, str) else None, detail if isinstance(detail, str) else ""

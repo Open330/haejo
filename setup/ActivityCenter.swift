@@ -445,6 +445,7 @@ private func activityErrorMessage(_ code: String) -> String {
      "target_busy":"다른 작업이 이 앱을 쓰고 있었어요.",
      "screen_locked":"화면이 잠겨 있었어요.",
      "application_not_running":"대상 앱이 실행 중이 아니었어요.",
+     "app_control_not_allowed":"macOS가 이 앱의 조작을 허용하지 않았어요.",
      "window_list_unavailable":"앱이 창 목록을 알려 주지 않았어요.",
      "contract_required":"동작의 효과가 적혀 있지 않아 실행하지 않았어요.",
      "unreported_refusal":"명령 형식이 맞지 않아 실행하지 않았어요.",

@@ -1,4 +1,5 @@
 """One fixed, model-free first task; input verification is not a Save receipt."""
+import sys
 import time
 import math
 from .app_launch import launch_app, present_app, activate_app
@@ -10,6 +11,22 @@ from .library import textedit_new_document
 
 TARGET = 'com.apple.TextEdit'
 TEXT = 'Hello, World!\nHaejo로 작성했습니다.'
+# macOS 27.3 asks the person about an app set to Ask First while the request
+# itself has already failed. Another request would ask again even after
+# "Not Now", so the wait uses a check that never asks.
+PERMISSION_WAIT_SECONDS = 60.0
+
+
+def _say(text):
+    print(text, file=sys.stderr, flush=True)
+
+
+def _permission(driver):
+    """True, False, or None when the helper cannot say."""
+    try:
+        return driver.app_control_allowed(TARGET)
+    except Exception:
+        return None
 
 
 def _windows(observation):
@@ -91,7 +108,7 @@ def _new_document_route(tree):
     ]), 'new_document_button'
 
 
-def run_first_task(driver, *, launch=launch_app, execute=replay, present=None, activate=None):
+def run_first_task(driver, *, launch=launch_app, execute=replay, present=None, activate=None, say=_say):
     started = time.monotonic()
     recovery = []
     def result(status, stage, **extra):
@@ -114,6 +131,23 @@ def run_first_task(driver, *, launch=launch_app, execute=replay, present=None, a
     # Share replay's transport/malformed-read handling; never retry an input
     # because a later observation failed.
     before = _replay_observation(driver.observe, TARGET, 'tree_full', require_window=False, window_identity=True)
+    if before.get('error') == 'app_control_not_allowed':
+        # Do not activate TextEdit: it could cover the macOS prompt. Nothing
+        # has been created or typed yet.
+        until = time.monotonic() + PERMISSION_WAIT_SECONDS
+        allowed = _permission(driver)
+        if allowed is False:
+            recovery.append('wait_for_app_permission')
+            say(f'macOS가 TextEdit 조작을 허용하기를 최대 {PERMISSION_WAIT_SECONDS:.0f}초 기다립니다. '
+                '허용할지 묻는 창이 있으면 허용을 누르세요.\n창이 없으면 시스템 설정 > 개인정보 보호 및 보안 > '
+                '시스템 및 앱 보호 기능 오버라이드(System & App Protection Override)에서 Haejo Helper 옆의 ⓘ를 누르고, '
+                '+로 TextEdit을 추가한 뒤 ‘항상(Always)’으로 바꾸세요.')
+        while allowed is False and time.monotonic() < until:
+            time.sleep(1)
+            allowed = _permission(driver)
+        if allowed is True:
+            before = _replay_observation(driver.observe, TARGET, 'tree_full',
+                                         require_window=False, window_identity=True)
     if before.get('error') in ('window_list_unavailable', 'no_window_content'):
         focused = (activate or activate_app)(TARGET)
         recovery.append('activate_before_observation')
@@ -121,7 +155,9 @@ def run_first_task(driver, *, launch=launch_app, execute=replay, present=None, a
             before = _replay_observation(driver.observe, TARGET, 'tree_full',
                                          require_window=False, window_identity=True)
     if before.get('type') != 'observation' or before.get('truncated'):
-        return result('failed', 'observe', error=before.get('error', 'incomplete_observation'))
+        refused = before.get('error') == 'app_control_not_allowed' and isinstance(before.get('hint'), str)
+        return result('failed', 'observe', error=before.get('error', 'incomplete_observation'),
+                      **({'hint': before['hint']} if refused else {}))
     try:
         owner, old, _ = _windows(before)
     except ValueError as exc:

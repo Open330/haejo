@@ -1399,6 +1399,12 @@ func observe(_ target: String, requireWindow: Bool = true, documentToken: String
         return ["type":"error", "error":"document_snapshot_unavailable", "effect":"not_started"]
     }
     if documentToken == nil && !["ok", "no_value"].contains(windowListing.status) {
+        if appControlRefused(windowListing) {
+            return ["type":"error","error":"app_control_not_allowed","target":target,"effect":"not_started",
+                    "detail":appControlRefusedDetail,
+                    "hint":appControlRefusedHint,
+                    "window_listing_diagnostic":windowListing.metadata]
+        }
         var reply: [String: Any] = ["type":"error","error":"window_list_unavailable","target":target,
                 "detail":"앱의 창 목록을 읽지 못했습니다. 창이 없다고 판단하지 않고 중단합니다.",
                 "window_listing_diagnostic":windowListing.metadata]
@@ -2480,6 +2486,32 @@ struct WindowListingDiagnostic {
          "role_transient_count":roleTransientCount,
          "filtered_count":filteredCount,"badge_count":roleWindowCount-filteredCount]
     }
+}
+
+/// From macOS 27.3 the person picks the apps this helper may control, and a
+/// request to any other running app fails with kAXErrorAPIDisabled. Before
+/// that, the grant covers every app and the code has no such meaning.
+func appControlRefused(axError: Int) -> Bool {
+    guard #available(macOS 27.3, *) else { return false }
+    return axError == Int(AXError.apiDisabled.rawValue)
+}
+
+func appControlRefused(_ listing: WindowListingDiagnostic) -> Bool {
+    listing.status == "ax_error" && appControlRefused(axError: listing.axError)
+}
+
+let appControlRefusedDetail = "macOS가 이 앱의 조작을 아직 허용하지 않았습니다. 앱이 멈춘 것이 아니므로 다시 시작할 필요가 없습니다."
+let appControlRefusedHint = "macOS가 허용할지 묻는 창을 띄웠다면 답한 뒤 다시 실행하세요. 창이 없다면 시스템 설정 > 개인정보 보호 및 보안 > 시스템 및 앱 보호 기능 오버라이드(System & App Protection Override)에서 Haejo Helper 옆의 ⓘ를 누르고, +로 이 앱을 추가한 뒤 ‘항상(Always)’으로 바꾸세요."
+
+/// Whether macOS lets this helper control one app, without asking the person.
+/// An accessibility request would open the Ask First prompt again each time,
+/// even right after "Not Now". Nil when this macOS has no per-app answer.
+/// The key is looked up at run time because older SDKs do not declare it.
+func appControlAllowed(_ bundleID: String) -> Bool? {
+    guard #available(macOS 27.3, *),
+          let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "kAXTrustedCheckOptionTargetBundleIdentifier"),
+          let key = symbol.assumingMemoryBound(to: CFString?.self).pointee else { return nil }
+    return AXIsProcessTrustedWithOptions([key as String: bundleID] as CFDictionary)
 }
 
 func realWindows(of app: AXUIElement) -> [AXUIElement] {
@@ -7705,7 +7737,11 @@ func readSavePanel(_ msg: [String: Any], operationDeadline: Double? = nil) -> [S
 // Read-only: resolve only a running process, never prepare/activate the app.
 func readMenuState(_ msg: [String: Any]) -> [String: Any] {
     func refuse(_ error: String) -> [String: Any] {
-        ["type": "error", "error": error, "effect": "not_started"]
+        var reply: [String: Any] = ["type": "error", "error": error, "effect": "not_started"]
+        if error == "app_control_not_allowed" {
+            reply["detail"] = appControlRefusedDetail; reply["hint"] = appControlRefusedHint
+        }
+        return reply
     }
     let listing = msg["type"] as? String == "menu_items"
     guard Set(msg.keys) == Set(["type", "target", "path"]),
@@ -7788,7 +7824,7 @@ func readMenuState(_ msg: [String: Any]) -> [String: Any] {
         }
         if status != .success {
             if status.rawValue == -25205 || status.rawValue == -25212 { return nil }
-            readError = "menu_read_failed"
+            readError = appControlRefused(axError: Int(status.rawValue)) ? "app_control_not_allowed" : "menu_read_failed"
             return nil
         }
         if attribute == "AXMenuBar", let value = value,
@@ -7970,6 +8006,9 @@ func handle(_ msg: [String: Any]) -> [String: Any] {
                 "capabilities": helperCapabilities]
         if let start = nativeProcessStartIdentity(getpid()) {
             reply["helper_process"] = ["pid": Int(getpid()), "start_time": start]
+        }
+        if let app = msg["app_control_target"] as? String, let allowed = appControlAllowed(app) {
+            reply["app_control_allowed"] = allowed
         }
         return reply
     case "window_list":

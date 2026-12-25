@@ -25,7 +25,11 @@ class MenuTransportTests(unittest.TestCase):
         source = (ROOT/'helper/HaejoHelper.swift').read_text()
         reader = source[source.index('func readMenuState('):source.index('func handle(')]
         traversal = source[source.index('@Sendable func menuChildren('):source.index('/// Bring an app forward')]
-        harness = '''import Foundation
+        refused = source[source.index('func appControlRefused(axError:'):source.index('func appControlRefused(_ listing')]
+        # CI may run an older macOS than the one that refuses single apps.
+        refused = refused.replace('    guard #available(macOS 27.3, *) else { return false }\n', '')
+        refused += source[source.index('let appControlRefusedDetail'):source.index('/// Whether macOS lets this helper')]
+        harness = refused + '''import Foundation
 import CoreFoundation
 typealias AXUIElement = Int
 func AXUIElementGetTypeID() -> CFTypeID { CFNumberGetTypeID() }
@@ -61,7 +65,8 @@ func attr(_ item: Int, _ key: String) -> Any? {
     if key == "AXTitle" { return item == 2 ? "Probe" : "Command" }
     return key == "AXEnabled" ? enabled : key == "AXFrontmost" ? false : nil
 }
-enum AXError: Int32 { case success = 0, failure = -25204, noValue = -25212 }
+enum AXError: Int32 { case success = 0, failure = -25204, noValue = -25212, apiDisabled = -25211 }
+var axFailure = AXError.failure
 var timeoutFailure = false
 var resetFailure = false
 var configuredTimeouts: [Float] = []
@@ -87,7 +92,7 @@ func AXUIElementSetMessagingTimeout(_ el: Int, _ seconds: Float) -> AXError {
 }
 func AXUIElementCopyAttributeValue(_ el: Int, _ key: CFString, _ out: inout CFTypeRef?) -> AXError {
     assert(key as String != "AXChildren")
-    if axError { return .failure }
+    if axError { return axFailure }
     out = attr(el, key as String) as CFTypeRef?
     return .success
 }
@@ -112,6 +117,7 @@ timeoutFailure = false; resetFailure = true; results.append(readMenuState(reques
 resetFailure = false; changingCount = true; countCalls = 0; results.append(readMenuState(request))
 changingCount = false; countDisappears = true; countCalls = 0; results.append(readMenuState(request))
 countDisappears = false; duplicate = true; results.append(readMenuState(request))
+duplicate = false; axError = true; axFailure = .apiDisabled; results.append(readMenuState(request))
 assert(rangeCounts.allSatisfy { $0 > 0 && $0 <= 5000 })
 assert(configuredTimeouts.allSatisfy { $0 >= 0 && $0 <= 1 })
 assert(configuredTimeouts.contains(0))
@@ -132,7 +138,8 @@ print(String(data:data,encoding:.utf8)!)
         self.assertEqual([r['error'] for r in rows[5:]],
             ['aborted_by_user','target_changed','invalid_menu_path','invalid_menu_path',
              'aborted_by_user','menu_read_budget_exceeded','menu_read_budget_exceeded','menu_read_timeout','menu_read_failed','menu_read_failed',
-             'menu_timeout_unavailable','menu_timeout_reset_failed','menu_state_changed','menu_state_changed','menu_not_found'])
+             'menu_timeout_unavailable','menu_timeout_reset_failed','menu_state_changed','menu_state_changed','menu_not_found','app_control_not_allowed'])
+        self.assertIn('Haejo Helper',rows[-1]['hint'])
 
     @unittest.skipUnless(shutil.which('xcrun'), 'Swift unavailable')
     def test_actual_swift_action_guard_rejects_nonboolean_enabled(self):

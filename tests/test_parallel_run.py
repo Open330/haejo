@@ -187,6 +187,7 @@ class WindowPlanningTests(unittest.TestCase):
                (self.listing([{'window_id':1},{'window_id':2},{'window_id':3,'claimed_by':'t-'+'a'*24}]),'parallel_no_free_window'),
                (lambda target:{'type':'error','error':'target_not_found'},'parallel_window_list_unavailable'),
                (lambda target:None,'parallel_window_list_unavailable'),
+               (lambda target:{'type':'error','error':'app_control_not_allowed'},'app_control_not_allowed'),
                (lambda target:{'type':'windows','windows':'none'},'parallel_window_list_unavailable')]
         for windows,code in cases:
             with self.subTest(code=code),patch('haejo.parallel_run.sys.platform','darwin'),patch('haejo.parallel_run.subprocess.Popen') as launch:

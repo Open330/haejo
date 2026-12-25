@@ -57,6 +57,11 @@ class MenuReadinessTests(unittest.TestCase):
             self.assertEqual('unavailable',result.state)
             self.driver.menu_state.assert_called_once()
             self.assertNotIn('PRIVATE',str(result))
+    def test_a_refused_app_is_named_and_not_polled(self):
+        self.driver.menu_state.return_value={'type':'error','error':'app_control_not_allowed'}
+        result=self.run_wait()
+        self.assertEqual(('unavailable','app_control_not_allowed'),(result.state,result.reason))
+        self.driver.menu_state.assert_called_once()
     def test_signed_backend_user_stop_is_not_polled_as_unavailability(self):
         self.driver.menu_state.return_value={'type':'error','error':'aborted_by_user','detail':'PRIVATE'}
         result=self.run_wait()

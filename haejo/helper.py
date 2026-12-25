@@ -745,6 +745,14 @@ class HelperDriver:
     def list_targets(self):
         return self._send({"type": "list_targets"})
 
+    def app_control_allowed(self, target: str) -> bool | None:
+        """Whether macOS lets the helper control one app, without asking the person.
+
+        None: this macOS or this helper has no per-app answer.
+        """
+        value = self._send({"type": "ping", "app_control_target": target}).get("app_control_allowed")
+        return value if isinstance(value, bool) else None
+
     def observe(self, target: str, mode: str = "tree_full",
                 require_window: bool = True, *, document_token=None, window_identity=False, reveal=None,
                 continuation=None, _settle_after_action=True, unhide=True, _live_scroll=False):
@@ -1431,7 +1439,7 @@ class HelperDriver:
 # The L2 surface is transport-independent: observe/act/wait_until only need a
 # `_send`, so the inherited-socket driver borrows the spawn driver's
 # implementations rather than keeping a second copy in step with the first.
-for _name in ("document_mode", "release_targets", "foreground_begin", "foreground_end", "windows", "scope_window", "select_tab", "identity", "list_targets", "observe", "_settled", "act", "credential_input", "credential_submit", "probe",
+for _name in ("document_mode", "release_targets", "foreground_begin", "foreground_end", "windows", "scope_window", "select_tab", "identity", "list_targets", "app_control_allowed", "observe", "_settled", "act", "credential_input", "credential_submit", "probe",
               "selection", "menu_state", "menu_items", "document_text", "document_window_status", "document_rtf_export", "document_attachment_metadata", "save_panel", "capture",
               "wait_until"):
     impl = getattr(HelperDriver, _name)

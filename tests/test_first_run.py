@@ -232,6 +232,47 @@ class FirstRunTests(unittest.TestCase):
         self.assertEqual(2, execute.call_count)
         activate.assert_called_once_with('com.apple.TextEdit')
 
+    REFUSED = dict(type='error', error='app_control_not_allowed', effect='not_started', hint='HOW')
+
+    def permission_case(self, reads, allowed):
+        driver = Mock(); driver.observe.side_effect = reads
+        driver.app_control_allowed.side_effect = allowed
+        ok = SimpleNamespace(ok=True, log=[])
+        execute, activate, say = Mock(return_value=ok), Mock(return_value=dict(foreground_verified=True)), Mock()
+        now = [0.0]
+        def sleep(seconds): now[0] += seconds
+        with patch('haejo.first_run.time.sleep', side_effect=sleep), \
+                patch('haejo.first_run.time.monotonic', side_effect=lambda: now[0]):
+            result = run_first_task(driver, launch=lambda _: dict(type='app_launch'), execute=execute,
+                                    activate=activate, say=say)
+        return result, driver, execute, activate, say
+
+    def test_ask_first_waits_for_the_answer_without_asking_again(self):
+        result, driver, execute, activate, say = self.permission_case(
+            [self.REFUSED, observation(OLD), observation(OLD+NEW), observation(OLD+DONE), observation(OLD+DONE)],
+            [False, False, False, True])
+        self.assertEqual('text_verified', result['status'])
+        self.assertEqual(['wait_for_app_permission'], result['recovery_steps'])
+        self.assertEqual(4, driver.app_control_allowed.call_count)
+        self.assertEqual(2, execute.call_count)
+        activate.assert_not_called(); say.assert_called_once()
+
+    def test_an_app_that_stays_refused_is_observed_once(self):
+        # Every observation opens the macOS prompt again, even after "Not Now".
+        for name, allowed, seconds in (('unanswered', lambda _: False, 60), ('old helper', lambda _: None, 0),
+                                       ('lost helper', OSError('gone'), 0)):
+            with self.subTest(name):
+                result, driver, execute, activate, say = self.permission_case(lambda *a, **k: self.REFUSED, allowed)
+                self.assertEqual(('failed', 'observe', 'app_control_not_allowed', 'not_started', 'HOW', seconds),
+                    tuple(result[key] for key in ('status', 'stage', 'error', 'effect', 'hint', 'seconds')))
+                self.assertEqual(1, driver.observe.call_count)
+                execute.assert_not_called(); activate.assert_not_called()
+                # Only a real wait is announced, with both ways to allow.
+                self.assertEqual(1 if seconds else 0, say.call_count)
+                self.assertEqual(['wait_for_app_permission'] if seconds else None, result.get('recovery_steps'))
+                if seconds:
+                    self.assertIn('Haejo Helper 옆의 ⓘ', say.call_args.args[0])
+
     def test_startup_picker_uses_observed_new_document_button_instead_of_disabled_menu(self):
         for title in ('New Document', '새로운 문서', '새 문서'):
             with self.subTest(title=title):
