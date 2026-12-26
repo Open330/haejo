@@ -202,6 +202,9 @@ def _confirmer(argv):
     return ask
 
 
+_PROVIDERS = ("auto", "claude", "codex", "gemini", "opencode", "cxweb")
+
+
 def _provider_from(argv):
     """Keep provider configuration out of the user's task text."""
     provider, rest, seen = "auto", [], False
@@ -219,7 +222,7 @@ def _provider_from(argv):
                 provider = argv[i]
             else:
                 provider = token.split("=", 1)[1]
-            if provider not in ("auto", "claude", "codex", "gemini", "opencode", "cxweb"):
+            if provider not in _PROVIDERS:
                 raise ValueError(f"unsupported provider: {provider!r}")
         else:
             rest.append(token)
@@ -1963,6 +1966,17 @@ def _dispatch_command(cmd, rest):
                 verify = verify or flag == '--verify-rounds'
                 rest = rest[:k] + rest[k+2:]
         words = [w for w in rest if w != "--verify"]
+        for flag in _COMPILE_VALUES:
+            if flag in words and (words.index(flag) + 1 == len(words)
+                                  or words[words.index(flag) + 1].startswith('-')):
+                print(f'{flag} requires a value; nothing was run')
+                return 2
+        unknown = _unknown_option(words, _COMPILE_OPTIONS)
+        if unknown is not None:
+            # It used to join the request and be sent to the model with it.
+            print(f"{unknown} 은(는) 여기서 쓸 수 없는 옵션이거나 = 없이 띄어 써야 하는 옵션입니다. "
+                  f"모델을 부르지 않았습니다.\n쓸 수 있는 옵션: {' '.join(_COMPILE_OPTIONS)}")
+            return 2
         for flag, setter in (("-o", "out"), ("--provider", "provider"),
                              ("--compile-engine", "provider"), ("--engine", "provider")):
             if flag in words:
@@ -1973,6 +1987,9 @@ def _dispatch_command(cmd, rest):
                 else:
                     provider = val
                 del words[k:k + 2]
+        if provider is not None and provider not in _PROVIDERS:
+            print(f"unsupported provider: {provider!r}; use {' | '.join(_PROVIDERS)}")
+            return 2
         intent = " ".join(w for w in words if w != "--helper")
         if not intent.strip():
             return _nothing_asked('compile')
@@ -2009,18 +2026,31 @@ def _dispatch_command(cmd, rest):
         from .reparam import parameterize as _par, digits_table as _dt
         src, out, derived = rest[0], None, {}
         words = rest[1:]
-        if "-o" in words:
-            k = words.index("-o"); out = words[k+1] if k+1 < len(words) else None
-        for w in words:
-            if w.startswith("--derived"):
-                _, _, expr = w.partition("=")
-                name, _, rhs = expr.partition("=") if "=" in expr else ("result", "", expr)
-                derived[name or "result"] = rhs or expr
+        i = 0
+        while i < len(words):
+            flag, equals, value = words[i].partition("=")
+            if flag in ("-o", "--derived") and not equals:
+                i += 1
+                value = words[i] if i < len(words) else ""
+            if flag == "-o" and value and not value.startswith("-"):
+                out = value
+            elif flag == "--derived" and value and not value.startswith("--"):
+                # A bare formula is the result's.
+                name, _, rhs = value.partition("=") if "=" in value else ("result", "", value)
+                derived[name or "result"] = rhs or value
+            elif flag not in ("--digits", "--helper") or equals:
+                print(f"{flag}: not an option here, or its value is missing; nothing was saved")
+                return 2
+            i += 1
         if _os.path.exists(src):
             with open(src, encoding="utf-8") as source:
                 flow = _F.from_json(source.read())
         else:
-            flow = _load_recipe(src)
+            try:
+                flow = _load_recipe(src)
+            except FileNotFoundError:
+                print(f"unknown_flow: no recipe named '{src}' — names: haejo list", file=sys.stderr)
+                return 2
         tmpl = _par(flow, params, tables=_dt() if "--digits" in words else None,
                     derived=derived or None)
         if out:
@@ -2030,7 +2060,7 @@ def _dispatch_command(cmd, rest):
             path = FlowStore().save(tmpl)
         print(f"  ✓ 파라미터화: {path}")
         print(f"    params={tmpl.params} derived={tmpl.derived or {}}")
-        print(f"    실행:  haejo run {path} " + " ".join(f"-p {k}=…" for k in tmpl.params))
+        print(f"    실행:  haejo run {path} " + " ".join(f"-p {k}=…" for k in tmpl.params if k not in (tmpl.derived or {})))
         return 0
 
     if cmd == "run":
@@ -2328,6 +2358,10 @@ _DO_READ_EARLIER = ('--provider', '--general-timeout', '--max-screens', '--promp
                     '--max-pages', '--journal-dir')
 
 
+_COMPILE_VALUES = ('-o', '--provider', '--compile-engine', '--engine')
+_COMPILE_OPTIONS = ('--verify', '--verify-rounds', '--repair-rounds', '--helper') + _COMPILE_VALUES
+
+
 def _unknown_do_option(words):
     """The first word shaped like an option that `do` does not have.
 
@@ -2337,7 +2371,10 @@ def _unknown_do_option(words):
     menu approval and are refused while that is off.
     """
     from .menu_approval import enabled
-    known = _DO_OPTIONS + (_DO_MENU_OPTIONS if enabled() else ())
+    return _unknown_option(words, _DO_OPTIONS + (_DO_MENU_OPTIONS if enabled() else ()))
+
+
+def _unknown_option(words, known):
     for i, word in enumerate(words):
         if (re.fullmatch(r'--[A-Za-z][\w-]*(=.*)?', word, re.S) and word not in known
                 and (i == 0 or words[i - 1] != '--trace')):
