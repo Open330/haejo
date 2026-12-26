@@ -58,6 +58,27 @@ _WORDS = {
     "commit_unverified": ("변경이 끝났는지 확인하지 못했어요.", ""),
 }
 
+# Refused while the Flow was checked, before its first step: the Flow (or the way
+# it was started) has to change, so running it again as it is cannot help.
+_REFUSED = ("이 방식으로는 실행할 수 없는 단계가 있어 시작하지 않았어요.",
+            "위에 나온 단계(0부터 셈)와 이유를 보고 Flow를 고치세요. --helper 없이 실행했다면 붙여 보세요.")
+_REFUSED_WORDS = {
+    **dict.fromkeys(("invalid_action", "invalid_wait", "visual_scope_required", "drag_unavailable",
+                     "explicit_opening_contract_required", "upload_contract_required",
+                     "attach_contract_required", "window_preparation_contract_required",
+                     "focused_document_guard_unavailable", "navigation_contract_required",
+                     "composed_text_aims", "decision_drives_consent"), _REFUSED),
+    "contract_required": ("안전 정보(safety)가 없는 단계가 있어 시작하지 않았어요.",
+                          "그 단계에 safety를 채우세요. 예시: haejo run --help --example"),
+    "unverifiable_input_step": ("결과를 확인할 방법이 없는 입력 단계가 있어 시작하지 않았어요.",
+                                "그 단계에 postcondition(실행한 뒤 화면에 보일 결과)을 적으세요."),
+    "selection_label_required": ("고를 항목이 적히지 않은 단계가 있어 시작하지 않았어요.",
+                                 "그 단계의 params.option_label에 화면에 보이는 항목 이름을 적으세요."),
+    "unsupported_schema": ("이 버전이 읽을 수 없는 Flow 형식이라 시작하지 않았어요.",
+                           "Flow의 schema 값을 확인하세요."),
+}
+_WORDS.update(_REFUSED_WORDS)
+
 # A read or a wait did not "do" anything, so the words above would mislead.
 _READ_WORDS = {
     "postcondition_timeout": ("기다린 내용이 화면에 나타나지 않았어요.", "읽으려는 화면이 열려 있는지 확인하세요."),
@@ -70,6 +91,7 @@ _READS = ("read", "wait_until")
 _RETRY = {
     "earlier": "여기서는 보낸 입력이 없지만, 앞에서 이미 입력을 보냈을 수 있어요. 처음부터 다시 실행하지 말고, "
                "앱의 지금 상태를 확인한 뒤 멈춘 곳부터 이어서 하세요.",
+    "refused": "아직 보낸 입력은 없지만, 그대로 다시 실행하면 같은 이유로 멈춰요.",
     "not_started": "아직 보낸 입력이 없으니, 확인한 뒤 다시 실행해도 돼요.",
     "dispatched": "이미 보낸 입력이 있어요. 처음부터 다시 실행하면 같은 입력이 반복될 수 있으니, "
                   "앱의 지금 상태를 먼저 확인하세요.",
@@ -130,6 +152,8 @@ def retry_advice(result, *, earlier=False):
         effect = "not_started"
     if effect == "not_started" and earlier:
         effect = "earlier"
+    elif effect == "not_started" and result.log and _code_and_detail(result.log[-1])[0] in _REFUSED_WORDS:
+        effect = "refused"
     return _RETRY.get(effect, _RETRY["unknown"])
 
 
