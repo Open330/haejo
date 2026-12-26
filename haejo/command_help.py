@@ -335,9 +335,12 @@ def _specific_help(command, args):
             "usage: haejo observe <bundle-id> --helper [--json] "
             "[--all-windows | --document /absolute/path] [--reveal TEXT] "
             "[--overview | --region NAME] "
-            "[--until TEXT | --until-text TEXT | --until-gone TEXT] [--timeout SECONDS]\n"
+            "[--window-id ID | --window-match title=TEXT] [--window-identity] "
+            "[--until '<postcondition JSON>' | --until-text TEXT | --until-gone TEXT] [--timeout SECONDS]\n"
             "Example: haejo observe com.apple.calculator --helper\n"
             "Read current accessibility selectors. --json includes capabilities.\n"
+            "--window-id (from haejo windows) or --window-match reads one window; "
+            "with --json, --window-identity adds which process and window was read.\n"
             "Use --document to pin a TextEdit document; session reuses the connection."
         )
     if command == 'parallel':
