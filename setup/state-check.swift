@@ -128,13 +128,14 @@ import Foundation
   defer { try? fm.removeItem(at: temp) }
   let root = temp.appendingPathComponent("runtime"), home = temp.appendingPathComponent("home")
   func directory(_ path: URL) { try! fm.createDirectory(at: path, withIntermediateDirectories: true) }
-  directory(root.appendingPathComponent("launcher")); directory(root.appendingPathComponent("skill"))
+  directory(root.appendingPathComponent("launcher")); directory(root.appendingPathComponent("skill/ko"))
   try! Data("fixture".utf8).write(to: root.appendingPathComponent("launcher/haejo"))
   try! Data("---\nname: haejo\n---\n".utf8).write(to: root.appendingPathComponent("skill/SKILL.md"))
   func status(_ environment: [String:String] = [:]) -> AgentConnection { agentConnection(root: root, home: home, environment: environment) }
   assert(status() == .missing)
   let targets = [(".local/bin/haejo", "launcher/haejo"),
-                 (".claude/skills/haejo", "skill"), (".codex/skills/haejo", "skill")]
+                 (".claude/skills/haejo", "skill"), (".codex/skills/haejo", "skill"),
+                 (".claude/skills/해줘", "skill/ko"), (".codex/skills/해줘", "skill/ko")]
   for (name, destination) in targets {
     let link = home.appendingPathComponent(name); directory(link.deletingLastPathComponent())
     try! fm.createSymbolicLink(at: link, withDestinationURL: root.appendingPathComponent(destination))
@@ -144,7 +145,7 @@ import Foundation
   let canonicalHome = URL(fileURLWithPath: home.path, isDirectory: true)
   let repeatedProfile = ["CODEX_HOME": home.appendingPathComponent(".codex").path + "/"]
   assert(agentConnection(root: canonicalRoot, home: canonicalHome, environment: repeatedProfile) == .current)
-  assert(agentConnectionLinks(root: canonicalRoot, home: canonicalHome, environment: repeatedProfile).count == 3)
+  assert(agentConnectionLinks(root: canonicalRoot, home: canonicalHome, environment: repeatedProfile).count == 5)
   assert(status(["HAEJO_BIN_DIR":""]) == .current)
   let codex = home.appendingPathComponent(".codex/skills/haejo")
   try! fm.removeItem(at: codex); assert(status() == .missing)
