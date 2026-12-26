@@ -1697,27 +1697,27 @@ def _dispatch_command(cmd, rest):
 
     if cmd == "vroid-focus":
         from .vroid_focus import main as focus_main
-        return focus_main(rest, _make_driver(rest))
+        return focus_main(rest, _DriverOnFirstUse(rest))
 
     if cmd == "capture":
         from .native_drag import capture_main
-        return capture_main(rest, _make_driver(rest))
+        return capture_main(rest, _DriverOnFirstUse(rest))
     if cmd == "drag":
         from .native_drag import main as drag_main
-        return drag_main(rest, _make_driver(rest))
+        return drag_main(rest, _DriverOnFirstUse(rest))
     if cmd == 'resize':
         from .window_resize import main as resize_main
-        driver = _make_driver(rest)
+        driver = _DriverOnFirstUse(rest)
         try:
             return resize_main(rest, driver)
         finally:
             driver.close()
     if cmd == "hover":
         from .native_hover import main as hover_main
-        return hover_main(rest, _make_driver(rest))
+        return hover_main(rest, _DriverOnFirstUse(rest))
     if cmd == "vroid-drag":
         from .vroid_drag import main as drag_main
-        return drag_main(rest, _make_driver(rest))
+        return drag_main(rest, _DriverOnFirstUse(rest))
 
     if cmd == "document-attachments":
         if len(rest) != 2 or rest.count('--helper') != 1:
@@ -2119,6 +2119,12 @@ def _dispatch_command(cmd, rest):
         if rest and _os.path.exists(rest[0]) and rest[0].endswith(".json"):
             print("  (" + rest[0] + " 은 IR 파일이라 바로 실행합니다)")
             return main(["run"] + rest)
+        unknown = _unknown_do_option(rest)
+        if unknown is not None:
+            print(f"{unknown} 은(는) 여기서 쓸 수 없는 옵션입니다. 아무것도 실행하지 않았습니다.\n"
+                  f"부탁하는 말의 일부라면 따옴표로 묶어 주세요: haejo do \"… {unknown} …\"\n"
+                  f"쓸 수 있는 옵션: {' '.join(_DO_OPTIONS + _DO_READ_EARLIER)}")
+            return 2
         intent = " ".join(rest)
         if not intent.strip():
             return _nothing_asked('do')
@@ -2314,6 +2320,49 @@ def _dispatch_command(cmd, rest):
     from .command_help import unknown_command
     print(unknown_command(cmd))
     return 2
+
+
+_DO_OPTIONS = ('--helper', '--yes', '--think', '--learn', '--strict', '--trace', '--no-indicator')
+_DO_MENU_OPTIONS = ('--approval', '--json')
+_DO_READ_EARLIER = ('--provider', '--general-timeout', '--max-screens', '--prompt-budget',
+                    '--max-pages', '--journal-dir')
+
+
+def _unknown_do_option(words):
+    """The first word shaped like an option that `do` does not have.
+
+    It used to join the request, so a mistyped `--helpr` was read as something
+    the person had asked for. A quoted request is one word with spaces in it
+    and may contain any option it likes. `--json` and `--approval` belong to
+    menu approval and are refused while that is off.
+    """
+    from .menu_approval import enabled
+    known = _DO_OPTIONS + (_DO_MENU_OPTIONS if enabled() else ())
+    for i, word in enumerate(words):
+        if (re.fullmatch(r'--[A-Za-z][\w-]*(=.*)?', word, re.S) and word not in known
+                and (i == 0 or words[i - 1] != '--trace')):
+            return word.partition('=')[0]
+    return None
+
+
+class _DriverOnFirstUse:
+    """Makes the driver when a command first needs it.
+
+    These commands check their own arguments, but were handed a driver first:
+    `haejo resize` alone answered with a missing permission, not its usage.
+    """
+
+    def __init__(self, rest):
+        self._rest, self._made = rest, None
+
+    def __getattr__(self, name):
+        if self._made is None:
+            self._made = _make_driver(self._rest)
+        return getattr(self._made, name)
+
+    def close(self):
+        if self._made is not None:
+            self._made.close()
 
 
 def _nothing_asked(command):
