@@ -1874,6 +1874,11 @@ private func flowErrorMessage(_ code: String, _ detail: String = "") -> String {
      "legacy_schema":"이전 형식(schema 1)의 Flow예요. 변환한 뒤 사용할 수 있어요.",
      "corrupt_flow":"Flow 파일이 손상되어 읽을 수 없어요.",
      "library_unavailable":"Flow 보관함을 읽지 못했어요.",
+     "flow_changed":"그사이 Flow가 다른 곳에서 바뀌어 저장하지 않았어요. 새로고침한 뒤 다시 고쳐 주세요.",
+     "invalid_flow_digest":"Flow의 현재 상태를 확인하지 못해 저장하지 않았어요. 새로고침한 뒤 다시 고쳐 주세요.",
+     "flow_too_large":"Flow 파일이 너무 커서 읽지 않았어요(최대 4MB).",
+     "file_unavailable":"선택한 파일을 읽지 못했어요. 파일 위치와 권한을 확인하세요.",
+     "invalid_arguments":"바꿀 내용이 없거나 형식이 맞지 않아 저장하지 않았어요.",
      "runtime_unavailable":"Haejo 실행 파일을 찾지 못했어요. 앱을 다시 설치해 주세요."][code]
     return known ?? ("오류 코드: " + String(code.prefix(80)) + (detail.isEmpty ? "" : " · " + String(detail.prefix(160))))
 }
