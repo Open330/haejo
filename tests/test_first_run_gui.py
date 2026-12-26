@@ -86,6 +86,14 @@ class FirstRunGUIStateTests(unittest.TestCase):
             try! rep.representation(using:.png, properties:[:])!.write(to:URL(fileURLWithPath:CommandLine.arguments[i+1] + ".refused.png"))
         }
         state.firstTaskAppRefused = false
+        // A connection failure stays while it is true and goes once it is not.
+        connection = .missing
+        message.stringValue = "failed"; shownConnectionFailure = ("failed", .missing)
+        render()
+        assert(message.stringValue == "failed" && !message.isHidden)
+        connection = .current
+        render()
+        assert(message.isHidden, "Still says the connection failed after it was made")
         render()
         assert(allowFirstTaskAppButton.isHidden)
         let pending = directory.appendingPathComponent("owned-launch.command")

@@ -51,11 +51,10 @@ func firstRunAgents(home: URL, environment: [String: String],
         + [home.appendingPathComponent(".local/bin").path,
            home.appendingPathComponent(".npm-global/bin").path,
            home.appendingPathComponent(".volta/bin").path,
-           home.appendingPathComponent(".claude/local").path,
-           home.appendingPathComponent(".bun/bin").path,
-           home.appendingPathComponent("Library/pnpm").path,
            "/opt/homebrew/bin", "/usr/local/bin"]
         + nodeManagerBins(home: home, environment: environment, listDirectory: listDirectory)
+        // Last: a copy left here by an earlier install must not win over the one in use.
+        + [".claude/local", ".bun/bin", "Library/pnpm"].map { home.appendingPathComponent($0).path }
     return [("Claude Code", "claude"), ("Codex", "codex")].compactMap { name, command in
         guard let folder = paths.first(where: { $0.hasPrefix("/") && executable(URL(fileURLWithPath: $0).appendingPathComponent(command).path) }) else { return nil }
         return FirstRunAgent(name: name, executable: URL(fileURLWithPath: folder).appendingPathComponent(command))
@@ -192,7 +191,8 @@ func agentConnection(root: URL, home: URL, environment: [String: String]) -> Age
 
 /// The place that keeps the installer from adding its links, and what the
 /// person can do about it. Paths are walked as the installer names them, since
-/// `mkdir` stops at a link whose target is gone. Reads only.
+/// `mkdir` stops at a link whose target is gone. Ask only after the installer
+/// failed. Reads only.
 enum ConnectionBlocker: Equatable {
     case readOnly(String)      // a folder this account cannot write to
     case notAFolder(String)    // a file, or a link that leads to no folder
@@ -210,16 +210,12 @@ enum ConnectionBlocker: Equatable {
     }
 }
 
-func agentConnectionBlocker(root: URL, home: URL, environment: [String: String]) -> ConnectionBlocker? {
+func agentConnectionBlocker(home: URL, environment: [String: String]) -> ConnectionBlocker? {
     let fm = FileManager.default
-    func leadsTo(_ link: URL, _ target: String) -> Bool {
-        fm.fileExists(atPath: link.path)
-            && link.resolvingSymlinksInPath().path == root.appendingPathComponent(target).resolvingSymlinksInPath().path
-    }
     let bin = environment["HAEJO_BIN_DIR"].flatMap { $0.isEmpty ? nil : $0 } ?? home.appendingPathComponent(".local/bin").path
-    let places = [(URL(fileURLWithPath: bin), "launcher/haejo")]
-        + agentSkillFolders(home: home, environment: environment).map { ($0, "skill") }
-    for (folder, target) in places where !leadsTo(folder.appendingPathComponent("haejo"), target) {
+    // In the installer's order. It writes every link again, so a folder whose
+    // links are already right still stops it.
+    for folder in [URL(fileURLWithPath: bin)] + agentSkillFolders(home: home, environment: environment) {
         var path = folder.path
         // attributesOfItem does not follow a link, so a broken one still counts.
         while path != "/" && (try? fm.attributesOfItem(atPath: path)) == nil {
