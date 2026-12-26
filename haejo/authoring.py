@@ -780,6 +780,16 @@ _APP_ALIASES = {
 }
 
 
+# "미리 알림" is also what a calendar event has, so with a space it is the app
+# only where something is put into it, and only when no other app is named.
+_REMINDERS_AS_A_PLACE = re.compile(r"미리 알림\s*(?:에|앱)")
+
+# What follows (Korean) or precedes (English) a name that is where the work
+# happens, rather than what it is about: "메모에 터미널 명령어 적어줘".
+_PLACE_AFTER = re.compile(r"\s*(?:에|으?로|앱|창|화면)|\s+(?:app|window)\b")
+_PLACE_BEFORE = re.compile(r"\b(?:in|into|to|from|on|using|with)\s+(?:the\s+)?$")
+
+
 # Windows names its apps by executable. Packaged apps (Calculator, Photos)
 # are not listed: their content runs outside the framed window's process.
 _WINDOWS_APP_ALIASES = {
@@ -806,30 +816,53 @@ def guess_target(intent: str, driver: Driver) -> str | None:
     return app if running else None
 
 
-def closed_app_named(intent: str, driver: Driver) -> str | None:
-    """The one app the request names, when it is not running."""
-    app, running = _named_app(intent, driver)
+def closed_app_named(intent: str, driver: Driver, only_as_place: bool = False) -> str | None:
+    """The one app the request names, when it is not running.
+
+    `only_as_place` leaves out a name that may be a plain noun, as in
+    "터미널에 나온 오류 메시지 읽어줘".
+    """
+    app, running = _named_app(intent, driver, only_as_place)
     return None if running else app
 
 
-def _named_app(intent: str, driver: Driver) -> tuple[str | None, bool]:
+def said_as(name: str, said: str) -> str:
+    """How lower-case `said` uses `name`: "place", "mention", or "" for not at all.
+
+    "사파리 말고" rules Safari out, so it does not count as naming it.
+    """
+    use = ""
+    for m in re.finditer(re.escape(name.lower()), said):
+        after = said[m.end():]
+        if re.match(r"\s*(?:앱|창)?\s*말고", after):
+            continue
+        if _PLACE_AFTER.match(after) or _PLACE_BEFORE.search(said[:m.start()]):
+            return "place"
+        use = "mention"
+    return use
+
+
+def _named_app(intent: str, driver: Driver, only_as_place: bool = False) -> tuple[str | None, bool]:
     said = intent.lower()
-    hits = []
+    uses: dict[str, set[str]] = {}
     # The system names its apps in its own language while people name them in
     # theirs, so an English-locale Mac never matches "계산기" on its own.
-    for word, bundle in (_WINDOWS_APP_ALIASES if sys.platform == "win32" else _APP_ALIASES).items():
-        if word in said:
-            hits.append(bundle)
+    names = list((_WINDOWS_APP_ALIASES if sys.platform == "win32" else _APP_ALIASES).items())
     apps = driver.list_targets()["apps"]
-    for app in apps:
-        for name in (app["displayName"], app["id"]):
-            if name and name.lower() in said:
-                hits.append(app["id"])
-                break
-    unique = sorted(set(hits))
-    if len(unique) != 1:
+    names += [(name, app["id"]) for app in apps for name in (app["displayName"], app["id"]) if name]
+    for name, bundle in names:
+        use = said_as(name, said)
+        if use:
+            uses.setdefault(bundle, set()).add(use)
+    if not uses and sys.platform != "win32" and _REMINDERS_AS_A_PLACE.search(said):
+        uses["com.apple.reminders"] = {"place"}
+    named = sorted(uses)
+    if len(named) > 1 or only_as_place:
+        # Two names, one of them only the subject: the place is the app.
+        named = [bundle for bundle in named if "place" in uses[bundle]]
+    if len(named) != 1:
         return None, False
-    return unique[0], unique[0] in {app["id"] for app in apps}
+    return named[0], named[0] in {app["id"] for app in apps}
 
 
 def pick_target(intent: str, driver: Driver, provider: str = "auto") -> str:

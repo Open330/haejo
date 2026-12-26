@@ -121,11 +121,56 @@ class TargetTests(unittest.TestCase):
         for intent, front, target in (("Terminal 창 읽어줘", TERMINAL[0], TERMINAL[0]),
                                       ("터미널에 나온 오류 메시지 읽어줘", TERMINAL[0], TERMINAL[0]),
                                       ("아이텀 창 읽어줘", "com.googlecode.iterm2", "com.googlecode.iterm2"),
+                                      ("터미널 읽어줘", TERMINAL[0], TERMINAL[0]),
+                                      ("read the errors in Terminal", TERMINAL[0], TERMINAL[0]),
                                       ("이 버튼 눌러줘", "com.apple.Safari", "com.apple.Safari")):
             with self.subTest(intent=intent):
                 _, general = self.turn(intent, front, TERMINAL)
                 self.assertEqual(target, general.call_args.args[0])
 
+    def test_a_word_about_terminals_never_sends_the_work_to_one(self):
+        for intent in ("terminal 명령어 정리해줘", "iTerm 창에 ls 입력해줘", "콘솔 앱에서 오류 검색해줘"):
+            with self.subTest(intent=intent):
+                turn, general = self.turn(intent, TERMINAL[0], TERMINAL)
+                self.assertEqual("unknown_task", turn.status)
+                general.assert_not_called()
+
+    @unittest.skipIf(sys.platform == "win32", "macOS app names")
+    def test_the_app_the_text_goes_into_wins_over_the_terminal_in_the_text(self):
+        notes = ("com.apple.Notes", "Notes")
+        for intent in ("메모에 터미널 명령어 정리라고 적어줘", "메모에 terminal 명령어 정리라고 적어줘",
+                       "터미널 말고 메모에 안녕이라고 써줘", "terminal 말고 메모에 안녕이라고 써줘"):
+            for name in ("Terminal", "터미널"):
+                front = (TERMINAL[0], name)
+                with self.subTest(intent=intent, name=name):
+                    turn, general = self.turn(intent, front[0], front)
+                    self.assertEqual("needs_handoff", turn.status)
+                    self.assertIn("haejo launch com.apple.Notes", turn.say)
+                    general.assert_not_called()
+                    _, general = self.turn(intent, front[0], front, notes)
+                    self.assertEqual(notes[0], general.call_args.args[0])
+
+    @unittest.skipIf(sys.platform == "win32", "macOS app names")
+    def test_text_taken_from_the_terminal_to_a_closed_app_asks_to_open_it(self):
+        turn, general = self.turn("터미널에 나온 오류를 메모에 적어줘", TERMINAL[0], TERMINAL)
+        self.assertEqual("needs_handoff", turn.status)
+        general.assert_not_called()
+
+    @unittest.skipIf(sys.platform == "win32", "macOS app names")
+    def test_an_app_that_was_ruled_out_is_not_the_target(self):
+        safari, notes = ("com.apple.Safari", "Safari"), ("com.apple.Notes", "Notes")
+        for intent in ("메모 말고 이 창에 안녕이라고 써줘", "메모 앱 말고 이 창에 안녕이라고 써줘"):
+            _, general = self.turn(intent, safari[0], safari, notes)
+            self.assertEqual(safari[0], general.call_args.args[0])
+
+    @unittest.skipIf(sys.platform == "win32", "macOS app names")
+    def test_reminders_written_with_a_space_is_the_app_only_as_a_place(self):
+        safari, reminders = ("com.apple.Safari", "Safari"), ("com.apple.reminders", "Reminders")
+        for intent, target in (("미리 알림에 우유 사기 추가해줘", reminders[0]),
+                               ("이 회의에 미리 알림 추가해줘", safari[0])):
+            with self.subTest(intent=intent):
+                _, general = self.turn(intent, safari[0], safari, reminders)
+                self.assertEqual(target, general.call_args.args[0])
 
     @unittest.skipIf(sys.platform == "win32", "macOS app names")
     def test_an_alert_in_the_calendar_is_not_the_reminders_app(self):

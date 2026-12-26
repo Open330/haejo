@@ -340,7 +340,7 @@ def _specific_help(command, args):
             "Example: haejo observe com.apple.calculator --helper\n"
             "Read current accessibility selectors. --json includes capabilities.\n"
             "--window-id (from haejo windows) or --window-match reads one window; "
-            "with --json, --window-identity adds which process and window was read.\n"
+            "with --json, --window-identity adds which process and window was read (not with --until...).\n"
             "Use --document to pin a TextEdit document; session reuses the connection."
         )
     if command == 'parallel':

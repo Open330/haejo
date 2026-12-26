@@ -1693,6 +1693,8 @@ def _dispatch_command(cmd, rest):
             note=tab_note(driver)
             if note:print(note,file=sys.stderr)
         if until is not None:
+            if identities:
+                print('--window-identity is not reported with --until', file=sys.stderr)
             import time as _time
             started = _time.monotonic()
             import inspect

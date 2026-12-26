@@ -23,6 +23,10 @@ class ActivityReasonTests(unittest.TestCase):
         self.assertIn('new_text_area_not_unique', codes)
         self.assertEqual([], sorted(codes - {code for code, _ in self.reasons()}))
 
+    def test_a_code_without_words_still_says_the_task_did_not_finish(self):
+        source = (ROOT / 'setup/ActivityCenter.swift').read_text(encoding='utf-8')
+        self.assertIn('][code] ?? ("작업을 마치지 못했어요. 오류 코드: "', source)
+
     def test_no_code_is_listed_twice(self):
         # Swift traps on a repeated key the first time the table is read.
         codes = [code for code, _ in self.reasons()]

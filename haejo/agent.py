@@ -110,10 +110,24 @@ WINDOWS_UNKNOWN_TASK = ("저장된 flow 중에 이 말에 맞는 것이 없어�
                         "haejo replay·run·batch로 실행해 주세요. docs/windows.md 참고.")
 
 
-_TERMINALS = frozenset((
-    "com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "dev.warp.Warp-Stable",
-    "net.kovidgoyal.kitty", "org.alacritty", "com.github.wez.wezterm"))
-_SAYS_TERMINAL = re.compile("터미널|terminal|아이텀|iterm|콘솔|명령 ?창|ghostty|warp|kitty|alacritty|wezterm", re.I)
+_TERMINALS = {
+    "com.apple.Terminal": (), "com.googlecode.iterm2": ("아이텀", "iterm2", "iterm"),
+    "com.mitchellh.ghostty": ("ghostty",), "dev.warp.Warp-Stable": ("warp",),
+    "net.kovidgoyal.kitty": ("kitty",), "org.alacritty": ("alacritty",),
+    "com.github.wez.wezterm": ("wezterm",)}
+# Acting on the terminal itself: "터미널 읽어줘" has no place marker.
+_TERMINAL_OBJECT = re.compile(r"\s*(?:을|를|의)?\s*(?:읽|보여|봐|닫|스크롤|확인|내용|출력|read\b)")
+
+
+def _asks_for_terminal(intent: str, bundle: str) -> bool:
+    """Whether the work is in this terminal, not merely about terminals."""
+    from .authoring import said_as
+    said = intent.lower()
+    for name in ("터미널", "terminal", "명령 창", "명령창", *_TERMINALS[bundle]):
+        use = said_as(name, said)
+        if use == "place" or use and _TERMINAL_OBJECT.match(said.split(name, 1)[1]):
+            return True
+    return False
 
 
 def _frontmost() -> str:
@@ -492,17 +506,17 @@ class Agent:
         from .authoring import closed_app_named, guess_target
         from .contract import Envelope
         goal = reading.get("goal") or intent
-        target = guess_target(intent, self.driver)
-        if not target:
-            target = _frontmost()
-            if target in _TERMINALS and not _SAYS_TERMINAL.search(intent):
-                # In front only because the command was typed there. Reading it,
-                # or typing into it, is never what was asked.
-                closed = closed_app_named(intent, self.driver)
-                if closed:
-                    return Turn("needs_handoff",
-                                f"{closed} 앱이 열려 있지 않아요. 이 앱에서 할 일이면 연 뒤 다시 실행하고, "
-                                f"다른 앱이면 이름을 같이 말씀해 주세요: haejo launch {closed} --helper")
+        target = guess_target(intent, self.driver) or _frontmost()
+        if target in _TERMINALS:
+            # In front only because the command was typed there, or a word in
+            # what the person wants written. Reading it, or typing into it, is
+            # what was asked only when the request places the work there.
+            closed = closed_app_named(intent, self.driver, only_as_place=_asks_for_terminal(intent, target))
+            if closed:
+                return Turn("needs_handoff",
+                            f"{closed} 앱이 열려 있지 않아요. 이 앱에서 할 일이면 연 뒤 다시 실행하고, "
+                            f"다른 앱이면 이름을 같이 말씀해 주세요: haejo launch {closed} --helper")
+            if not _asks_for_terminal(intent, target):
                 target = ""
         if not target:
             return Turn("unknown_task",
