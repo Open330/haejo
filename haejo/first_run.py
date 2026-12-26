@@ -8,6 +8,7 @@ from .flow import Flow, Step, Selector, Postcondition, replay, pin_params, _repl
 from .contract import SafetyContract, Resource, ContextBinding
 from .agent import Agent
 from .library import textedit_new_document
+from .failure_guidance import first_task_next_step
 
 TARGET = 'com.apple.TextEdit'
 TEXT = 'Hello, World!\nHaejo로 작성했습니다.'
@@ -119,6 +120,7 @@ def run_first_task(driver, *, launch=launch_app, execute=replay, present=None, a
                 if extra.get('error') in ('window_list_unavailable', 'window_identity_unavailable'):
                     extra['hint'] = ('문서 생성과 입력을 시작하지 않았습니다. TextEdit이 응답하는지 확인한 뒤 '
                                      '첫 작업을 다시 실행하세요. 앱을 다시 열기 전에는 저장하지 않은 작업을 확인하세요.')
+            extra.setdefault('hint', first_task_next_step(stage, extra.get('error')))
         if recovery:
             extra['recovery_steps'] = list(recovery)
         return dict(type='first_run', status=status, stage=stage,

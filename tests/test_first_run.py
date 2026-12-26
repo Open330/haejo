@@ -273,6 +273,30 @@ class FirstRunTests(unittest.TestCase):
                 if seconds:
                     self.assertIn('Haejo Helper 옆의 ⓘ', say.call_args.args[0])
 
+    def test_every_failure_says_what_to_do_and_what_is_left_in_textedit(self):
+        def failed(error, detail=None):
+            return SimpleNamespace(ok=False, events=[], log=[dict(status='error', error=error, detail=detail)])
+        ok = SimpleNamespace(ok=True, log=[])
+        none, blank, typed = '문서는 만들지 않았으니', '글자는 입력하지 않았어요', '이미 들어갔을 수 있어요'
+        launch = run_first_task(Mock(), launch=lambda _: dict(type='error', error='launch_failed'))
+        locked, *_ = self.run_case(before=dict(type='error', error='screen_locked'))
+        stopped, *_ = self.recovery_case([observation(OLD)], [failed('screen_locked')])
+        missing, *_ = self.recovery_case([observation(OLD)]*9, [failed('target_missing')])
+        person, *_ = self.recovery_case([observation(OLD)], [failed('aborted_by_user')])
+        write, *_ = self.recovery_case([observation(OLD), observation(OLD+NEW)], [ok, failed('stale_observation')])
+        for result, stage, words, left in (
+                (launch, 'launch', '첫 작업이 중간에 멈췄어요', none), (locked, 'observe', '화면 잠금을 푸세요', none),
+                (stopped, 'new_document', '화면 잠금을 푸세요', blank),
+                (missing, 'new_document', '화면에서 필요한 항목을 찾지 못했어요', blank),
+                (person, 'new_document', '중지 요청을 받아 멈췄어요', blank),
+                (write, 'write', '화면이 도중에 바뀌었을 수 있어서', typed)):
+            with self.subTest(stage=stage, error=result.get('error')):
+                self.assertEqual(('failed', stage), (result['status'], result['stage']))
+                self.assertIn(words, result['hint']); self.assertIn(left, result['hint'])
+                self.assertNotIn('Flow', result['hint'])
+        # The person stopped it: say so, without inviting another run.
+        self.assertNotIn('다시 실행', person['hint'])
+
     def test_startup_picker_uses_observed_new_document_button_instead_of_disabled_menu(self):
         for title in ('New Document', '새로운 문서', '새 문서'):
             with self.subTest(title=title):
