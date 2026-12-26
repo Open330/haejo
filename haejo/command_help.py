@@ -238,6 +238,57 @@ def _specific_help(command, args):
             "Exit codes: 0 ready, 1 required check failed, 2 usage/platform, 3 sandboxed.\n"
             "For the optional Playwright/Chromium runtime, use haejo web status --json."
         )
+    if command == "do":
+        return (
+            'usage: haejo do "<request>" [--helper] [--yes] [options]\n'
+            'Quote the request. A known recipe runs without a model; otherwise a model reads the request and the screen.\n'
+            '  --helper          use the signed helper that holds the Mac permissions\n'
+            '  --yes, -y         answer yes to steps that ask first (saving, sending)\n'
+            '  --strict          only phrasings Haejo already knows; never ask a model to read the request\n'
+            '  --learn           author a recipe for an unknown task (uses a model)\n'
+            '  --think [N]       let a run ask a model when the screen disagrees, at most N times; 0 = never.\n'
+            '                    Unset: 0 for built-in recipes, 1 for ones promoted from a walk\n'
+            '  --provider auto|claude|codex|gemini|opencode|cxweb   which model to use\n'
+            '  --max-screens N   most screens to work through for a task without a recipe (default 8)\n'
+            '  --max-pages N     most parts of one long screen to show the model (default 8)\n'
+            '  --prompt-budget N size of one screen question to the model (default 16000)\n'
+            '  --general-timeout SECONDS   stop such a task after this long (default: no limit)\n'
+            '  --trace run.json  record a reproducible trace\n'
+            '  --no-indicator    do not outline the window being used\n'
+            '  --journal-dir /absolute/private/run   refuse duplicate input after a restart (macOS)\n'
+            '  --json, --approval ap_…   only while approval in the menu app is on'
+        )
+    if command == "compile":
+        return (
+            'usage: haejo compile "<request>" [-o flow.json] [--provider NAME] [--repair-rounds N] [--verify | --verify-rounds N]\n'
+            'Ask a model to write a recipe and save it. No app is operated unless --verify is given.\n'
+            '  -o flow.json        write here instead of the saved flows\n'
+            '  --provider auto|claude|codex|gemini|opencode|cxweb   which model to use\n'
+            '                      (--compile-engine and --engine are the same option)\n'
+            '  --repair-rounds N   ask the model again about an invalid recipe, at most N times (default 1)\n'
+            '  --verify            run the recipe and return a failure to the model; this operates the app\n'
+            '  --verify-rounds N   the same, at most N times; not with --repair-rounds\n'
+            '  --helper            use the signed helper that holds the Mac permissions'
+        )
+    if command == "parameterize":
+        return (
+            'usage: haejo parameterize <flow.json | name> -p 12=a -p 34=b [--digits] [--derived NAME=FORMULA] [-o out.json]\n'
+            'Turn values written in a recipe into inputs. No model, app or screen is used.\n'
+            '  -p VALUE=NAME       this value in the recipe becomes the input NAME\n'
+            '  --digits            a number typed key by key becomes one input\n'
+            '  --derived NAME=FORMULA   work NAME out from the inputs, e.g. --derived \'result={{a}} * {{b}}\'\n'
+            '  -o out.json         write here instead of the saved flows'
+        )
+    if command == "replay":
+        return (
+            'usage: haejo replay <name> [-p a=12 -p b=34] [--helper] [--yes] [--think N] [--document /absolute/path] '
+            '[--journal-dir /absolute/private/run] [--receipt /absolute/private/new.json]\n'
+            '  names: haejo list · inputs and steps: haejo show <name>\n'
+            '  --think N lets a step that declared a surprise ask a model N times; unset, a recipe promoted\n'
+            '  from a walk may ask once, a written one never\n'
+            '  --receipt also writes one content-free outcome with the recipe\'s identity to a new file in an\n'
+            '  owner-only folder. Once, as two words (not --receipt=), and not with --flow-sha256 or auto-repair'
+        )
     if command == "show":
         return (
             'usage: haejo show <name | flow.json> [--compact]\n'
