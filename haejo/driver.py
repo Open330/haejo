@@ -783,7 +783,9 @@ class Driver:
 
     # ------------------------------------------------------------ targets
 
-    def list_targets(self):
+    @staticmethod
+    def list_targets():
+        """Running apps. Needs no permission, so it also works without a driver."""
         apps = []
         for app in NSWorkspace.sharedWorkspace().runningApplications():
             if app.activationPolicy() != 0:   # regular apps only
