@@ -17,7 +17,8 @@ from haejo.agent import Agent
 from haejo.ask import Q, ask
 from haejo.general import run as run_general
 from haejo.helper import InheritedHelperDriver
-from haejo.provider_result import ModelNotInstalled
+from haejo.provider_observation import provider_failure_reason
+from haejo.provider_result import UNAVAILABLE_REASONS, ModelNotInstalled, ProviderUnavailable
 
 
 class Apps:
@@ -49,9 +50,39 @@ class NoModelTests(unittest.TestCase):
 
     def test_an_installed_command_that_fails_is_still_logged(self):
         with mock.patch.object(authoring, "_try_cli", side_effect=RuntimeError("broken")), \
+                mock.patch.object(authoring.shutil, "which", return_value="/x"), \
                 self.assertLogs("haejo.authoring", "WARNING"), self.assertRaises(RuntimeError) as caught:
             authoring._ask_model("q", timeout=20)
         self.assertNotIsInstance(caught.exception, ModelNotInstalled)
+
+    def refused(self, reason):
+        """Claude is installed and refuses; nothing else is installed."""
+        def answer(name, *_):
+            if name == "claude":
+                raise ProviderUnavailable(reason)
+            return None
+        for patcher in (mock.patch.object(authoring, "_try_cli", side_effect=answer),
+                        mock.patch.object(authoring.shutil, "which",
+                                          side_effect=lambda name: "/x" if name == "claude" else None)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_the_only_installed_ai_needing_a_login_is_the_reason(self):
+        self.refused("not_logged_in")
+        with self.assertNoLogs("haejo.authoring", "WARNING"):
+            result = authoring.ask_model_result("q", timeout=20)
+        self.assertEqual("not_logged_in", result.error.code)
+        self.assertIn("로그인이 필요", provider_failure_reason([result.to_dict()]))
+
+    def test_the_reason_is_said_in_words(self):
+        for reason in UNAVAILABLE_REASONS:
+            for text in (f"런처가 모델 답을 받지 못했습니다 ({reason})",
+                         f"시도: claude/cli-json: {reason}; codex/cli-json: FileNotFoundError"):
+                said = []
+                with mock.patch("haejo.ask.reach_model", side_effect=RuntimeError(text)):
+                    self.assertIsNone(ask(Q("kind", "q", lambda raw: raw), narrate=said.append))
+                self.assertIn(f"요. ({reason}))", said[-1])
+                self.assertNotIn("FileNotFoundError", said[-1])
 
     def test_the_launcher_reply_keeps_the_reason(self):
         envelope = authoring.ask_model_result("q", timeout=20).to_dict()

@@ -24,7 +24,7 @@ import sys
 import time
 import uuid
 
-from .provider_result import (CANCELLED_MESSAGE, ModelNotInstalled, ProviderAttempt, ProviderError, ProviderResult, ProviderUnavailable,
+from .provider_result import (ABSENT_CODES, CANCELLED_MESSAGE, ModelNotInstalled, ProviderAttempt, ProviderError, ProviderResult, ProviderUnavailable,
                               UNAVAILABLE_REASONS, classify_unavailable)
 from .provider_observation import collecting_provider_calls, record_provider_result
 from .model_budget import ModelCancelled, raise_if_model_cancelled, remaining_model_seconds
@@ -399,7 +399,7 @@ def _ask_model(prompt: str, provider: str = "auto", timeout: int = 420,
         raise RuntimeError(MODEL_UNAVAILABLE_ON_WINDOWS)
     order = PROVIDER_ORDER if provider in ("auto", None) else (provider,)
     # What a route reports when its command is not there (or said nothing).
-    absent = ("no answer", "FileNotFoundError", "muxa_isolated_ask_unavailable")
+    absent = ("no answer", *ABSENT_CODES)
     tried = []
     attempts = []
     if _metadata is not None:
@@ -416,8 +416,9 @@ def _ask_model(prompt: str, provider: str = "auto", timeout: int = 420,
             tried.append(f"{name}/remembered: {skipped}")
             attempts.append(_provider_attempt(name, "remembered", "error", time.monotonic(), None, skipped))
             continue
-        # A command that is not installed is not a provider that failed.
-        if any(not entry.endswith(absent) or shutil.which(_command(entry.split("/")[0]))
+        # A command that is not installed is not a provider that failed, nor
+        # one to fall back to.
+        if shutil.which(_command(name)) and any(not entry.endswith(absent) or shutil.which(_command(entry.split("/")[0]))
                for entry in tried):
             logging.getLogger(__name__).warning(
                 "Model auto fallback to provider=%s after %s", name, "; ".join(tried))
@@ -545,7 +546,12 @@ def _model_result(prompt: str, provider: str, timeout: int,
         # the error without carrying anything a provider printed.
         attempts = str(exc).split("시도: ", 1)[1] if "시도: " in str(exc) else ""
         failed_attempts = metadata.get('attempts') or ()
-        last_code = failed_attempts[-1].error_code if failed_attempts else None
+        # A command that is not installed did not fail; it must not hide that
+        # the one that is installed needs a login.
+        real = [a for a in failed_attempts if not (
+            (a.error_code in ABSENT_CODES or a.status == 'no_answer')
+            and (a.transport == 'muxa' or shutil.which(_command(a.provider)) is None))]
+        last_code = real[-1].error_code if real else None
         # Only our closed unavailable reasons become the logical error code.
         # Unknown exception/provider strings and prior failures do not replace
         # a timeout or a later route's different failure.

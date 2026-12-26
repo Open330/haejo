@@ -29,7 +29,8 @@ class MissingModelCommandTests(unittest.TestCase):
         with (patch.object(authoring, '_try_cli', lambda *a: None), patch.object(authoring, '_try_muxa', lambda *a: None),
               patch.object(authoring, '_unavailable_until', {}),
               patch.object(authoring.shutil, 'which', lambda name, *a, **k: '/x/' + name if name in installed else None),
-              (self.assertLogs if installed else self.assertNoLogs)('haejo.authoring', 'WARNING')):
+              # Falling back is only worth a line when there is another command.
+              (self.assertLogs if len(installed) > 1 else self.assertNoLogs)('haejo.authoring', 'WARNING')):
             with self.assertRaises(RuntimeError) as caught:
                 authoring._ask_model('q', provider=provider)
         return str(caught.exception)
@@ -44,9 +45,10 @@ class MissingModelCommandTests(unittest.TestCase):
 
     @unittest.skipIf(authoring.os.name == 'nt', 'model commands are not started on Windows')
     def test_an_installed_command_that_fails_keeps_its_attempts(self):
-        said = self.ask(('codex',))
-        self.assertIn('codex/cli-json: no answer', said)
-        self.assertNotIn('설치하고', said)
+        for installed in (('codex',), ('claude', 'codex')):
+            said = self.ask(installed)
+            self.assertIn('codex/cli-json: no answer', said)
+            self.assertNotIn('설치하고', said)
 
 
 if __name__ == '__main__':
