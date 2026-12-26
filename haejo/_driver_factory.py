@@ -15,6 +15,24 @@ class _JournalUnavailable(Exception):
     pass
 
 
+class DirectPermissionMissing(RuntimeError):
+    """The in-process driver has no Accessibility grant.
+
+    Installed Haejo gives that grant to Haejo Helper, never to Python, so this
+    is almost always a command typed without --helper."""
+    code = "accessibility_permission_missing"
+    detail = ("이 명령은 Haejo Helper를 거치지 않아 앱을 조작할 권한이 없어요. "
+              "같은 명령 끝에 --helper를 붙여 다시 실행하세요. "
+              "그래도 안 되면 haejo doctor로 권한을 확인하세요.")
+
+    def __init__(self, effect="not_started"):
+        self.effect = effect
+        super().__init__(f"{self.code}: {self.detail}")
+
+    def result(self):
+        return {"type": "error", "error": self.code, "effect": self.effect, "detail": self.detail}
+
+
 def _make_driver(argv):
     """--helper uses the signed Swift helper (which holds the permissions);
     otherwise the in-process Python driver. Same L2 protocol either way."""

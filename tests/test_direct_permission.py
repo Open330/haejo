@@ -1,0 +1,54 @@
+"""A command typed without --helper says so, instead of printing a traceback."""
+import contextlib
+import io
+import json
+import sys
+import unittest
+from unittest import mock
+
+from haejo import cli
+from haejo._driver_factory import DirectPermissionMissing
+
+
+@unittest.skipUnless(sys.platform == "darwin", "the in-process macOS driver")
+class DirectPermission(unittest.TestCase):
+    def run_cli(self, *arguments, was_trusted=False):
+        from haejo import driver
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(driver, "AXIsProcessTrusted", return_value=False), \
+                mock.patch.object(driver.Driver, "_was_trusted", was_trusted), \
+                mock.patch("haejo.access_log.AccessLog") as log, \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cli.main(list(arguments))
+        return code, out.getvalue(), err.getvalue(), log.return_value
+
+    def test_a_person_is_told_to_add_helper(self):
+        code, out, err, log = self.run_cli("observe", "com.apple.TextEdit")
+        self.assertEqual(1, code)
+        self.assertIn("--helper를 붙여", err)
+        self.assertNotIn("Traceback", out + err)
+        log.task_result.assert_called_once_with(
+            {"status": "failed", "error": "accessibility_permission_missing", "stage": "permission"})
+        log.finish.assert_called_once_with(1)
+
+    def test_json_names_the_reason_and_that_nothing_started(self):
+        code, out, _, _ = self.run_cli("observe", "com.apple.TextEdit", "--json")
+        result = json.loads(out)
+        self.assertEqual((1, "accessibility_permission_missing", "not_started"),
+                         (code, result["error"], result["effect"]))
+
+    def test_losing_the_grant_midway_does_not_claim_nothing_happened(self):
+        _, out, _, _ = self.run_cli("observe", "com.apple.TextEdit", "--json", was_trusted=True)
+        self.assertEqual("unknown", json.loads(out)["effect"])
+
+    def test_compile_does_not_call_it_a_compile_failure(self):
+        _, out, err, _ = self.run_cli("compile", "메모 쓰기")
+        self.assertIn("--helper를 붙여", err)
+        self.assertNotIn("compile_failed", out)
+
+    def test_it_is_still_a_runtime_error_for_existing_callers(self):
+        self.assertIsInstance(DirectPermissionMissing(), RuntimeError)
+
+
+if __name__ == "__main__":
+    unittest.main()

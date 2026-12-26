@@ -45,6 +45,8 @@ _WORDS = {
     "wait_timeout": ("기다린 내용이 시간 안에 화면에 나타나지 않았어요.", "기다리는 화면이 열려 있는지 확인하세요."),
     "app_control_not_allowed": ("macOS가 이 앱의 조작을 허용하지 않았어요.",
                                 "시스템 설정의 Haejo Helper 앱 목록에 이 앱을 추가하고 ‘항상’으로 바꾸세요."),
+    "accessibility_permission_missing": ("Haejo Helper를 거치지 않아 앱을 조작할 권한이 없었어요.",
+                                         "같은 명령 끝에 --helper를 붙이세요."),
     "window_list_unavailable": ("앱이 창 목록을 알려 주지 않았어요.",
                                 "계속되면 저장하지 않은 작업을 확인한 뒤 앱을 종료했다가 다시 여세요."),
     "application_process_unavailable": ("macOS가 그 앱의 실행 정보를 알려 주지 않았어요.",

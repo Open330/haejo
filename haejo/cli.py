@@ -143,7 +143,7 @@ from contextlib import ExitStack, contextmanager
 from .agent import Agent
 from .store import FlowStore
 from .helper import HelperUnavailable, HelperLeaseRefused
-from ._driver_factory import _execution_journal, _JournalUnavailable, _make_driver, _with_journal
+from ._driver_factory import DirectPermissionMissing, _execution_journal, _JournalUnavailable, _make_driver, _with_journal
 
 
 def _journal_from(argv):
@@ -1980,6 +1980,8 @@ def _dispatch_command(cmd, rest):
         try:
             flow = _author(intent, _make_driver(rest), provider=provider or "auto", narrate=print,
                            verify=verify, rounds=rounds)
+        except DirectPermissionMissing:
+            raise
         except RuntimeError as exc:
             print(f"compile_failed: {exc}")
             return 1
@@ -2472,6 +2474,15 @@ def _main_logged(argv, arguments, log):
             log.task_result({'status': 'failed', 'error': 'helper_unavailable', 'stage': 'helper'})
             log.finish(2)
         return 2
+    except DirectPermissionMissing as exc:
+        if '--json' in arguments:
+            print(json.dumps(exc.result(), ensure_ascii=False))
+        else:
+            print(exc, file=sys.stderr)
+        if log is not None:
+            log.task_result({'status': 'failed', 'error': exc.code, 'stage': 'permission'})
+            log.finish(1)
+        return 1
     except BaseException:
         if log is not None:
             log.finish(1)

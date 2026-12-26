@@ -433,7 +433,7 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
         1. 첫 시도는 별도 스킬·문서·예제 탐색 없이 위 명령을 바로 실행하세요. 실패하면 복구에 필요한 명령이나 Flow를 사용해 목표를 완료하세요.
         2. 도구가 실행 세션 ID를 반환하면 같은 세션에서 완료를 기다리세요. 명령을 다시 보내면 문서가 중복될 수 있으니 재실행하지 마세요.
         3. status=text_verified는 두 줄 입력 확인, foreground_verified=true는 결과 표시 확인입니다. 입력은 됐지만 결과가 뒤에 있다면 반환된 window_title로 TextEdit 창을 앞으로 가져오세요. persistent_commit_verified=false는 저장하지 않았다는 뜻이며 이 작업에 저장은 필요 없습니다. 완료 후 짧게 알리세요.
-        4. 실패하면 stage·error·hint·recovery_steps를 확인하고 현재 TextEdit 상태를 관찰해 같은 작업을 계속 해결하세요. launch·observe·new_document·new_document_identity·authorize 단계는 텍스트 입력 전입니다. TextEdit을 앞으로 가져오거나 파일 선택 창의 ‘새 문서’ 버튼을 사용하고, 필요하면 첫 명령을 한 번 다시 실행하거나 Haejo Flow로 새 문서 생성과 입력을 완료하세요. 별도 확인을 받으려고 멈출 필요는 없습니다.
+        4. 실패하면 stage·error·hint·recovery_steps를 확인하고 현재 TextEdit 상태를 관찰해 같은 작업을 계속 해결하세요. launch·observe·new_document·new_document_identity·authorize 단계는 텍스트 입력 전입니다. TextEdit를 앞으로 가져오거나 파일 선택 창의 ‘새 문서’ 버튼을 사용하고, 필요하면 첫 명령을 한 번 다시 실행하거나 Haejo Flow로 새 문서 생성과 입력을 완료하세요. 별도 확인을 받으려고 멈출 필요는 없습니다.
         5. write·verify 단계에서 실패했다면 반환된 window_title·window_id와 새 관찰로 해당 문서 내용을 확인하세요. 문구가 이미 들어갔다면 결과를 검증하고 앞으로 보여주고, 빠진 내용은 새로 만든 해당 문서에서 완성하세요. 로그인·OS 권한은 실제 오류가 그 문제를 명시할 때만 요청하세요. 복구 가능한 메뉴·창 오류를 사용자에게 떠넘기지 마세요.
         """
     }
@@ -680,7 +680,7 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
         allowFirstTaskAppButton = NSButton(title: "TextEdit 허용", target: self, action: #selector(openControlSettings))
         allowFirstTaskAppButton.bezelStyle = .rounded
         allowFirstTaskAppButton.setAccessibilityIdentifier("haejo.allow-first-task-app")
-        allowFirstTaskAppButton.setAccessibilityLabel("TextEdit을 허용할 시스템 설정 열기")
+        allowFirstTaskAppButton.setAccessibilityLabel("TextEdit를 허용할 시스템 설정 열기")
         let firstRunHeader = NSStackView(views: [firstRunTitle, NSView(), agentGuideButton, allowFirstTaskAppButton, exampleButton])
         firstRunHeader.orientation = .horizontal; firstRunHeader.alignment = .centerY
         firstRunHeader.widthAnchor.constraint(equalToConstant: contentWidth - 32).isActive = true
