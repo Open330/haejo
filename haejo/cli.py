@@ -1476,7 +1476,13 @@ def _dispatch_command(cmd, rest):
         return 0 if reply.get('type')=='windows' else 1
 
     if cmd == "apps":
-        r = _make_driver(rest).list_targets()
+        try:
+            r = _make_driver(rest).list_targets()
+        except DirectPermissionMissing:
+            # Advice elsewhere sends people here for a bundle ID, and macOS
+            # gives the list of running apps to any process.
+            from .driver import Driver
+            r = Driver.list_targets()
         if r.get("type") == "error":
             print(f"{r.get('error')}: {r.get('detail', '')}")
             return 1

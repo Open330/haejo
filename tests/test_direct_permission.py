@@ -46,6 +46,21 @@ class DirectPermission(unittest.TestCase):
         self.assertIn("--helper를 붙여", err)
         self.assertNotIn("compile_failed", out)
 
+    def test_listing_running_apps_needs_no_permission(self):
+        from haejo import driver
+        app = mock.Mock(**{"activationPolicy.return_value": 0, "bundleIdentifier.return_value": "com.example.notes",
+                           "localizedName.return_value": "Example", "processIdentifier.return_value": 7})
+        with mock.patch.object(driver, "NSWorkspace") as workspace:
+            running = workspace.sharedWorkspace.return_value.runningApplications
+            running.return_value = [app]
+            code, out, err, _ = self.run_cli("apps")
+            self.assertEqual((0, ""), (code, err))
+            self.assertIn("com.example.notes", out)
+            running.return_value = []   # no screen session: say that, not the permission
+            code, out, _, _ = self.run_cli("apps")
+        self.assertEqual(1, code)
+        self.assertIn("세션에 연결돼 있지", out)
+
     def test_it_is_still_a_runtime_error_for_existing_callers(self):
         self.assertIsInstance(DirectPermissionMissing(), RuntimeError)
 
