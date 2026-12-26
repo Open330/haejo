@@ -29,6 +29,65 @@ USER = PASSWORD = 'admin'   # the image's own throwaway account
 HERE = Path(__file__).resolve().parent
 # Partly covered prompts lose their first letters, so match fragments.
 PASSWORD_PROMPT = r'odify Settings|ssword to continue|Enter your password'
+# macOS 27.3 replaced the switch with a list of apps each app may control.
+APP_LIST_PANE = r'System & App Protection Override'
+
+
+def app_list_step(lines, app_name='Haejo Helper', target='TextEdit'):
+    """The one next thing to do on 27.3's app-control screens: (what, x, y).
+
+    Read from the texts alone, so a slow or repeated screen only repeats a
+    step. `what` is click, choose (click, then type the target's name), done
+    (the last click), or wait."""
+    find = VM.find
+    guide = find(lines, r'Haejo 권한 도우미')
+    if guide:
+        # The guide itself says TextEdit, Always and the app's name.
+        lines = [l for l in lines if not (abs(l['cx'] - guide[0]['cx']) < 320 and l['cy'] > guide[0]['cy'])
+                 or re.fullmatch(r'Add|Cancel', l['text'].strip())]
+
+    def at(what, line, dx=0, dy=0):
+        return what, line['cx'] + dx, line['cy'] + dy
+
+    picker = find(lines, r'^Add$', exact=True)
+    if picker and find(lines, r'^Cancel$', exact=True):
+        if len(find(lines, rf'^{target}$', exact=True)) > 1:   # the row and its preview
+            return at('click', picker[0])
+        first = find(lines, r'^App Store$', exact=True)
+        return at('choose', first[0]) if first else ('wait', 0, 0)
+    override = find(lines, r'^Override System Protections$', exact=True)
+    if override:   # the other button would allow every app
+        choose = [l for l in find(lines, r'^(?i:choose apps)$', exact=True) if abs(l['cy'] - override[0]['cy']) < 30]
+        return at('click', choose[0]) if choose else ('wait', 0, 0)
+    sheet = find(lines, r'^Choose when this app can')
+    if sheet:
+        row = find(lines, rf'^{target}$', exact=True)
+        empty = find(lines, r'^No Items$', exact=True)
+        if row:
+            always = find(lines, r'^Always$', exact=True)
+            if always and abs(always[0]['cy'] - row[0]['cy']) < 25:
+                finish = find(lines, r'^Done\b')
+                return at('done', finish[0]) if finish else ('wait', 0, 0)
+            if always:   # the open menu
+                return at('click', always[0])
+            ask = [l for l in find(lines, r'^Ask First$', exact=True) if abs(l['cy'] - row[0]['cy']) < 25]
+            return at('click', ask[0]) if ask else ('wait', 0, 0)
+        # The + under the list is often too small for OCR; it sits one row down.
+        return ('click', sheet[0]['x'] + 2, empty[0]['cy'] + 71) if empty else ('wait', 0, 0)
+    recent = find(lines, r'^Recently Requested$', exact=True)
+    if recent:
+        name = [l for l in find(lines, rf'^{app_name}$', exact=True) if l['cy'] > recent[0]['cy']]
+        return at('click', name[0]) if name else ('wait', 0, 0)
+    pane = find(lines, APP_LIST_PANE)
+    if pane:
+        plus = [l for l in find(lines, r'^\+$', exact=True) if l['cx'] > pane[0]['x'] - 160 and l['cy'] > pane[0]['cy']]
+        if plus:
+            return at('click', max(plus, key=lambda l: l['cy']))
+        empty = find(lines, r'^No Items$', exact=True)
+        description = find(lines, r'^Apps that override')
+        if empty and description:
+            return 'click', description[0]['x'] - 74, empty[0]['cy'] + 71
+    return 'wait', 0, 0
 
 
 class Failed(Exception):
@@ -422,6 +481,8 @@ expect eof
                     raise
         time.sleep(1)
         lines, path = self.screen(f'{label}-settings')
+        if which == 0 and self.find(lines, APP_LIST_PANE):
+            return self.grant_app_list(label)
         lay = self.layout(lines, path, pane_title)
         row = self.list_row(lay, app_name)
         if not row and drag_icon:
@@ -477,6 +538,29 @@ expect eof
             time.sleep(8)
         return {'reopen_prompt': bool(reopen), 'guide_left_switch_visible': True}
 
+    def grant_app_list(self, label):
+        """macOS 27.3: add Haejo Helper, let it control TextEdit, always."""
+        steps = []
+        for number in range(24):
+            lines, path = self.screen(f'{label}-list-{number}')
+            if self.find(lines, PASSWORD_PROMPT):
+                self.answer_password(f'{label}-list-{number}')
+                continue
+            what, x, y = app_list_step(lines)
+            steps.append(what)
+            if what != 'wait':
+                self.click(x, y)
+            if what == 'choose':
+                time.sleep(1)
+                self._vncdo('type', 'textedit')
+            time.sleep(3)
+            if what == 'done':
+                if not self.granted(0):
+                    raise Failed(f'{label} permission not granted ({path.name})')
+                self.app_list = True
+                return {'app_list': True, 'steps': len(steps)}
+        raise Failed(f'{label}: the app list was not finished ({path.name})')
+
     def granted(self, which):
         doctor = self.sh('~/.local/bin/haejo doctor 2>&1 | head -3', check=False).stdout.splitlines()
         return len(doctor) > which and doctor[which].startswith('✓')
@@ -485,6 +569,11 @@ expect eof
         self.sh('osascript -e \'quit app "System Settings"\'', check=False)
         if not (self.granted(0) and self.granted(1)):
             raise Failed('permissions not kept after reopening')
+        if getattr(self, 'app_list', False):   # only TextEdit is allowed there
+            result = self.sh('~/.local/bin/haejo first-run --helper --yes 2>&1', check=False, timeout=180)
+            if '"status": "text_verified"' not in result.stdout:
+                raise Failed(f'first task did not finish ({self.screen("first-task")[1].name}): {result.stdout[-600:]}')
+            return {'runs': 1, 'task': 'first-run'}
         flow = {'name': 'first-run-vm', 'target': 'com.apple.finder', 'schema': 2, 'steps': [{
             'action': 'menu', 'params': {'path': ['File', ['New Folder', '새로운 폴더']], 'text': 'first-run-check'},
             'unverified_ok': True, 'safety': {
