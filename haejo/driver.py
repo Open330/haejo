@@ -750,11 +750,14 @@ class Driver:
         "observe.continuation_v1",
     })
 
+    _was_trusted = False   # whether any driver was ready in this process
+
     def __init__(self):
         if not AXIsProcessTrusted():
-            raise RuntimeError(
-                "accessibility_permission_missing: grant this process "
-                "Accessibility permission in System Settings")
+            from ._driver_factory import DirectPermissionMissing
+            # An earlier driver in this process may already have acted.
+            raise DirectPermissionMissing("unknown" if Driver._was_trusted else "not_started")
+        Driver._was_trusted = True
         self._latest: dict[str, Observation] = {}   # target -> newest obs
         self._last_action_at = 0.0
         # Showing that this is happening belongs to whatever touches the

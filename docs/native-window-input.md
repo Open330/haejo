@@ -213,7 +213,7 @@ AX 조회 자체의 오류도 구분한다. AttributeUnsupported/NoValue만 미�
 
 경로 3의 부작용: 창 준비 뒤 TextEdit은 다른 앱이 앞에 있는데도 `AXFrontmost=true`를 유지했다. 그동안 메뉴는 TextEdit의 key window 기준으로 활성화된다. 한 번은 시트를 닫고 소유 문서를 닫은 뒤에도 그 상태가 남아, 사용자 문서 창이 focused인 채 Save As가 enabled로 보였다. 창을 지정하지 않은 applicationDeactivated 이벤트로는 풀리지 않았다. 창을 지정한 applicationDeactivated 이벤트를 pid로 보내자 `AXFrontmost=false`로 돌아왔다(probe의 `deactivate`, 3/3). 직후 메뉴 enabled 표시는 다음 검증 전까지 남았다. helper의 `prepare_window`는 현재 이 되돌림을 하지 않는다.
 
-정리: 이번 시행에서 포커스를 옮기지 않고 Save As 시트를 연 경로는 3번(창 준비 → 메뉴 AXPress)뿐이다. 이후 signed helper의 `menu` act에 이 경로를 한정해 넣었다(아래 "배경 메뉴의 임시 창 준비"). 독립 실행되는 `prepare_window`의 동작은 바꾸지 않았다. `acted`나 이벤트 전달 응답은 증거로 쓰지 않는다. 시트가 같은 창에 실제로 생겼는지, receipt와 저장된 파일로 판정한다. 호출자는 필요할 때 `haejo activate … --window` 같은 명시적 전경 전환도 선택할 수 있다. 이때 발생하는 포커스 변화는 결과에 기록된다. 이번 시행에서는 macOS 27에서 `open -g`가 TextEdit을 앞으로 가져온 경우(같은 날 한 실행)도 있었다. 그래서 probe는 open 뒤 소유 전경 창이 한 번 앞을 가져간 다음부터 witness를 켠다.
+정리: 이번 시행에서 포커스를 옮기지 않고 Save As 시트를 연 경로는 3번(창 준비 → 메뉴 AXPress)뿐이다. 이후 signed helper의 `menu` act에 이 경로를 한정해 넣었다(아래 "배경 메뉴의 임시 창 준비"). 독립 실행되는 `prepare_window`의 동작은 바꾸지 않았다. `acted`나 이벤트 전달 응답은 증거로 쓰지 않는다. 시트가 같은 창에 실제로 생겼는지, receipt와 저장된 파일로 판정한다. 호출자는 필요할 때 `haejo activate … --window` 같은 명시적 전경 전환도 선택할 수 있다. 이때 발생하는 포커스 변화는 결과에 기록된다. 이번 시행에서는 macOS 27에서 `open -g`가 TextEdit를 앞으로 가져온 경우(같은 날 한 실행)도 있었다. 그래서 probe는 open 뒤 소유 전경 창이 한 번 앞을 가져간 다음부터 witness를 켠다.
 
 ### 배경 메뉴의 임시 창 준비 (signed helper, 2026-11-05)
 
@@ -241,7 +241,7 @@ AX 조회 자체의 오류도 구분한다. AttributeUnsupported/NoValue만 미�
 - 3회 모두 menu가 준비 이벤트 3개를 보냈다. enabled까지 109~212ms, sheet까지 521~661ms였고 복구 결과는 `AXFrontmost=false`였다.
 - 이후 Flow, guarded Save 1회, receipt(DocumentSaveEvidence), 정확한 새 RTF 본문, 같은 새 문서 URL 조회, 소유 문서 닫기와 파일 정리가 모두 통과했다.
 - 작업 구간(snapshot 이후)의 활성화 기록은 0이었다. 전경 witness의 본문·caret·키 수·first responder도 그대로였다. 실행 뒤 TextEdit의 `AXFrontmost`도 `false`였다.
-- `open -g`가 setup 단계에서 TextEdit을 한 번 앞으로 가져왔고, witness가 그 직후 한 번 앞을 되찾았다. 이 setup 활성화 때문에 probe 자체의 `passed`(전체 활성화 0 요구)는 false이고 eval 종료 코드는 1이다. 작업 구간 판정은 wrapper가 따로 한다.
+- `open -g`가 setup 단계에서 TextEdit를 한 번 앞으로 가져왔고, witness가 그 직후 한 번 앞을 되찾았다. 이 setup 활성화 때문에 probe 자체의 `passed`(전체 활성화 0 요구)는 false이고 eval 종료 코드는 1이다. 작업 구간 판정은 wrapper가 따로 한다.
 
 물리 타이핑 보존, 다른 앱, 다른 OS 버전은 검증하지 않았다.
 

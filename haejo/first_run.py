@@ -143,7 +143,7 @@ def run_first_task(driver, *, launch=launch_app, execute=replay, present=None, a
             say(f'macOS가 TextEdit 조작을 허용하기를 최대 {PERMISSION_WAIT_SECONDS:.0f}초 기다립니다. '
                 '허용할지 묻는 창이 있으면 허용을 누르세요.\n창이 없으면 시스템 설정 > 개인정보 보호 및 보안 > '
                 '시스템 및 앱 보호 기능 오버라이드(System & App Protection Override)에서 Haejo Helper 옆의 ⓘ를 누르고, '
-                '+로 TextEdit을 추가한 뒤 ‘항상(Always)’으로 바꾸세요.')
+                '+로 TextEdit를 추가한 뒤 ‘항상(Always)’으로 바꾸세요.')
         while allowed is False and time.monotonic() < until:
             time.sleep(1)
             allowed = _permission(driver)

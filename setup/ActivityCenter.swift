@@ -446,6 +446,7 @@ private func activityErrorMessage(_ code: String) -> String {
      "screen_locked":"화면이 잠겨 있었어요.",
      "application_not_running":"대상 앱이 실행 중이 아니었어요.",
      "app_control_not_allowed":"macOS가 이 앱의 조작을 허용하지 않았어요.",
+     "accessibility_permission_missing":"Haejo Helper를 거치지 않아 앱을 조작할 권한이 없었어요.",
      "window_list_unavailable":"앱이 창 목록을 알려 주지 않았어요.",
      "contract_required":"동작의 효과가 적혀 있지 않아 실행하지 않았어요.",
      "unreported_refusal":"명령 형식이 맞지 않아 실행하지 않았어요.",
