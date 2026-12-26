@@ -98,6 +98,22 @@ def status() -> dict:
     return _run_checks(interactive=False, narrate=lambda _: None)
 
 
+def blocker(report) -> tuple[str, str]:
+    """(reason code, sentence) for a status() report that is not ready.
+
+    A locked screen or a missing screen session is not a permission problem,
+    and sending the person to Settings for it cannot help."""
+    screen = report["checks"]["gui_session"]
+    if screen["locked"] is True:
+        return "screen_locked", "화면이 잠겨 있어요. 잠금을 풀고 다시 실행하세요."
+    if screen["attached"] is not True:
+        return "gui_session_unavailable", ("이 터미널은 Mac 화면에 연결돼 있지 않아요. "
+                                           "Mac에서 직접 연 터미널에서 다시 실행하세요.")
+    if screen["locked"] is None:
+        return "gui_session_unavailable", "화면이 잠겨 있는지 확인하지 못했어요. Mac 화면을 확인한 뒤 다시 실행하세요."
+    return "helper_unavailable", "먼저 권한이 필요해요:  haejo doctor"
+
+
 def _source_build_available():
     root = Path(__file__).resolve().parents[1]
     return (root / "build.sh").is_file() and (root / "helper/build.sh").is_file()
