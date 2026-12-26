@@ -484,6 +484,9 @@ class InheritedHelperDriver:
             raise ModelCancelled()
         # The launcher's code for a refusal, kept for the caller's message.
         self.last_ask_error = response.get("error")
+        failure = (response.get("provider_result_v1") or {}).get("error")
+        if isinstance(failure, dict) and failure.get("code") == "ModelNotInstalled":
+            self.last_ask_error = "ModelNotInstalled"
         return response.get("text") if response.get("type") == "answer" else None
 
     def ask_launcher_result(self, prompt: str, want_json: bool = False,

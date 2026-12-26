@@ -797,7 +797,9 @@ def run(driver, target: str, goal: str, ask_here, *, max_screens: int = 8,
         if stopped():
             return res
         if obs["type"] != "observation":
-            res.why = f"화면을 볼 수 없습니다: {obs.get('error')}"
+            from .failure_guidance import explain
+            words = " ".join(filter(None, explain({"error": obs.get("error"), "detail": obs}))).rstrip(".")
+            res.why = f"화면을 볼 수 없습니다: {target} · {obs.get('error')}" + (f" — {words}" if words else "")
             return res
         # What the last action of the previous batch left behind. Only the
         # last one: the screen between two observations is the sum of the

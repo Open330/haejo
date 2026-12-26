@@ -24,7 +24,7 @@ import sys
 import time
 import uuid
 
-from .provider_result import (CANCELLED_MESSAGE, ProviderAttempt, ProviderError, ProviderResult, ProviderUnavailable,
+from .provider_result import (CANCELLED_MESSAGE, ModelNotInstalled, ProviderAttempt, ProviderError, ProviderResult, ProviderUnavailable,
                               UNAVAILABLE_REASONS, classify_unavailable)
 from .provider_observation import collecting_provider_calls, record_provider_result
 from .model_budget import ModelCancelled, raise_if_model_cancelled, remaining_model_seconds
@@ -322,6 +322,8 @@ def reach_model(prompt: str, provider: str = "auto",
         if result.status == "timeout":
             raise TimeoutError("model request deadline exceeded")
         if result.status != "ok" or not result.text:
+            if result.error is not None and result.error.code == ModelNotInstalled.__name__:
+                raise ModelNotInstalled(_not_installed(provider))
             raise RuntimeError("model request failed")
         return result.text
     from .helper import InheritedHelperDriver
@@ -332,6 +334,8 @@ def reach_model(prompt: str, provider: str = "auto",
             # The launcher's own error code, never provider text: which of its
             # refusals this was is the only way to tell them apart from here.
             code = getattr(helper, "last_ask_error", None)
+            if code == ModelNotInstalled.__name__:
+                raise ModelNotInstalled(_not_installed(provider))
             code = code if isinstance(code, str) and re.fullmatch(r"[A-Za-z_]{1,40}", code) else "unknown"
             raise RuntimeError(f"런처가 모델 답을 받지 못했습니다 ({code})")
         return text
@@ -362,6 +366,16 @@ MODEL_UNAVAILABLE_ON_WINDOWS = ("model providers are macOS-only for now; on Wind
                                 "(replay, run, batch, or a saved flow's sentence with do); see docs/windows.md")
 
 
+def _command(provider: str) -> str:
+    return _CLI[provider][0] if provider in _CLI else provider
+
+
+def _not_installed(provider) -> str:
+    order = PROVIDER_ORDER if provider in ("auto", None) else (provider,)
+    return ("AI 모델을 부를 명령을 찾지 못했습니다 (찾아본 것: " + ", ".join(map(_command, order))
+            + "). 그중 하나를 설치하고 로그인한 뒤 다시 하세요.")
+
+
 def _ask_model(prompt: str, provider: str = "auto", timeout: int = 420,
                expect_json: bool = False, *, _metadata: dict | None = None) -> str:
     """Reach a model for the one token-spending step.
@@ -370,7 +384,7 @@ def _ask_model(prompt: str, provider: str = "auto", timeout: int = 420,
     the CLI after locally rejecting Muxa's unisolated Global Ask contract;
     Claude uses only its tools-disabled structured adapter. Other CLI providers
     do not yet have an inference-only guarantee. Naming a provider pins it;
-    auto fallback is logged. Muxa route rejection invokes no subprocess/model.
+    auto fallback from an installed command is logged. Muxa route rejection invokes no subprocess/model.
 
     `expect_json` is what makes a broken provider fall through to the next one
     rather than poison the result. An agent CLI can fail while reporting
@@ -384,6 +398,8 @@ def _ask_model(prompt: str, provider: str = "auto", timeout: int = 420,
         # instead of trying, and failing, every provider in turn.
         raise RuntimeError(MODEL_UNAVAILABLE_ON_WINDOWS)
     order = PROVIDER_ORDER if provider in ("auto", None) else (provider,)
+    # What a route reports when its command is not there (or said nothing).
+    absent = ("no answer", "FileNotFoundError", "muxa_isolated_ask_unavailable")
     tried = []
     attempts = []
     if _metadata is not None:
@@ -400,7 +416,9 @@ def _ask_model(prompt: str, provider: str = "auto", timeout: int = 420,
             tried.append(f"{name}/remembered: {skipped}")
             attempts.append(_provider_attempt(name, "remembered", "error", time.monotonic(), None, skipped))
             continue
-        if tried:
+        # A command that is not installed is not a provider that failed.
+        if any(not entry.endswith(absent) or shutil.which(_command(entry.split("/")[0]))
+               for entry in tried):
             logging.getLogger(__name__).warning(
                 "Model auto fallback to provider=%s after %s", name, "; ".join(tried))
         routes = (("cli-json", _try_cli),) if name == "claude" else (
@@ -478,14 +496,11 @@ def _ask_model(prompt: str, provider: str = "auto", timeout: int = 420,
             tried.append(f"{name}/{how}: no answer")
     if timed_out:
         raise TimeoutError("model request timed out; " + "; ".join(tried))
-    commands = [_CLI[name][0] if name in _CLI else name for name in order]
     # Only when that is all there is to say: a named reason (not signed in, over
     # quota) tells the person more.
-    absent = ("no answer", "FileNotFoundError", "muxa_isolated_ask_unavailable")
     if (all(entry.endswith(absent) for entry in tried)
-            and all(shutil.which(command) is None for command in commands)):
-        raise RuntimeError("AI 모델을 부를 명령을 찾지 못했습니다 (찾아본 것: " + ", ".join(commands)
-                           + "). 그중 하나를 설치하고 로그인한 뒤 다시 하세요.")
+            and all(shutil.which(_command(name)) is None for name in order)):
+        raise ModelNotInstalled(_not_installed(provider))
     raise RuntimeError("모델을 호출하지 못했습니다. 시도: " + "; ".join(tried))
 
 
@@ -758,7 +773,8 @@ _APP_ALIASES = {
     "할일": "com.apple.reminders", "메시지": "com.apple.MobileSMS",
     "문자": "com.apple.MobileSMS", "사진": "com.apple.Photos",
     "파인더": "com.apple.finder", "탐색기": "com.apple.finder",
-    "텍스트편집기": "com.apple.TextEdit", "safari": "com.apple.Safari",
+    "텍스트편집기": "com.apple.TextEdit", "텍스트 편집기": "com.apple.TextEdit",
+    "미리 알림": "com.apple.reminders", "시스템설정": "com.apple.systempreferences", "safari": "com.apple.Safari",
     "사파리": "com.apple.Safari", "지도": "com.apple.Maps",
     "연락처": "com.apple.AddressBook", "시스템 설정": "com.apple.systempreferences",
 }
@@ -782,6 +798,21 @@ def guess_target(intent: str, driver: Driver) -> str | None:
 
     Only an unambiguous single match counts; anything else goes to the model.
     """
+    app, running = _named_app(intent, driver)
+    # Only worth returning if the app can actually be driven right now. The
+    # running list is what every driver offers; `_resolve` is the in-process
+    # driver's own, and the signed helper's driver has none (2026-10-23:
+    # `haejo do --helper` raised AttributeError on a fresh Mac).
+    return app if running else None
+
+
+def closed_app_named(intent: str, driver: Driver) -> str | None:
+    """The one app the request names, when it is not running."""
+    app, running = _named_app(intent, driver)
+    return None if running else app
+
+
+def _named_app(intent: str, driver: Driver) -> tuple[str | None, bool]:
     said = intent.lower()
     hits = []
     # The system names its apps in its own language while people name them in
@@ -797,12 +828,8 @@ def guess_target(intent: str, driver: Driver) -> str | None:
                 break
     unique = sorted(set(hits))
     if len(unique) != 1:
-        return None
-    # Only worth returning if the app can actually be driven right now. The
-    # running list is what every driver offers; `_resolve` is the in-process
-    # driver's own, and the signed helper's driver has none (2026-10-23:
-    # `haejo do --helper` raised AttributeError on a fresh Mac).
-    return unique[0] if unique[0] in {app["id"] for app in apps} else None
+        return None, False
+    return unique[0], unique[0] in {app["id"] for app in apps}
 
 
 def pick_target(intent: str, driver: Driver, provider: str = "auto") -> str:

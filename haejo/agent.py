@@ -110,6 +110,11 @@ WINDOWS_UNKNOWN_TASK = ("저장된 flow 중에 이 말에 맞는 것이 없어�
                         "haejo replay·run·batch로 실행해 주세요. docs/windows.md 참고.")
 
 
+_TERMINALS = frozenset((
+    "com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "dev.warp.Warp-Stable",
+    "net.kovidgoyal.kitty", "org.alacritty", "com.github.wez.wezterm"))
+
+
 def _frontmost() -> str:
     """The app the person is looking at.
 
@@ -483,10 +488,21 @@ class Agent:
         문서 폴더 열어줘" is a worse instruction to work from than the "문서
         폴더 열기" it reduces to.
         """
-        from .authoring import guess_target
+        from .authoring import closed_app_named, guess_target
         from .contract import Envelope
         goal = reading.get("goal") or intent
-        target = guess_target(intent, self.driver) or _frontmost()
+        target = guess_target(intent, self.driver)
+        if not target:
+            target = _frontmost()
+            if target in _TERMINALS:
+                # In front only because the command was typed there. Reading it,
+                # or typing into it, is never what was asked.
+                closed = closed_app_named(intent, self.driver)
+                if closed:
+                    return Turn("needs_handoff",
+                                f"부탁하신 앱({closed})이 열려 있지 않아요. 앱을 연 뒤 다시 실행하세요: "
+                                f"haejo launch {closed} --helper")
+                target = ""
         if not target:
             return Turn("unknown_task",
                         "어느 앱에서 할 일인지 알 수 없어요. 앱 이름을 같이 "

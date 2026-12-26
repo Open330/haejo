@@ -497,6 +497,9 @@ private func activityErrorMessage(_ code: String) -> String {
      "selection_label_required":"고를 항목이 적히지 않은 단계가 있어 멈췄어요. Flow를 고쳐야 해요.",
      "invalid_arguments":"명령에 없는 옵션이 있거나 값이 빠져 시작하지 않았어요.",
      "unsupported_schema":"이 버전이 읽을 수 없는 Flow 형식이라 시작하지 않았어요.",
+     "invalid_bundle_id":"앱을 번들 ID로 지정하지 않아 찾지 못했어요.",
+     "application_not_installed":"설치된 앱에서 찾지 못했어요.",
+     "model_not_installed":"이 Mac에서 부를 수 있는 AI(Claude Code·Codex 등)를 찾지 못했어요.",
      "unknown_failure":"작업이 실패했어요. 원인 코드는 기록되지 않았어요."][code] ?? ("오류 코드: " + String(code.prefix(120)))
 }
 

@@ -2344,7 +2344,8 @@ def _dispatch_command(cmd, rest):
 
             def interpret(q):                                  # noqa: F811
                 print(f"  🧠 말씀을 읽는 중… ({q.kind})")
-                return _ask(q, provider=provider, narrate=lambda m: print(f"  {m}"))
+                return _ask(q, provider=provider, narrate=lambda m: print(f"  {m}"),
+                            raise_not_installed=True)
 
         # The other half: a task no recipe covers is done by looking at the
         # screen and asking about it — one question per screen, not per click.
@@ -2410,9 +2411,17 @@ def _dispatch_command(cmd, rest):
                 guess = builders()[hit.name]().target
         except Exception:
             guess = None
-        with _indicator_for(guess or "", rest):
-            turn = (agent.handle(intent, ask=_confirmer(rest), think=think, approval_id=_approval)
-                    if _approval is not None else agent.handle(intent, ask=_confirmer(rest), think=think))
+        from .provider_result import ModelNotInstalled
+        try:
+            with _indicator_for(guess or "", rest):
+                turn = (agent.handle(intent, ask=_confirmer(rest), think=think, approval_id=_approval)
+                        if _approval is not None else agent.handle(intent, ask=_confirmer(rest), think=think))
+        except ModelNotInstalled as error:
+            # Raised while the request was being read, before any app is touched.
+            from .access_log import record_failure
+            record_failure('model_not_installed', stage='command')
+            print(f"\n[failed] {error}\n아직 아무것도 하지 않았어요. 저장된 작업은 AI 없이도 할 수 있어요: haejo list")
+            return 1
         if tracer is not None:
             tracer.trace.flow = turn.flow or "(unresolved)"
             print(f"\n트레이스 저장: {tracer.trace.save(trace_path)}"
