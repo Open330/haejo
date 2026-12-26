@@ -556,6 +556,10 @@ final class ActivityCenter: NSWindowController, NSWindowDelegate, NSTableViewDat
     private var allRecords: [ActivityGroup] = []
     private var filtered: [ActivityGroup] = []
     private var selected: String?
+    // Whether the person picked that row. An automatic pick is only "the newest
+    // when the page was opened", so opening the page again starts from the newest.
+    private var pickedByPerson = false
+    private var pickingRow = false
     private var timer: Timer?
     private var loading = false
     private let refreshAutomatically: Bool
@@ -884,6 +888,7 @@ final class ActivityCenter: NSWindowController, NSWindowDelegate, NSTableViewDat
             if flowPage.split.subviews[0].frame.width < 240 { flowPage.split.setPosition(300, ofDividerAt: 0) }
             if refreshAutomatically { flowPage.reload() }
         case .history:
+            if !pickedByPerson { selected = nil }
             if refreshAutomatically { refresh() }
         }
     }
@@ -942,10 +947,11 @@ final class ActivityCenter: NSWindowController, NSWindowDelegate, NSTableViewDat
         let calls = allRecords.reduce(0) { $0 + $1.records.count }
         let tasks = allRecords.filter { $0.isTask }.count
         summary.stringValue = allRecords.isEmpty ? (currentSettings.loggingEnabled ? "" : "새 기록 저장 꺼짐") : "최근 \(calls)개 실행" + (tasks > 0 ? " · 작업 \(tasks)개" : "") + " · 실패 \(failed)개 · \(filtered.count)개 표시" + (currentSettings.loggingEnabled ? "" : " · 새 기록 저장 꺼짐")
+        pickingRow = true; defer { pickingRow = false }
         table.reloadData()
         if let id = selected, let i = filtered.firstIndex(where: { $0.key == id }) { table.selectRowIndexes(IndexSet(integer:i),byExtendingSelection:false); showDetail(filtered[i]) }
-        else if let first = filtered.first { selected = first.key; table.selectRowIndexes(IndexSet(integer:0),byExtendingSelection:false); showDetail(first) }
-        else { selected = nil; showDetail(nil) }
+        else if let first = filtered.first { pickedByPerson = false; selected = first.key; table.selectRowIndexes(IndexSet(integer:0),byExtendingSelection:false); table.scrollRowToVisible(0); showDetail(first) }
+        else { pickedByPerson = false; selected = nil; showDetail(nil) }
     }
     func controlTextDidChange(_ obj: Notification) { applyFilter() }
     func numberOfRows(in tableView: NSTableView) -> Int { filtered.count }
@@ -966,7 +972,8 @@ final class ActivityCenter: NSWindowController, NSWindowDelegate, NSTableViewDat
         return cell
     }
     func tableViewSelectionDidChange(_ notification: Notification) {
-        guard filtered.indices.contains(table.selectedRow) else { return }
+        guard !pickingRow, filtered.indices.contains(table.selectedRow) else { return }
+        pickedByPerson = true
         let group = filtered[table.selectedRow]; selected = group.key; showDetail(group)
     }
     private func showDetail(_ g: ActivityGroup?) {
@@ -1185,6 +1192,7 @@ final class ActivityCenter: NSWindowController, NSWindowDelegate, NSTableViewDat
     func splitView(_ splitView: NSSplitView, constrainMaxCoordinate proposedMaximumPosition: CGFloat, ofSubviewAt dividerIndex: Int) -> CGFloat { min(380,splitView.bounds.width-300) }
     func windowDidResize(_ notification: Notification) { let record = rendered; rendered = nil; showDetail(record); if page == .flows { flowPage.layoutDetail() } }
     func windowWillClose(_ notification: Notification) {
+        pickedByPerson = false
         credentialCenter?.leavePage()
         timer?.invalidate()
         timer = nil

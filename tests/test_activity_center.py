@@ -70,6 +70,22 @@ assert(manyTexts.filter{$0.first?.isNumber == true}.count==ActivityCenter.taskCa
 center.showDetail(open)
 center.search.stringValue="수강";center.applyFilter();assert(center.filtered.count==1)
 center.search.stringValue="";center.filter.selectedSegment=1;center.applyFilter();assert(center.filtered.count==1 && center.filtered[0].key==closed.key)
+center.filter.selectedSegment=0
+// Opening the page again starts from the newest run; a refresh in place does not move it.
+let all=center.allRecords, newest=all[0].key, older=all[2].key
+center.allRecords=Array(all.dropFirst());center.navigate(center.historyButton);center.applyFilter()
+let first=center.selected!;assert(first==all[1].key)
+center.allRecords=all;center.applyFilter();assert(center.selected==first, "a refresh keeps the shown run")
+center.navigate(center.permissionsButton);center.navigate(center.historyButton);center.applyFilter()
+assert(center.selected==newest && center.table.selectedRow==0, "reopening shows the newest run")
+// A row the person picked stays until the window closes.
+center.table.selectRowIndexes(IndexSet(integer:2),byExtendingSelection:false)
+assert(center.selected==older && center.pickedByPerson)
+center.navigate(center.permissionsButton);center.navigate(center.historyButton);center.applyFilter()
+assert(center.selected==older, "the person's pick stays")
+center.windowWillClose(Notification(name:NSWindow.willCloseNotification))
+center.navigate(center.historyButton);center.applyFilter()
+assert(center.selected==newest, "a new window starts from the newest run")
 print("task-groups-pass")
 ''')
             binary=folder/'check'
