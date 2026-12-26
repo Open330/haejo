@@ -1697,27 +1697,23 @@ def _dispatch_command(cmd, rest):
 
     if cmd == "vroid-focus":
         from .vroid_focus import main as focus_main
-        return focus_main(rest, _DriverOnFirstUse(rest))
+        return _after_arguments(focus_main, rest)
 
     if cmd == "capture":
         from .native_drag import capture_main
-        return capture_main(rest, _DriverOnFirstUse(rest))
+        return _after_arguments(capture_main, rest)
     if cmd == "drag":
         from .native_drag import main as drag_main
-        return drag_main(rest, _DriverOnFirstUse(rest))
+        return _after_arguments(drag_main, rest)
     if cmd == 'resize':
         from .window_resize import main as resize_main
-        driver = _DriverOnFirstUse(rest)
-        try:
-            return resize_main(rest, driver)
-        finally:
-            driver.close()
+        return _after_arguments(resize_main, rest, close=True)
     if cmd == "hover":
         from .native_hover import main as hover_main
-        return hover_main(rest, _DriverOnFirstUse(rest))
+        return _after_arguments(hover_main, rest)
     if cmd == "vroid-drag":
         from .vroid_drag import main as drag_main
-        return drag_main(rest, _DriverOnFirstUse(rest))
+        return _after_arguments(drag_main, rest)
 
     if cmd == "document-attachments":
         if len(rest) != 2 or rest.count('--helper') != 1:
@@ -2121,6 +2117,10 @@ def _dispatch_command(cmd, rest):
             return main(["run"] + rest)
         unknown = _unknown_do_option(rest)
         if unknown is not None:
+            if unknown in _DO_OPTIONS + _DO_MENU_OPTIONS and unknown not in rest:
+                print(f"{unknown} 은(는) = 없이 띄어 써 주세요"
+                      f"{' (예: --think 2)' if unknown == '--think' else ''}. 아무것도 실행하지 않았습니다.")
+                return 2
             print(f"{unknown} 은(는) 여기서 쓸 수 없는 옵션입니다. 아무것도 실행하지 않았습니다.\n"
                   f"부탁하는 말의 일부라면 따옴표로 묶어 주세요: haejo do \"… {unknown} …\"\n"
                   f"쓸 수 있는 옵션: {' '.join(_DO_OPTIONS + _DO_READ_EARLIER)}")
@@ -2345,6 +2345,26 @@ def _unknown_do_option(words):
     return None
 
 
+class _DriverNotMade(Exception):
+    """Carries a failure to connect past a command's own handlers.
+
+    Those handlers answer for input that may have been sent; none was.
+    Deliberately not a RuntimeError, which they catch.
+    """
+
+
+def _after_arguments(command, rest, *, close=False):
+    """Run a command that parses `rest` itself, then needs a driver."""
+    driver = _DriverOnFirstUse(rest)
+    try:
+        return command(rest, driver)
+    except _DriverNotMade as error:
+        raise error.__cause__ from None
+    finally:
+        if close:
+            driver.close()
+
+
 class _DriverOnFirstUse:
     """Makes the driver when a command first needs it.
 
@@ -2357,7 +2377,10 @@ class _DriverOnFirstUse:
 
     def __getattr__(self, name):
         if self._made is None:
-            self._made = _make_driver(self._rest)
+            try:
+                self._made = _make_driver(self._rest)
+            except Exception as error:
+                raise _DriverNotMade from error
         return getattr(self._made, name)
 
     def close(self):

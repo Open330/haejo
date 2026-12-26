@@ -40,6 +40,12 @@ class DoOptions(unittest.TestCase):
                 self.assertIsNone(cli._unknown_do_option(words))
 
 
+    def test_a_known_option_written_with_equals_says_how(self):
+        code, said = run("do", "메모 써줘", "--think=2")
+        self.assertEqual(2, code)
+        self.assertIn("--think 2", said)
+        self.assertNotIn("쓸 수 없는", said)
+
     def test_menu_approval_options_need_menu_approval(self):
         words = ["메모 써줘", "--json", "--approval", "ap_1"]
         for on, expected in ((True, None), (False, "--json")):
@@ -55,6 +61,17 @@ class UsageBeforeDriver(unittest.TestCase):
                 code, said = run(command)
                 self.assertEqual(2, code)
                 self.assertIn("usage: haejo " + command, said)
+
+    def test_a_failed_connection_keeps_its_own_answer(self):
+        from haejo.helper import HelperLeaseRefused
+        point = ["--from", "1", "1", "--to", "9", "9"]
+        busy = HelperLeaseRefused("helper_busy")
+        for argv in (["hover", "a.b", "--helper", "--to", "9", "9"], ["drag", "a.b", "--helper", *point],
+                     ["capture", "a.b", "--helper", "--output", "/nonexistent/x.png"],
+                     ["resize", "a.b", "--helper", "--width", "9", "--height", "9"]):
+            with self.subTest(command=argv[0]), mock.patch.object(cli, "_make_driver", side_effect=busy):
+                with self.assertRaises(HelperLeaseRefused):
+                    cli._dispatch_command(argv[0], argv[1:])
 
     def test_a_driver_is_made_once_and_closed_only_if_made(self):
         made = mock.Mock()
