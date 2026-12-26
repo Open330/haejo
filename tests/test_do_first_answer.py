@@ -164,6 +164,24 @@ class TargetTests(unittest.TestCase):
         general.assert_not_called()
 
     @unittest.skipIf(sys.platform == "win32", "macOS app names")
+    def test_an_english_name_works_where_the_mac_shows_a_korean_one(self):
+        safari, notes = ("com.apple.Safari", "Safari"), ("com.apple.Notes", "메모")
+        for intent, target in (("Notes에 안녕이라고 써줘", notes[0]), ("write hello in Notes", notes[0]),
+                               ("release notes 읽어줘", safari[0])):
+            with self.subTest(intent=intent):
+                _, general = self.turn(intent, safari[0], safari, notes)
+                self.assertEqual(target, general.call_args.args[0])
+
+    @unittest.skipIf(sys.platform == "win32", "macOS app names")
+    def test_web_mail_is_not_the_mail_app(self):
+        safari, mail = ("com.apple.Safari", "Safari"), ("com.apple.mail", "Mail")
+        for intent, target in (("Gmail에서 첫 편지 열어줘", safari[0]), ("지메일에서 첫 편지 열어줘", safari[0]),
+                               ("Mail에서 첫 편지 열어줘", mail[0]), ("메일에서 첫 편지 열어줘", mail[0])):
+            with self.subTest(intent=intent):
+                _, general = self.turn(intent, safari[0], safari, mail)
+                self.assertEqual(target, general.call_args.args[0])
+
+    @unittest.skipIf(sys.platform == "win32", "macOS app names")
     def test_an_app_that_was_ruled_out_is_not_the_target(self):
         safari, notes = ("com.apple.Safari", "Safari"), ("com.apple.Notes", "Notes")
         for intent in ("메모 말고 이 창에 안녕이라고 써줘", "메모 앱 말고 이 창에 안녕이라고 써줘"):

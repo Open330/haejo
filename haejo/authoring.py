@@ -780,6 +780,17 @@ _APP_ALIASES = {
 }
 
 
+# Ordinary nouns too, so they are the app only where the work is placed:
+# "Notes에 적어줘" on a Mac that shows the app as "메모".
+_PLACE_ONLY_ALIASES = {
+    "calculator": "com.apple.calculator", "mail": "com.apple.mail", "calendar": "com.apple.iCal",
+    "notes": "com.apple.Notes", "reminders": "com.apple.reminders", "messages": "com.apple.MobileSMS",
+    "photos": "com.apple.Photos", "finder": "com.apple.finder", "textedit": "com.apple.TextEdit",
+    "maps": "com.apple.Maps", "contacts": "com.apple.AddressBook", "preview": "com.apple.Preview",
+    "미리보기": "com.apple.Preview", "system settings": "com.apple.systempreferences",
+}
+
+
 # "미리 알림" is also what a calendar event has, so with a space it is the app
 # only where something is put into it, and only when no other app is named.
 _REMINDERS_AS_A_PLACE = re.compile(r"미리 알림\s*(?:에|앱)")
@@ -832,7 +843,10 @@ def said_as(name: str, said: str) -> str:
     "사파리 말고" rules Safari out, so it does not count as naming it.
     """
     use = ""
-    for m in re.finditer(re.escape(name.lower()), said):
+    # A whole word: "Gmail에서" and "지메일에서" are a web page, not Mail.
+    before = "(?<![지핫한웹])" if name == "메일" else "(?<![a-z0-9])" if re.match("[a-z0-9]", name, re.I) else ""
+    after_name = "(?![a-z0-9])" if re.search("[a-z0-9]$", name, re.I) else ""
+    for m in re.finditer(before + re.escape(name.lower()) + after_name, said):
         after = said[m.end():]
         if re.match(r"\s*(?:앱|창)?\s*말고", after):
             continue
@@ -854,6 +868,10 @@ def _named_app(intent: str, driver: Driver, only_as_place: bool = False) -> tupl
         use = said_as(name, said)
         if use:
             uses.setdefault(bundle, set()).add(use)
+    if sys.platform != "win32":
+        for name, bundle in _PLACE_ONLY_ALIASES.items():
+            if said_as(name, said) == "place":
+                uses.setdefault(bundle, set()).add("place")
     if not uses and sys.platform != "win32" and _REMINDERS_AS_A_PLACE.search(said):
         uses["com.apple.reminders"] = {"place"}
     named = sorted(uses)
