@@ -51,8 +51,10 @@ class FailureGuidanceTests(unittest.TestCase):
         self.assertEqual(1, len(lines), output)
         return lines[0]
 
-    def stop(self, app, names=('One', 'Two'), steps=None):
+    def stop(self, app, names=('One', 'Two'), steps=None, safety_defaults=True):
         recipe = calculator_example()
+        if not safety_defaults:
+            del recipe['safety_defaults']
         shown = ''
         recipe['steps'] = []
         for name in names:
@@ -120,6 +122,47 @@ class FailureGuidanceTests(unittest.TestCase):
         self.assertIn('오류 코드: something_new', self.stop(Refusing(1, error='something_new', effect='not_started'))[0])
         line = self.stop(Refusing(1, error='Secret text 12', effect='not_started'))[0]
         self.assertNotIn('Secret', line)             # only a code may be named
+
+    def test_a_flow_refused_before_it_starts_is_not_called_safe_to_rerun(self):
+        click = {'action': 'click', 'selector': {'identifier': 'One'}, 'intent_text': '누르기'}
+        typed = {'action': 'type_text', 'params': {'text': '1'}, 'intent_text': '입력'}
+        for step, defaults, expected in ((click, False, 'safety를 채우세요'),
+                                         (typed, True, 'postcondition(실행한 뒤'),
+                                         ({**click, 'action': 'drag', 'params': {'from': {'x': 1, 'y': 1}, 'to': {'x': 9, 'y': 9}, 'duration': 0.5}}, True, 'Flow를 고치세요')):
+            for said in self.stop(Calculator(), steps=[step], safety_defaults=defaults):
+                with self.subTest(expected=expected, said=said):
+                    self.assertIn(expected, said)
+                    self.assertIn('그대로 다시 실행하면 같은 이유로', said)
+                    self.assertNotIn(SAFE, said)
+                    self.assertNotIn('중간에', said)
+
+    def test_a_refused_part_still_warns_about_the_parts_before_it(self):
+        from haejo.flow import ReplayResult
+        result = ReplayResult()
+        result.ok, result.log = False, [{'status': 'error', 'error': 'contract_required', 'effect': 'not_started'}]
+        self.assertIn('앞에서 이미 입력을', failure_guidance.next_step(result, earlier=True))
+
+    def test_every_refusal_of_a_flow_as_written_has_words(self):
+        import ast
+        import inspect
+        from haejo import flow
+        source = inspect.getsource(flow)
+        # From the schema check up to the first screen read, and the check after it.
+        start = source.index('error="unsupported_schema"')
+        end = source.index('def seen_in_front', start)
+        codes = set()
+        for node in ast.walk(ast.parse(source)):
+            if (isinstance(node, ast.Call) and getattr(node.func, 'attr', '') == 'record'
+                    and start < sum(map(len, source.splitlines(True)[:node.lineno])) and
+                    sum(map(len, source.splitlines(True)[:node.lineno - 1])) < end):
+                codes |= {k.value.value for k in node.keywords
+                          if k.arg == 'error' and isinstance(k.value, ast.Constant)}
+                # Said where it is known, or the advice calls the effect unsure.
+                fields = {k.arg: getattr(k.value, 'value', None) for k in node.keywords}
+                if 'stage' not in fields:
+                    self.assertIn(fields.get('effect'), ('not_started', 'none'), fields)
+        self.assertIn('contract_required', codes)
+        self.assertEqual(set(), codes - set(failure_guidance._REFUSED_WORDS))
 
     def test_every_stop_names_a_cause(self):
         for error in ('wait_timeout', 'window_list_unavailable', 'application_process_unavailable', 'target_busy',

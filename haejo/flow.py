@@ -2593,7 +2593,7 @@ def replay(driver: Driver, flow: Flow, approvals: dict[int, bool] | None = None,
     last_checkpoint_index = None
     last_checkpoint = None
     if type(flow.schema) is not int or flow.schema not in ((2, 3, 4, 5) if flow.window else (2, 3, 4)):
-        res.record(status="error", error="unsupported_schema",
+        res.record(status="error", error="unsupported_schema", effect="not_started",
                    detail="migrate the flow to schema 2 before execution")
         return res
     spend = _Budget(budget if escalate is not None else 0)
@@ -2617,7 +2617,7 @@ def replay(driver: Driver, flow: Flow, approvals: dict[int, bool] | None = None,
                             {k: v for k, v in st.params.items() if k not in ("value", "text")},
                             st.for_each], ensure_ascii=False, default=str)
         if any("{{%s}}" % name in aimed for name in composed):
-            res.record(status="error", step=i, error="composed_text_aims",
+            res.record(status="error", step=i, error="composed_text_aims", effect="not_started",
                        detail="모델이 쓴 글은 입력할 내용으로만 쓸 수 있습니다")
             return res
     for i, st in enumerate(flow.steps):
@@ -2631,7 +2631,7 @@ def replay(driver: Driver, flow: Flow, approvals: dict[int, bool] | None = None,
             # and a binding are what the consent is bound to.
             if confirm is None or st.safety is None or st.binding is None \
                     or policy(st.safety).risk not in ("confirm",):
-                res.record(status="error", step=i, error="decision_drives_consent",
+                res.record(status="error", step=i, error="decision_drives_consent", effect="not_started",
                            detail="판단으로 정한 값은 승인이 필요한 단계에 쓸 수 없습니다")
                 return res
             ask_then[i] = names
@@ -2660,20 +2660,20 @@ def replay(driver: Driver, flow: Flow, approvals: dict[int, bool] | None = None,
             from .visual_replay import scope_problem
             problem = scope_problem(step, visual_scopes, driver)
             if problem:
-                res.record(status='error', step=i, error='visual_scope_required', detail=problem)
+                res.record(status='error', step=i, error='visual_scope_required', effect="not_started", detail=problem)
                 return res
             continue
         if step.action in FLOW_ACTIONS:
             problem = (decide_problem(step.params) if isinstance(step.params, dict)
                        else "params must be an object")
             if problem or step.selector is not None or step.safety is not None:
-                res.record(status="error", step=i, error="invalid_action",
+                res.record(status="error", step=i, error="invalid_action", effect="not_started",
                            detail=problem or "a decide step touches nothing on screen")
                 return res
             continue
         if step.action not in ACTION_PARAMS or not isinstance(step.params, dict) \
                 or set(step.params) - ACTION_PARAMS.get(step.action, frozenset()):
-            res.record(status="error", step=i, error="invalid_action")
+            res.record(status="error", step=i, error="invalid_action", effect="not_started")
             return res
         if 'route' in step.params and (
                 step.params['route'] != 'pointer' or step.selector is None
@@ -2684,7 +2684,7 @@ def replay(driver: Driver, flow: Flow, approvals: dict[int, bool] | None = None,
         if 'input_method' in step.params and (
                 step.action!='set_value' or step.params['input_method']!='paste'
                 or 'action.credential_paste' not in getattr(driver,'capabilities',())):
-            res.record(status='error',step=i,error='invalid_action',detail='native credential paste is unavailable')
+            res.record(status='error',step=i,error='invalid_action', effect="not_started",detail='native credential paste is unavailable')
             return res
         if step.action=='drag':
             from .native_drag import drag_problem
@@ -2725,7 +2725,7 @@ def replay(driver: Driver, flow: Flow, approvals: dict[int, bool] | None = None,
                     or step.postcondition.field is None or step.postcondition.equals is None
                     or step.postcondition.attribute is None or step.unverified_ok
                     or step.safety is None or set(step.safety.effects) != {"write_ephemeral"}):
-                res.record(status="error", step=i, error="window_preparation_contract_required",
+                res.record(status="error", step=i, error="window_preparation_contract_required", effect="not_started",
                            detail="prepare_window needs capability, window selector and exact observed result")
                 return res
         if (step.action == "menu" and isinstance(step.params, dict)
@@ -2770,11 +2770,11 @@ def replay(driver: Driver, flow: Flow, approvals: dict[int, bool] | None = None,
                     or step.postcondition.attribute is None
                     or (step.postcondition.equals is None and step.postcondition.contains is None)
                     or step.unverified_ok or not effects_ok):
-                res.record(status="error", step=i, error="navigation_contract_required",
+                res.record(status="error", step=i, error="navigation_contract_required", effect="not_started",
                            detail="window navigation needs an input selector and explicit observed result")
                 return res
         if step.action in ("select_option", "select_custom_option") and not isinstance(step.params.get("option_label"), str):
-            res.record(status="error", step=i, error="selection_label_required")
+            res.record(status="error", step=i, error="selection_label_required", effect="not_started")
             return res
 
     # A decide step acts on nothing, so it has nothing to contract for; what
@@ -2782,7 +2782,7 @@ def replay(driver: Driver, flow: Flow, approvals: dict[int, bool] | None = None,
     missing = [i for i, st in enumerate(flow.steps)
                if st.safety is None and st.action not in (*FLOW_ACTIONS, 'authenticate', 'wait_until')]
     if missing:
-        res.record(status="error", error="contract_required",
+        res.record(status="error", error="contract_required", effect="not_started",
                    detail=f"steps {missing} require a safety contract")
         return res
     prepare_commit = prepare_commit or getattr(driver, "prepare_commit", None)
@@ -2821,7 +2821,7 @@ def replay(driver: Driver, flow: Flow, approvals: dict[int, bool] | None = None,
                 step.postcondition is None and step.expect is None and \
                 not step.unverified_ok:
             res.record(status="error", step=i, action=step.action,
-                       error="unverifiable_input_step",
+                       error="unverifiable_input_step", effect="not_started",
                        detail=f"step {i} ({step.action}) has no postcondition/"
                               "expect; add one or set unverified_ok=True explicitly")
             return res
