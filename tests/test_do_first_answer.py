@@ -15,7 +15,7 @@ from haejo import authoring, cli
 from haejo.access_log import AccessLoggingDriver
 from haejo.agent import Agent
 from haejo.ask import Q, ask
-from haejo.general import run as run_general
+from haejo.general import GeneralResult, run as run_general
 from haejo.helper import InheritedHelperDriver
 from haejo.provider_observation import provider_failure_reason
 from haejo.provider_result import UNAVAILABLE_REASONS, ModelNotInstalled, ProviderUnavailable
@@ -236,6 +236,22 @@ class TargetTests(unittest.TestCase):
 
 
 class ReasonTests(unittest.TestCase):
+    def failed(self, effects):
+        result = GeneralResult(ok=False, why="화면을 볼 수 없습니다", effects=set(effects))
+        agent = Agent(driver=Apps(("com.apple.Safari", "Safari")), store=None, general=lambda *a: result)
+        return agent._work_it_out("Safari에서 이 글 읽어줘", {}, ask=lambda _: True)
+
+    def test_a_task_that_never_began_gives_its_reason_once_and_nothing_else(self):
+        turn = self.failed(())
+        self.assertEqual("failed", turn.status)
+        self.assertEqual("화면을 볼 수 없습니다.", turn.say)
+        self.assertTrue(turn.detail["unchecked"])
+
+    def test_after_input_the_reason_is_said_once_and_what_was_not_checked_stays(self):
+        said = self.failed(("write_ephemeral",)).say
+        self.assertEqual(1, said.count("화면을 볼 수 없습니다"))
+        self.assertIn("확인하지 못한 것", said)
+
     def test_a_screen_that_cannot_be_read_says_which_app_and_what_to_do(self):
         class Refused(Apps):
             def get_app_state(self, *args, **kwargs):

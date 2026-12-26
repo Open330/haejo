@@ -632,9 +632,14 @@ class Agent:
         status = ("needs_handoff"
                   if r.stop_reason in ("needs_foreground", "needs_pointer")
                   else "failed")
-        return Turn(status,
-                    "\n".join(x for x in (f"{r.why}.", did, receipt.say())
-                               if x), detail=detail)
+        why, said = f"{r.why}." if not r.why.endswith((".", "요", "?", "!")) else r.why, receipt.say()
+        if receipt.problems == [r.why] and not r.effects - {"read"}:
+            # Stopped before doing anything: the reason is the whole answer,
+            # and there is no result left to have checked.
+            said = ""
+        elif r.why and r.why in said:
+            why = ""
+        return Turn(status, "\n".join(x for x in (why, did, said) if x), detail=detail)
 
     def _put_it_back(self, r):
         """Undo what this run caused, where we actually hold the means.

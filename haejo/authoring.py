@@ -502,7 +502,10 @@ def _ask_model(prompt: str, provider: str = "auto", timeout: int = 420,
     if (all(entry.endswith(absent) for entry in tried)
             and all(shutil.which(_command(name)) is None for name in order)):
         raise ModelNotInstalled(_not_installed(provider))
-    raise RuntimeError("모델을 호출하지 못했습니다. 시도: " + "; ".join(tried))
+    # A command that is not there was not tried in any sense a person knows.
+    real = [entry for entry in tried if not entry.endswith(absent)
+            or (not entry.endswith(ABSENT_CODES) and shutil.which(_command(entry.split("/")[0])))]
+    raise RuntimeError("모델을 호출하지 못했습니다. 시도: " + "; ".join(real or tried))
 
 
 _PROVIDER_TELEMETRY = (

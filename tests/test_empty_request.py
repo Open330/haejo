@@ -49,6 +49,7 @@ class MissingModelCommandTests(unittest.TestCase):
             said = self.ask(installed)
             self.assertIn('codex/cli-json: no answer', said)
             self.assertNotIn('설치하고', said)
+            self.assertNotIn('cxweb', said)
 
 
 if __name__ == '__main__':
