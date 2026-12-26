@@ -19,6 +19,7 @@ import threading
 import time
 
 from .flow import Flow, every_step
+from .flow_errors import feedback
 
 MAX_JOBS = 16
 # One warm helper per worker; the helper pool has four (HaejoMode.workerCount).
@@ -31,7 +32,38 @@ _MISSING_RECEIPT = object()
 
 
 class ParallelRefused(ValueError):
-    """The batch was refused before any worker started."""
+    """The batch was refused before any worker started.
+
+    `job` is the refused job's checked id, or its 0-based position when the id
+    itself is wrong; `detail` holds fixed text only, never an authored value."""
+    def __init__(self, code, *, job=None, detail=None):
+        super().__init__(code)
+        self.job = job
+        self.detail = detail or _REFUSED.get(code)
+
+    def result(self):
+        row = {'type': 'error', 'error': str(self), 'effect': 'not_started'}
+        if self.job is not None:
+            row['job'] = self.job
+        if self.detail:
+            row['detail'] = self.detail
+        return row
+
+
+_REFUSED = {
+    'parallel_requires_schema_1_and_1_to_16_jobs':
+        'Use {"schema":1,"jobs":[{"id":"a","flow":{…}}]} with 1 to 16 jobs and no other top-level field.',
+    'parallel_invalid_job_or_duplicate_id':
+        'Each job is {"id","flow"} with an optional numeric "window_id"; ids are unique letters, digits, _ or -.',
+    'parallel_requires_bundle_id': 'flow.target: use the app bundle id, e.g. com.apple.TextEdit.',
+    'parallel_duplicate_window': 'Two jobs name the same app window; give each job its own window_id.',
+    'parallel_requires_1_to_100_steps': 'flow.steps: use 1 to 100 steps.',
+    'parallel_requires_checked_reversible_ax_steps':
+        'Each step is read, click, set_value or type_text with a selector, a postcondition and a reversible '
+        'read/write_ephemeral safety contract, without unverified_ok or on_uncertain. Run other Flows one at a time.',
+    'parallel_requires_unattended_contracts':
+        'A step needs approval, so it cannot run unattended. Run that Flow by itself.',
+}
 
 
 class BatchControl:
@@ -101,29 +133,29 @@ def parse_jobs(manifest):
             or not isinstance(manifest['jobs'], list) or not 1 <= len(manifest['jobs']) <= MAX_JOBS):
         raise ParallelRefused('parallel_requires_schema_1_and_1_to_16_jobs')
     jobs, ids, scopes = [], set(), set()
-    for raw in manifest['jobs']:
+    for index, raw in enumerate(manifest['jobs']):
         if (not isinstance(raw, dict) or set(raw) not in ({'id', 'window_id', 'flow'}, {'id', 'flow'})
                 or not isinstance(raw['id'], str) or not _ID.fullmatch(raw['id'])
                 or raw['id'] in ids or not isinstance(raw['flow'], dict)
                 or 'window_id' in raw and (type(raw['window_id']) is not int
                                            or not 0 < raw['window_id'] <= 0xffffffff)):
-            raise ParallelRefused('parallel_invalid_job_or_duplicate_id')
+            raise ParallelRefused('parallel_invalid_job_or_duplicate_id', job=index)
         window = raw.get('window_id')
         try:
             template = Flow.from_json(json.dumps(raw['flow'], allow_nan=False), strict_checks=True)
             if any(step.for_each is not None for step in every_step(template.steps)):
                 raise ValueError('expand repetitions before submitting parallel jobs')
             flow = template.bind()
-        except (ValueError, TypeError, KeyError, ArithmeticError, RecursionError):
-            raise ParallelRefused('parallel_invalid_flow') from None
+        except (ValueError, TypeError, KeyError, ArithmeticError, RecursionError) as exc:
+            raise ParallelRefused('parallel_invalid_flow', job=raw['id'], detail=feedback(exc)) from None
         if not _TARGET.fullmatch(flow.target) or len(flow.target) > 255:
-            raise ParallelRefused('parallel_requires_bundle_id')
+            raise ParallelRefused('parallel_requires_bundle_id', job=raw['id'])
         scope = (flow.target.lower(), window)
         if window is not None and scope in scopes:
-            raise ParallelRefused('parallel_duplicate_window')
+            raise ParallelRefused('parallel_duplicate_window', job=raw['id'])
         steps = every_step(flow.steps)
         if not steps or len(steps) > 100:
-            raise ParallelRefused('parallel_requires_1_to_100_steps')
+            raise ParallelRefused('parallel_requires_1_to_100_steps', job=raw['id'])
         for step in steps:
             if (step.action not in ('read', 'click', 'set_value', 'type_text')
                     or step.selector is None or step.postcondition is None
@@ -131,13 +163,13 @@ def parse_jobs(manifest):
                     or step.safety is None or step.safety.reversibility != 'reversible'
                     or not set(step.safety.effects) <= {'read', 'write_ephemeral'}
                     or (step.action == 'set_value' and set(step.params) != {'value'})):
-                raise ParallelRefused('parallel_requires_checked_reversible_ax_steps')
+                raise ParallelRefused('parallel_requires_checked_reversible_ax_steps', job=raw['id'])
         from .contract import policy
         if any(policy(step.safety).risk != 'none' for step in steps):
-            raise ParallelRefused('parallel_requires_unattended_contracts')
+            raise ParallelRefused('parallel_requires_unattended_contracts', job=raw['id'])
         snapshot = json.dumps(json.loads(flow.to_json(compact=True)), ensure_ascii=False, separators=(',', ':'))
         if len(snapshot.encode('utf-8')) > MAX_MANIFEST_BYTES:
-            raise ParallelRefused('parallel_flow_over_budget')
+            raise ParallelRefused('parallel_flow_over_budget', job=raw['id'])
         jobs.append(WindowJob(raw['id'], flow.target, window, snapshot))
         ids.add(raw['id']); scopes.add(scope)
     return tuple(jobs)
@@ -481,13 +513,16 @@ def main(args):
         if len(data) > MAX_MANIFEST_BYTES:
             raise ParallelRefused('parallel_manifest_over_budget')
         manifest = json.loads(data)
-    except (OSError, ValueError, TypeError, RecursionError):
-        print(json.dumps({'type':'error','error':'parallel_invalid_manifest','effect':'not_started'})); return 2
+    except ParallelRefused as exc:
+        print(json.dumps(exc.result(), ensure_ascii=False)); return 2
+    except (OSError, ValueError, TypeError, RecursionError) as exc:
+        refused = ParallelRefused('parallel_invalid_manifest', detail=feedback(exc))
+        print(json.dumps(refused.result(), ensure_ascii=False)); return 2
     try:
         events = None if '--json' in args else lambda row: print(json.dumps(row), flush=True)
         result = run_parallel_jobs(manifest, timeout=timeout, on_event=events, workers=workers)
     except ParallelRefused as exc:
-        print(json.dumps({'type':'error','error':str(exc),'effect':'not_started'})); return 2
+        print(json.dumps(exc.result(), ensure_ascii=False)); return 2
     except (OSError, ValueError, TypeError, RecursionError):
         print(json.dumps({'type':'error','error':'parallel_coordinator_failed','effect':'unknown'})); return 1
     print(json.dumps(result)); return 0 if result['ok'] else 1

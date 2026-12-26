@@ -62,6 +62,35 @@ class ValidationTests(unittest.TestCase):
             m=manifest();change(m['jobs'][1]['flow']['steps'][0])
             with self.subTest(change=change),self.assertRaises(ValueError):parse_jobs(m)
 
+    def test_a_refusal_names_the_job_and_the_fix_without_its_values(self):
+        def refused(change):
+            m=manifest();change(m['jobs'][1])
+            with self.assertRaises(ParallelRefused) as caught:parse_jobs(m)
+            row=caught.exception.result()
+            self.assertNotIn('private-1',json.dumps(row));self.assertEqual('not_started',row['effect'])
+            return row
+        step=lambda job:job['flow']['steps'][0]
+        row=refused(lambda job:step(job).update(action='private-1'))
+        self.assertEqual(('parallel_invalid_flow','job-1'),(row['error'],row['job']))
+        self.assertIn('steps[0].action',row['detail'])
+        row=refused(lambda job:step(job).pop('postcondition'))
+        self.assertEqual('job-1',row['job']);self.assertIn('postcondition',row['detail'])
+        row=refused(lambda job:job.update(id='private-1 !'))
+        self.assertEqual(1,row['job']);self.assertIn('window_id',row['detail'])   # its position, not the bad id
+
+    def test_a_broken_manifest_file_says_where(self):
+        from contextlib import redirect_stdout
+        from haejo.parallel_run import main
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/'jobs.json'
+            for text,words in (('{"schema":1,','JSON line 1'),(None,'nothing exists')):
+                if text is None:path.unlink()
+                else:path.write_text(text)
+                out=io.StringIO()
+                with self.subTest(words=words),redirect_stdout(out):self.assertEqual(2,main([str(path),'--helper']))
+                row=json.loads(out.getvalue())
+                self.assertEqual('parallel_invalid_manifest',row['error']);self.assertIn(words,row['detail'])
+
 
 class ReceiptTests(unittest.TestCase):
     def test_refusals_and_unknown_effects_are_distinct_and_content_free(self):
