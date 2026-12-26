@@ -1562,6 +1562,10 @@ def _dispatch_command(cmd, rest):
                  " [--overview | --region NAME]"
                  " [--reveal <exact label>]... [--until '<postcondition JSON>' | --until-text TEXT"
                  " | --until-gone TEXT] [--timeout SECONDS]")
+
+        def refuse(reason):
+            print(f"observe: {reason}; nothing was read\n{usage}")
+            return 2
         structured = "--json" in rest
         until = None
         until_options = [flag for flag in ("--until", "--until-text", "--until-gone", "--timeout") if flag in rest]
@@ -1572,12 +1576,13 @@ def _dispatch_command(cmd, rest):
             for flag in until_options:
                 k = rest.index(flag)
                 if rest.count(flag) != 1 or k + 1 >= len(rest):
-                    print(usage); return 2
+                    return refuse(f"give {flag} once, followed by its value")
                 values[flag] = rest[k + 1]
                 rest = rest[:k] + rest[k + 2:]
             kinds = [flag for flag in ("--until", "--until-text", "--until-gone") if flag in values]
             if len(kinds) != 1:
-                print(usage); return 2
+                return refuse("use one of --until, --until-text or --until-gone"
+                              + ("" if kinds else "; --timeout only limits such a wait"))
             try:
                 timeout_s = float(values.get("--timeout", "10"))
                 import math as _math
@@ -1621,7 +1626,7 @@ def _dispatch_command(cmd, rest):
                 except (ValueError, TypeError, KeyError) as error:
                     print("invalid_until: " + feedback(error).replace("steps[0].", "")); return 2
             if "--document" in rest or "--reveal" in rest:
-                print(usage); return 2
+                return refuse("a wait cannot be combined with --document or --reveal")
         from .window_scope import take_window_arg, bind_window
         try:rest,window_id=take_window_arg(rest)
         except ValueError as error:print(str(error));return 2
@@ -1632,45 +1637,49 @@ def _dispatch_command(cmd, rest):
             # Each one an exact name to look for past the per-container cap.
             k = rest.index("--reveal")
             if k + 1 >= len(rest):
-                print(usage)
-                return 2
+                return refuse("--reveal needs the exact label to look for")
             reveal.append(rest[k + 1])
             rest = rest[:k] + rest[k + 2:]
         from .protocol import reveal_problem
-        if reveal and (reveal_problem(reveal) or "--document" in rest):
-            print(usage)
-            return 2
+        if reveal and "--document" in rest:
+            return refuse("--reveal cannot be combined with --document")
+        if reveal and reveal_problem(reveal):
+            return refuse("--reveal: " + reveal_problem(reveal))
         if rest.count("--json") > 1:
-            print(usage)
-            return 2
+            return refuse("give --json once")
         document = None
         if "--document" in rest:
             k = rest.index("--document")
-            if rest.count("--document") != 1 or k + 1 >= len(rest) or "--all-windows" in rest:
-                print(usage)
-                return 2
+            if rest.count("--document") != 1 or k + 1 >= len(rest):
+                return refuse("give --document once, followed by its path")
+            if "--all-windows" in rest:
+                return refuse("use either --document or --all-windows")
             document = rest[k + 1]
             rest = rest[:k] + rest[k + 2:]
             if not document.startswith("/"):
-                print(usage)
-                return 2
+                return refuse("--document needs an absolute path, starting with /")
         overview = "--overview" in rest
         region_name = None
         if "--region" in rest:
             k = rest.index("--region")
-            if (overview or rest.count("--region") != 1 or k + 1 >= len(rest)
+            if overview:
+                return refuse("use either --overview or --region")
+            if (rest.count("--region") != 1 or k + 1 >= len(rest)
                     or not rest[k + 1].strip() or rest[k + 1].startswith("-")):
-                print(usage)
-                return 2
+                return refuse("give --region once, followed by a region name from --overview")
             region_name = rest[k + 1]
             rest = rest[:k] + rest[k + 2:]
-        if rest.count("--overview") > 1 or (identities and (overview or region_name is not None)):
-            print(usage)
-            return 2
+        if rest.count("--overview") > 1:
+            return refuse("give --overview once")
+        if identities and (overview or region_name is not None):
+            return refuse("--window-identity cannot be combined with --overview or --region")
         targets = [value for value in rest if value not in ("--helper", "--all-windows", "--json", "--overview")]
-        if len(targets) != 1 or targets[0].startswith("-"):
-            print(usage)
-            return 2
+        for word in targets:
+            if word.startswith("-"):
+                return refuse(f"unknown option {word.partition('=')[0]}"
+                              + (" (options and values are separate words)" if "=" in word else ""))
+        if len(targets) != 1:
+            return refuse("name one app" if not targets else "name only one app; quote a value that has spaces")
         if document is not None and targets[0]!='com.apple.TextEdit':
             print('document_scope_unavailable: --document requires com.apple.TextEdit')
             return 2
@@ -1818,6 +1827,11 @@ def _dispatch_command(cmd, rest):
                 del args[index:index+2]
             except (ValueError,IndexError):
                 print('usage: --wait-enabled SECONDS (finite 0..60)');return 2
+        unknown = _unknown_option(args, ())
+        if unknown is not None:
+            # It was looked for as a menu item.
+            print(f"menu-state: unknown option {unknown}; nothing was read. See haejo menu-state --help")
+            return 2
         if len(args) < 3 or args[0].startswith("-"):
             print("usage: menu-state <bundle-id> <Menu> <Item> [<Submenu item> ...] [--helper] [--wait-enabled SECONDS]")
             return 2
