@@ -1972,6 +1972,8 @@ def _dispatch_command(cmd, rest):
                     provider = val
                 del words[k:k + 2]
         intent = " ".join(w for w in words if w != "--helper")
+        if not intent.strip():
+            return _nothing_asked('compile')
         from .authoring import author as _author
         from .store import FlowStore as _FS
         print(f"  🧠 '{intent}' 를 배우는 중… (엔진: {provider or 'auto'})")
@@ -2110,6 +2112,8 @@ def _dispatch_command(cmd, rest):
             print("  (" + rest[0] + " 은 IR 파일이라 바로 실행합니다)")
             return main(["run"] + rest)
         intent = " ".join(rest)
+        if not intent.strip():
+            return _nothing_asked('do')
         # gate on permissions first — the beginner path. UI Automation on
         # Windows has no permission grant or macOS session lock to check.
         if sys.platform != "win32":
@@ -2183,6 +2187,8 @@ def _dispatch_command(cmd, rest):
         intent = " ".join(w for w in rest if w not in
                           ("--yes", "-y", "--helper", "--strict", "--no-indicator")
                           + (("--json",) if _menu_enabled() else ())).strip()
+        if not intent:
+            return _nothing_asked('do')
 
         driver = _make_driver(rest)
         tracer = None
@@ -2295,6 +2301,17 @@ def _dispatch_command(cmd, rest):
 
     from .command_help import unknown_command
     print(unknown_command(cmd))
+    return 2
+
+
+def _nothing_asked(command):
+    """Refuse an empty request before a model or the screen is involved.
+
+    An empty `do` asked a model what was meant, then read the front app and
+    looked for something to do there.
+    """
+    print(f'할 일을 적어 주세요. 아무것도 실행하지 않았습니다.\n'
+          f'usage: haejo {command} "<request>" · 자세히: haejo {command} --help')
     return 2
 
 
