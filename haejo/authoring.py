@@ -479,7 +479,11 @@ def _ask_model(prompt: str, provider: str = "auto", timeout: int = 420,
     if timed_out:
         raise TimeoutError("model request timed out; " + "; ".join(tried))
     commands = [_CLI[name][0] if name in _CLI else name for name in order]
-    if all(shutil.which(command) is None for command in commands):
+    # Only when that is all there is to say: a named reason (not signed in, over
+    # quota) tells the person more.
+    absent = ("no answer", "FileNotFoundError", "muxa_isolated_ask_unavailable")
+    if (all(entry.endswith(absent) for entry in tried)
+            and all(shutil.which(command) is None for command in commands)):
         raise RuntimeError("AI 모델을 부를 명령을 찾지 못했습니다 (찾아본 것: " + ", ".join(commands)
                            + "). 그중 하나를 설치하고 로그인한 뒤 다시 하세요.")
     raise RuntimeError("모델을 호출하지 못했습니다. 시도: " + "; ".join(tried))
