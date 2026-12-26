@@ -227,6 +227,20 @@ def command_help(command, args):
     return text if text is not None else _listed_usage(command)
 
 
+_RUN_OPTIONS_HELP = (
+    '  -p, --param name=value   an input of the recipe; repeat for each\n'
+    '  --yes, -y                answer yes to steps that ask first\n'
+    '  --document PATH          stay in one TextEdit document; --window-id ID or --window-match url=...|title=...\n'
+    '                           stays in one window; --all-windows, the default, limits neither\n'
+    '  --provider NAME          model for --think\n'
+    '  --trace out.json, --timings, --json   record a trace, time the run, JSON for connection errors\n'
+    '  --journal-dir PATH       refuse duplicate input after a restart\n'
+    '  --repair-packet PATH     write what a repair needs; --auto-repair codex|claude [--max-repairs 1..10]\n'
+    '                           [--repair-timeout 1..120] repairs selectors\n'
+    '  --no-indicator           do not outline the window; --approval ap_... while menu approval is on'
+)
+
+
 def _specific_help(command, args):
     if command == "doctor":
         return (
@@ -281,9 +295,10 @@ def _specific_help(command, args):
         )
     if command == "replay":
         return (
-            'usage: haejo replay <name> [-p a=12 -p b=34] [--helper] [--yes] [--think N] [--document /absolute/path] '
-            '[--journal-dir /absolute/private/run] [--receipt /absolute/private/new.json]\n'
+            'usage: haejo replay <name> [-p a=12 -p b=34] [--helper] [--yes] [options]\n'
             '  names: haejo list · inputs and steps: haejo show <name>\n'
+            + _RUN_OPTIONS_HELP +
+            '\n  --receipt /absolute/private/new.json\n'
             '  --think N lets a step that declared a surprise ask a model N times; unset, a recipe promoted\n'
             '  from a walk may ask once, a written one never\n'
             '  --receipt also writes one content-free outcome with the recipe\'s identity to a new file in an\n'
@@ -351,6 +366,8 @@ def _specific_help(command, args):
         text = (
             "usage: haejo run <flow.json> --helper [-p key=value] [--think N] [--timings] "
             "[--document /absolute/path] [--repair-packet /absolute/new.json] [--journal-dir /absolute/private/run] [--yes] [--auto-repair codex|claude] [--max-repairs 1..10] [--repair-timeout 1..120]\n"
+            + _RUN_OPTIONS_HELP + "\n"
+            "  --flow-sha256 DIGEST [--receipt /absolute/private/new.json]   run only this exact file; write one outcome\n"
             "--strict-params requires --flow-sha256; accept each declared writable input once, without auto-repair.\n"
             "Observe first; author a Flow using current selectors and result checks.\n"
             "Plain flows use no model judgment. --timings writes durations to stderr.\n"
