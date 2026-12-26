@@ -448,6 +448,8 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var firstRunLaunchControls: NSStackView!
     let firstRunHint = label("", size: 12, color: mutedText, width: contentWidth - 32)
     var detectedAgents: [FirstRunAgent] = []
+    /// The failure on screen and the state it was about; it goes when that state does.
+    var shownConnectionFailure: (text: String, connection: AgentConnection)?
     var agentPicker: NSPopUpButton!
     var startFirstRunButton: NSButton!
     var startingFirstRun = false
@@ -797,6 +799,10 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
             row.show(look)
         }
         if controlReady && message.stringValue == Self.connectedBeforeGrant { message.stringValue = "" }
+        if let failure = shownConnectionFailure, failure.connection != connection {
+            if message.stringValue == failure.text { message.stringValue = "" }
+            shownConnectionFailure = nil
+        }
         message.isHidden = message.stringValue.isEmpty
         connectButton.isEnabled = !checkInFlight && !installing && connection != .current
         refreshButton.isEnabled = !checkInFlight && !installing
@@ -1182,7 +1188,7 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func connectionFailure() -> String {
         if connection == .conflict { return "기존 파일과 겹쳐 연결을 끝내지 못했어요. ‘충돌 위치 보기’에서 위치를 확인해 주세요." }
         let home = FileManager.default.homeDirectoryForCurrentUser
-        return agentConnectionBlocker(root: root, home: home, environment: ProcessInfo.processInfo.environment)?.text(home: home)
+        return agentConnectionBlocker(home: home, environment: ProcessInfo.processInfo.environment)?.text(home: home)
             ?? "연결을 끝내지 못했어요. 다시 연결해 보고, 계속 실패하면 Haejo를 닫고 다시 열어 주세요."
     }
 
@@ -1202,12 +1208,15 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
             do { try process.run(); process.waitUntilExit(); ok = process.terminationStatus == 0 } catch {}
             DispatchQueue.main.async {
                 self.installing = false; self.refreshConnection()
+                self.shownConnectionFailure = nil
                 if automatic && ok && self.connection == .current {
                     self.message.stringValue = Self.connectedBeforeGrant
                 } else {
-                    self.message.stringValue = ok && self.connection == .current
+                    let connected = ok && self.connection == .current
+                    self.message.stringValue = connected
                         ? "연결했어요. Claude Code나 Codex에서 새 대화를 열고 맡길 일을 말한 뒤 ‘해줘’라고 요청하세요."
                         : self.connectionFailure()
+                    if !connected { self.shownConnectionFailure = (self.message.stringValue, self.connection) }
                 }
                 self.render()
             }

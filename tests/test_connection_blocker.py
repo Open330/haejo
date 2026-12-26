@@ -10,14 +10,14 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 CHECK = '''import Foundation
 let args = CommandLine.arguments
-let root = URL(fileURLWithPath: args[1]), home = URL(fileURLWithPath: args[2])
-let environment = args.count > 3 ? ["CODEX_HOME": args[3]] : [:]
-switch agentConnectionBlocker(root: root, home: home, environment: environment) {
+let home = URL(fileURLWithPath: args[1])
+let environment = args.count > 2 ? ["CODEX_HOME": args[2]] : [:]
+switch agentConnectionBlocker(home: home, environment: environment) {
 case nil: print("none")
 case .readOnly(let path)?: print("readOnly " + path)
 case .notAFolder(let path)?: print("notAFolder " + path)
 }
-if let blocker = agentConnectionBlocker(root: root, home: home, environment: environment) { print(blocker.text(home: home)) }
+if let blocker = agentConnectionBlocker(home: home, environment: environment) { print(blocker.text(home: home)) }
 '''
 
 
@@ -51,7 +51,7 @@ class ConnectionBlockerTests(unittest.TestCase):
                               env={'PATH': '/usr/bin:/bin', 'HOME': str(home), **extra}).returncode
 
     def blocker(self, home, *extra):
-        run = subprocess.run([str(self.binary), str(self.repo), str(home), *extra],
+        run = subprocess.run([str(self.binary), str(home), *extra],
                              check=True, capture_output=True, text=True, timeout=10)
         return run.stdout.splitlines()
 
@@ -96,13 +96,18 @@ class ConnectionBlockerTests(unittest.TestCase):
         self.assertNotEqual(0, self.install(home, CODEX_HOME=str(codex)))
         self.assertEqual(f'readOnly {codex}', self.blocker(home, str(codex))[0])
 
-    def test_finished_link_in_a_read_only_folder_is_not_blamed(self):
-        home = self.home('finished')
-        self.assertEqual(0, self.install(home))
-        locked = home / '.claude/skills'
-        locked.chmod(0o555)
-        self.addCleanup(locked.chmod, 0o755)
-        self.assertEqual(['none'], self.blocker(home))
+    def test_read_only_folder_with_finished_links_still_stops_the_installer(self):
+        for place in ('.local/bin', '.claude/skills'):
+            with self.subTest(place):
+                home = self.home('finished-' + place.replace('/', '-'))
+                self.assertEqual(0, self.install(home))
+                (home / '.codex/skills/해줘').unlink()
+                locked = home / place
+                locked.chmod(0o555)
+                self.addCleanup(locked.chmod, 0o755)
+                self.assertNotEqual(0, self.install(home))
+                self.assertFalse((home / '.codex/skills/해줘').is_symlink())
+                self.assertEqual(f'readOnly {locked}', self.blocker(home)[0])
 
 
 if __name__ == '__main__':

@@ -39,6 +39,12 @@ for place in [".claude/local", ".bun/bin", "Library/pnpm"] {
     let tool = home.appendingPathComponent(place + "/claude").path
     assert(firstRunAgents(home:home, environment:[:], executable:{ $0 == tool }).map { $0.executable.path } == [tool], place)
 }
+for current in ["/opt/homebrew/bin", home.path + "/.nvm/versions/node/v22.13.1/bin"] {
+    let found = firstRunAgents(home:home, environment:[:],
+        executable:{ $0 == current + "/claude" || $0 == home.appendingPathComponent(".claude/local/claude").path },
+        listDirectory:{ $0.hasSuffix(".nvm/versions/node") ? ["v22.13.1"] : [] })
+    assert(found.map { $0.executable.path } == [current + "/claude"], "An old copy won over " + current)
+}
 let real = firstRunAgents(home:home, environment:["PATH":URL(fileURLWithPath:input["tool"]!).deletingLastPathComponent().path])
 assert(real.count == 1)
 try FileManager.default.createDirectory(at:home.appendingPathComponent(".local/bin/claude"), withIntermediateDirectories:true)
