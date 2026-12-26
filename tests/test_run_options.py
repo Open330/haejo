@@ -38,14 +38,30 @@ class RunOptions(unittest.TestCase):
         self.assertEqual(2, code)
         self.assertIn("unknown option --hepler", said)
 
+    def test_replay_does_not_pretend_to_check_a_digest(self):
+        for extra in (["--flow-sha256", "0" * 64], ["--strict-params"]):
+            with self.subTest(extra=extra):
+                code, said, started = run("replay", "calc_12x34", *extra)
+                self.assertEqual(2, code)
+                self.assertIn(extra[0], said)
+                started.assert_not_called()
+
+    def test_do_with_a_recipe_file_passes_its_options_on(self):
+        with mock.patch("haejo.cli.main", return_value=0) as again:
+            run("do", CALC, "--json", "--strict", "--helper")
+        words = again.call_args.args[0]
+        self.assertEqual(["run", CALC, "--json", "--helper"], words)
+        self.assertIsNone(cli._run_option_problem("run", words[1:]))
+
     def test_every_real_option_still_runs(self):
         extra = ["--helper", "--yes", "-y", "--timings", "--no-indicator", "--think", "--window-match", "url=--odd",
-                 "--trace", "t.json", "--repair-packet", "/a.json", "--provider", "codex", "--think", "2"]
+                 "--trace", "t.json", "--repair-packet", "/a.json", "--provider", "codex", "--json", "--think", "2"]
         for command, recipe in (("run", CALC), ("replay", "calc_12x34")):
             with self.subTest(command=command):
                 code, said, started = run(command, recipe, *extra)
                 self.assertEqual(0, code, said)
                 started.assert_called_once()
+                self.assertEqual(0, run(command, recipe, "--provider=codex")[0])
 
     def test_every_option_the_runner_reads_is_known(self):
         import inspect
@@ -53,6 +69,7 @@ class RunOptions(unittest.TestCase):
         from haejo import auto_repair, window_scope
         read = set()
         for part in (cli._run_flow, cli._run_file, cli._confirmer, cli._indicator_for,
+                     cli.main, cli._main_logged, cli._provider_from,
                      window_scope.take_window_arg, auto_repair.parse_options):
             read |= set(re.findall(r"[\"'](--[a-z][a-z-]+)[\"']", inspect.getsource(part)))
         self.assertIn("--document", read)

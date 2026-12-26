@@ -903,19 +903,25 @@ _NAMED_RECEIPT_USAGE = ('invalid_run_receipt: use replay <name> --receipt /absol
 
 
 _STRICT_PARAM_OPTION = '--strict-params'
-_RUN_FLAGS = ('--helper', '--yes', '-y', '--timings', '--all-windows', '--no-indicator', _STRICT_PARAM_OPTION)
+# `--json` shapes the errors main() writes for a refused task or a failed connection.
+_RUN_FLAGS = ('--helper', '--yes', '-y', '--json', '--timings', '--all-windows', '--no-indicator')
 _RUN_VALUES = ('--document', '--window-id', '--window-match', '--approval', '--repair-packet', '--trace',
-               '--provider', '--auto-repair', '--max-repairs', '--repair-timeout', '--flow-sha256', '--receipt',
+               '--provider', '--auto-repair', '--max-repairs', '--repair-timeout', '--receipt',
                '--journal-dir', '-p', '--param')
+# Read by `run` alone; `replay` ignored them, so a pinned digest was never checked.
+_FILE_RUN_FLAGS, _FILE_RUN_VALUES = (_STRICT_PARAM_OPTION,), ('--flow-sha256',)
 
 
-def _run_option_problem(args):
+def _run_option_problem(command, args):
     """Why `run`/`replay` cannot take these words, or None.
 
     An unknown option was ignored and the recipe ran anyway: `--docment X`
     lost the document it was meant to stay in, `--think=0` still asked a model.
     Values are never repeated in the answer.
     """
+    file_run = command == 'run'
+    flags = _RUN_FLAGS + (_FILE_RUN_FLAGS if file_run else ())
+    values = _RUN_VALUES + (_FILE_RUN_VALUES if file_run else ())
     i = 0
     while i < len(args):
         word = args[i]
@@ -923,15 +929,16 @@ def _run_option_problem(args):
             name, equals, _ = (args[i + 1] if i + 1 < len(args) else '').partition('=')
             if not name or not equals:
                 return f'{word} needs name=value'
-        if word in _RUN_VALUES:
+        if word in values:
             i += 2
             continue
         if word == '--think':
             i += 2 if i + 1 < len(args) and args[i + 1].isdigit() else 1
             continue
-        if word not in _RUN_FLAGS and re.fullmatch(r'--?[A-Za-z][\w-]*(=.*)?', word, re.S):
+        if (word not in flags and not word.startswith('--provider=')      # _provider_from takes both forms
+                and re.fullmatch(r'--?[A-Za-z][\w-]*(=.*)?', word, re.S)):
             name = word.partition('=')[0]
-            if name in _RUN_VALUES + _RUN_FLAGS + ('--think',):
+            if name in values + flags + ('--think',):
                 return f'{name} takes no "="; write its value as the next word'
             return f'unknown option {name}'
         i += 1
@@ -939,7 +946,7 @@ def _run_option_problem(args):
 
 
 def _refuse_run_options(command, args):
-    problem = _run_option_problem(args)
+    problem = _run_option_problem(command, args)
     if problem is None:
         return False
     from .access_log import record_failure
@@ -2013,6 +2020,9 @@ def _dispatch_command(cmd, rest):
                 verify = verify or flag == '--verify-rounds'
                 rest = rest[:k] + rest[k+2:]
         words = [w for w in rest if w != "--verify"]
+        if words.count('-o') > 1 or sum(words.count(flag) for flag in _COMPILE_VALUES[1:]) > 1:
+            print('give -o and the provider once each; nothing was run')
+            return 2
         for flag in _COMPILE_VALUES:
             if flag in words and (words.index(flag) + 1 == len(words)
                                   or words[words.index(flag) + 1].startswith('-')):
@@ -2071,6 +2081,9 @@ def _dispatch_command(cmd, rest):
         import json as _j, os as _os
         from .flow import Flow as _F
         from .reparam import parameterize as _par, digits_table as _dt
+        if not all(value and name for value, name in params.items()) or "-p" in rest or "--param" in rest:
+            print("-p needs VALUE=NAME; nothing was saved")
+            return 2
         src, out, derived = rest[0], None, {}
         words = rest[1:]
         i = 0
@@ -2084,7 +2097,10 @@ def _dispatch_command(cmd, rest):
             elif flag == "--derived" and value and not value.startswith("--"):
                 # A bare formula is the result's.
                 name, _, rhs = value.partition("=") if "=" in value else ("result", "", value)
-                derived[name or "result"] = rhs or value
+                if not rhs:
+                    print("--derived needs NAME=FORMULA; nothing was saved")
+                    return 2
+                derived[name or "result"] = rhs
             elif flag not in ("--digits", "--helper") or equals:
                 print(f"{flag}: not an option here, or its value is missing; nothing was saved")
                 return 2
@@ -2422,12 +2438,12 @@ def _unknown_do_option(words):
     menu approval and are refused while that is off.
     """
     from .menu_approval import enabled
-    return _unknown_option(words, _DO_OPTIONS + (_DO_MENU_OPTIONS if enabled() else ()))
+    return _unknown_option(words, ('-y',) + _DO_OPTIONS + (_DO_MENU_OPTIONS if enabled() else ()))
 
 
 def _unknown_option(words, known):
     for i, word in enumerate(words):
-        if (re.fullmatch(r'--[A-Za-z][\w-]*(=.*)?', word, re.S) and word not in known
+        if (re.fullmatch(r'--?[A-Za-z][\w-]*(=.*)?', word, re.S) and word not in known
                 and (i == 0 or words[i - 1] != '--trace')):
             return word.partition('=')[0]
     return None

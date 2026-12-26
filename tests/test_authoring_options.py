@@ -25,7 +25,7 @@ def run(*argv):
 class Compile(unittest.TestCase):
     def test_a_mistake_never_reaches_the_model(self):
         for extra in (["--verfy"], ["--verify=yes"], ["-o"], ["-o", "--verify"], ["--provider"],
-                      ["--provider", "bogus"]):
+                      ["--provider", "bogus"], ["-p", "a=1"], ["--engine", "codex", "--engine", "claude"]):
             with self.subTest(extra=extra):
                 code, said, author = run("compile", "계산해줘", *extra)
                 self.assertEqual(2, code)
@@ -53,7 +53,8 @@ class Parameterize(unittest.TestCase):
                 self.assertNotIn("-p result=", said)     # worked out, not asked for
 
     def test_a_mistake_saves_nothing(self):
-        for words in (["-o"], ["--derived"], ["--digit"], ["--derived", "--digits"]):
+        for words in (["-o"], ["--derived"], ["--digit"], ["--derived", "--digits"], ["--derived", "result="],
+                      ["-p", "12"], ["-p", "=a"], ["-p"]):
             with self.subTest(words=words):
                 self.assertEqual(2, run("parameterize", CALC, *self.INPUTS, *words)[0])
 
@@ -69,7 +70,8 @@ class Help(unittest.TestCase):
                 ("do", cli._DO_OPTIONS + cli._DO_MENU_OPTIONS + cli._DO_READ_EARLIER),
                 ("compile", cli._COMPILE_OPTIONS),
                 ("parameterize", ("-p", "-o", "--digits", "--derived")),
-                ("replay", ("-p", "--helper", "--yes", "--think", "--document", "--journal-dir", "--receipt"))):
+                ("replay", cli._RUN_FLAGS + cli._RUN_VALUES + ("--think",)),
+                ("run", cli._RUN_FLAGS + cli._RUN_VALUES + cli._FILE_RUN_FLAGS + cli._FILE_RUN_VALUES + ("--think",))):
             text = command_help(command, ["--help"])
             for option in options:
                 with self.subTest(command=command, option=option):
