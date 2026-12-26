@@ -200,6 +200,23 @@ class ModelNotInstalled(RuntimeError):
 
 UNAVAILABLE_REASONS = frozenset({'not_logged_in', 'usage_limit', 'organization_access_disabled', 'unsupported_client', 'authentication_failed'})
 
+# What the person does about it, for the sentence shown while `do` is running.
+UNAVAILABLE_WORDS = {
+    'not_logged_in': 'AI에 로그인되어 있지 않아요. 터미널에서 그 AI를 한 번 실행해 로그인하세요.',
+    'usage_limit': 'AI 사용량 한도에 도달했어요. 한도가 풀린 뒤 다시 하세요.',
+    'organization_access_disabled': '조직에서 이 AI의 사용을 막아 두었어요. 관리자에게 확인하세요.',
+    'unsupported_client': '설치된 AI 명령이 오래되어 서비스가 받지 않아요. 업데이트하세요.',
+    'authentication_failed': 'AI 로그인이 만료되었거나 올바르지 않아요. 다시 로그인하세요.',
+}
+# What a route reports when there was no command to run.
+ABSENT_CODES = ('FileNotFoundError', 'muxa_isolated_ask_unavailable')
+
+
+def unavailable_words(message: str) -> str | None:
+    """Plain words for the last closed reason named in one of our own messages."""
+    found = [code for code in re.findall(r'[a-z_]+', message) if code in UNAVAILABLE_WORDS]
+    return f"{UNAVAILABLE_WORDS[found[-1]]} ({found[-1]})" if found else None
+
 
 _UNAVAILABLE = (
     ("not_logged_in", ("please run /login", "not logged in")),

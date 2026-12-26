@@ -110,7 +110,8 @@ def ask(q: Q, provider: str = "auto", narrate=None, *, timeout_seconds=420,
         if raise_not_installed and isinstance(e, ModelNotInstalled):
             raise
         if narrate:
-            narrate(f"  (판단을 받지 못했습니다: {e})")
+            from .provider_result import unavailable_words
+            narrate(f"  (판단을 받지 못했습니다: {unavailable_words(str(e)) or e})")
         return None
 
 
