@@ -68,6 +68,10 @@ def feedback(exc):
     # Also an OSError; one with an errno (ETIMEDOUT) is a slow volume, not our deadline.
     if isinstance(exc, TimeoutError) and exc.errno is None:
         return 'input: no valid Flow arrived before the input deadline (--idle-timeout). Send the Flow sooner or allow more time.'
+    if isinstance(exc, FileNotFoundError):
+        # Usually a saved Flow's name given where a file belongs.
+        return ('file: nothing exists at this path; check it and its parent directory. '
+                'A saved Flow goes by name: haejo list, then haejo replay <name>.')
     if isinstance(exc, OSError):
         return 'file: could not read/write this path; check its parent directory and access.'
     named = _TOP_LEVEL.get(str(exc))

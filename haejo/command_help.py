@@ -179,6 +179,35 @@ def _listed_usage(command):
     return "usage: " + "\n".join(found) if found else None
 
 
+# First guesses for things Haejo does under another name.
+_MEANT = {
+    "status": ("doctor",), "check": ("doctor",), "setup": ("doctor",), "permissions": ("doctor",),
+    "open": ("launch", "open-url"), "start": ("launch",), "focus": ("activate",),
+    "click": ("session",), "type": ("session",), "press": ("session",), "scroll": ("session",),
+    "screenshot": ("capture",), "history": ("activity",), "tasks": ("task",),
+    "read": ("observe",), "snapshot": ("observe",),
+}
+
+
+def unknown_command(command):
+    """Why the command did not run and what to try, short enough to be read.
+
+    The whole usage text used to follow, which pushed the reason off the screen.
+    """
+    from difflib import get_close_matches
+    from . import cli
+    reason = f"unknown command {command!r}; nothing was run."
+    if any(c.isspace() or ord(c) > 127 for c in command):
+        return (reason + "\nTo ask in your own words: haejo do \"<request>\" --helper"
+                "\nAll commands: haejo --help")
+    names = {line.split()[1] for line in (cli.__doc__ or "").splitlines() if line.startswith("  haejo ")}
+    names = {name for name in names if name[0].isalpha()} | {"task"}
+    near = _MEANT.get(command.lower()) or get_close_matches(command.lower(), sorted(names), n=2, cutoff=0.7)
+    if near:
+        reason += "\nDid you mean: " + " · ".join("haejo " + name for name in near)
+    return reason + "\nAll commands: haejo --help · one command: haejo <command> --help"
+
+
 def command_help(command, args):
     """Help text when the arguments ask for help; None runs the command.
 

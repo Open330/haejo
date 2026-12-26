@@ -1784,7 +1784,7 @@ def _dispatch_command(cmd, rest):
             if not is_path and isinstance(exc, FileNotFoundError):
                 from os.path import lexists
                 if exc.filename is None or not lexists(exc.filename):
-                    print(f'flow_not_found: no saved flow named {name!r}', file=sys.stderr)
+                    print(f'flow_not_found: no saved flow named {name!r} — names: haejo list', file=sys.stderr)
                     return 1
             from .flow_errors import feedback
             print('invalid_flow: ' + feedback(exc), file=sys.stderr)
@@ -2287,7 +2287,8 @@ def _dispatch_command(cmd, rest):
         print(f"\n[{turn.status}] {turn.say}")
         return 0 if turn.status == "done" else 1
 
-    print(f"unknown command {cmd!r}\n{__doc__}")
+    from .command_help import unknown_command
+    print(unknown_command(cmd))
     return 2
 
 
