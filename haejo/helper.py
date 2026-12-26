@@ -140,10 +140,8 @@ def _explain_not_found(target: str) -> dict:
         lock = None
     if isinstance(lock, dict) and lock.get("locked") is True:
         return {"lock": lock, "reason": "screen_locked", "hint": SCREEN_LOCKED_HINT}
-    import re
-    if isinstance(target, str) and re.fullmatch(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+", target):
-        return {"hint": f"앱이 실행 중이 아닙니다 — haejo launch {target} --helper 로 실행한 뒤 다시 observe 하세요."}
-    return {}
+    from .app_names import app_hint
+    return {"hint": app_hint(target)}
 
 
 TASK_CLAIMS = 'session.task_claims'

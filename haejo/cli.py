@@ -1239,7 +1239,8 @@ def _dispatch_command(cmd, rest):
             print('usage: launch <bundle-id> [--helper]')
             return 2
         from .app_launch import launch_app
-        result = launch_app(targets[0])
+        from .app_names import with_app_hint
+        result = with_app_hint(launch_app(targets[0]), targets[0])
         from .access_log import current
         if current.get() is not None:
             current.get().task_result(result)
@@ -1327,6 +1328,8 @@ def _dispatch_command(cmd, rest):
                           **({'windows': shown['windows']} if 'windows' in shown else {})}
         if result is None:
             result = open_url(args[0], browser=browser or DEFAULT_BROWSER, driver=driver, front=front or window is not None)
+        from .app_names import with_app_hint
+        result = with_app_hint(result, browser or DEFAULT_BROWSER)
         from .access_log import current
         if current.get() is not None:
             current.get().task_result({k: v for k, v in result.items() if k not in ('url', 'landed_url', 'shown_url', 'note', 'hint')})
@@ -1359,7 +1362,8 @@ def _dispatch_command(cmd, rest):
                 print(json.dumps({'type': 'error', 'error': 'helper_unavailable', 'target': args[0],
                                   'effect': 'not_started', 'hint': 'haejo doctor --check'}))
                 return 1
-        result = activate_app(args[0], window=window, driver=driver)
+        from .app_names import with_app_hint
+        result = with_app_hint(activate_app(args[0], window=window, driver=driver), args[0])
         from .access_log import current
         if current.get() is not None:
             current.get().task_result(result)
@@ -1467,7 +1471,8 @@ def _dispatch_command(cmd, rest):
         driver=_make_driver(rest)
         if 'observe.window_list' not in getattr(driver,'capabilities',()):
             print('{"type":"error","error":"window_list_unavailable"}');return 1
-        reply=driver.windows(args[0]);print(json.dumps(reply,ensure_ascii=False))
+        from .app_names import with_app_hint
+        reply=with_app_hint(driver.windows(args[0]),args[0]);print(json.dumps(reply,ensure_ascii=False))
         return 0 if reply.get('type')=='windows' else 1
 
     if cmd == "apps":
@@ -1762,7 +1767,8 @@ def _dispatch_command(cmd, rest):
             result=wait_menu_enabled(_make_driver(rest),args[0],args[1:],timeout_seconds=wait_seconds)
             print(json.dumps(result.to_dict(),ensure_ascii=False))
             return 0 if result.state=='ready' else 1
-        result = _make_driver(rest).menu_state(args[0], args[1:])
+        from .app_names import with_app_hint
+        result = with_app_hint(_make_driver(rest).menu_state(args[0], args[1:]), args[0])
         print(json.dumps(result, ensure_ascii=False))
         return 0 if result.get("type") == "menu_state" else 1
 
