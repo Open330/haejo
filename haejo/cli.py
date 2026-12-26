@@ -2420,8 +2420,8 @@ def _dispatch_command(cmd, rest):
             # Raised while the request was being read, before any app is touched.
             from .access_log import record_failure
             record_failure('model_not_installed', stage='command')
-            print(f"\n[failed] {error}\n아직 아무것도 하지 않았어요. 저장된 작업은 AI 없이도 할 수 있어요: haejo list")
-            return 1
+            from .agent import Turn
+            turn = Turn("failed", f"{error}\n아직 아무것도 하지 않았어요. 저장된 작업은 AI 없이도 할 수 있어요: haejo list")
         if tracer is not None:
             tracer.trace.flow = turn.flow or "(unresolved)"
             print(f"\n트레이스 저장: {tracer.trace.save(trace_path)}"

@@ -774,7 +774,7 @@ _APP_ALIASES = {
     "문자": "com.apple.MobileSMS", "사진": "com.apple.Photos",
     "파인더": "com.apple.finder", "탐색기": "com.apple.finder",
     "텍스트편집기": "com.apple.TextEdit", "텍스트 편집기": "com.apple.TextEdit",
-    "미리 알림": "com.apple.reminders", "시스템설정": "com.apple.systempreferences", "safari": "com.apple.Safari",
+    "시스템설정": "com.apple.systempreferences", "safari": "com.apple.Safari",
     "사파리": "com.apple.Safari", "지도": "com.apple.Maps",
     "연락처": "com.apple.AddressBook", "시스템 설정": "com.apple.systempreferences",
 }

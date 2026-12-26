@@ -113,6 +113,7 @@ WINDOWS_UNKNOWN_TASK = ("저장된 flow 중에 이 말에 맞는 것이 없어�
 _TERMINALS = frozenset((
     "com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "dev.warp.Warp-Stable",
     "net.kovidgoyal.kitty", "org.alacritty", "com.github.wez.wezterm"))
+_SAYS_TERMINAL = re.compile("터미널|terminal|아이텀|iterm|콘솔|명령 ?창|ghostty|warp|kitty|alacritty|wezterm", re.I)
 
 
 def _frontmost() -> str:
@@ -494,14 +495,14 @@ class Agent:
         target = guess_target(intent, self.driver)
         if not target:
             target = _frontmost()
-            if target in _TERMINALS:
+            if target in _TERMINALS and not _SAYS_TERMINAL.search(intent):
                 # In front only because the command was typed there. Reading it,
                 # or typing into it, is never what was asked.
                 closed = closed_app_named(intent, self.driver)
                 if closed:
                     return Turn("needs_handoff",
-                                f"부탁하신 앱({closed})이 열려 있지 않아요. 앱을 연 뒤 다시 실행하세요: "
-                                f"haejo launch {closed} --helper")
+                                f"{closed} 앱이 열려 있지 않아요. 이 앱에서 할 일이면 연 뒤 다시 실행하고, "
+                                f"다른 앱이면 이름을 같이 말씀해 주세요: haejo launch {closed} --helper")
                 target = ""
         if not target:
             return Turn("unknown_task",

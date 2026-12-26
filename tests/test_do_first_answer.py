@@ -5,6 +5,7 @@ Seen on a signed build in a macOS 27.3 VM: four English fallback lines, then
 """
 import contextlib
 import io
+import os
 import sys
 import tempfile
 import unittest
@@ -83,7 +84,9 @@ class NoModelTests(unittest.TestCase):
                 mock.patch("haejo.access_log.record_failure") as recorded, \
                 mock.patch.object(Agent, "_work_it_out", side_effect=AssertionError("looked at an app")), \
                 mock.patch("haejo.access_log.AccessLog"), contextlib.redirect_stdout(out):
-            self.assertEqual(1, cli.main(["do", "처음 보는 부탁 하나 해줘", "--helper"]))
+            trace = os.path.join(os.environ["PATH"], "trace.json")
+            self.assertEqual(1, cli.main(["do", "처음 보는 부탁 하나 해줘", "--helper", "--trace", trace]))
+            self.assertTrue(os.path.exists(trace))
         self.assertIn("AI 모델을 부를 명령을 찾지 못했습니다", out.getvalue())
         self.assertIn("아직 아무것도 하지 않았어요", out.getvalue())
         self.assertEqual("model_not_installed", recorded.call_args.args[0])
@@ -116,10 +119,19 @@ class TargetTests(unittest.TestCase):
 
     def test_naming_the_terminal_or_having_another_app_in_front_still_works(self):
         for intent, front, target in (("Terminal 창 읽어줘", TERMINAL[0], TERMINAL[0]),
+                                      ("터미널에 나온 오류 메시지 읽어줘", TERMINAL[0], TERMINAL[0]),
+                                      ("아이텀 창 읽어줘", "com.googlecode.iterm2", "com.googlecode.iterm2"),
                                       ("이 버튼 눌러줘", "com.apple.Safari", "com.apple.Safari")):
             with self.subTest(intent=intent):
                 _, general = self.turn(intent, front, TERMINAL)
                 self.assertEqual(target, general.call_args.args[0])
+
+
+    @unittest.skipIf(sys.platform == "win32", "macOS app names")
+    def test_an_alert_in_the_calendar_is_not_the_reminders_app(self):
+        _, general = self.turn("캘린더에서 회의에 10분 전 미리 알림 추가해줘", "com.apple.Safari",
+                               ("com.apple.iCal", "Calendar"), ("com.apple.reminders", "Reminders"))
+        self.assertEqual("com.apple.iCal", general.call_args.args[0])
 
 
 class ReasonTests(unittest.TestCase):
