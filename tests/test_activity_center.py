@@ -161,6 +161,11 @@ func luminance(_ color: NSColor) -> CGFloat {
     func linear(_ x: CGFloat) -> CGFloat { x <= 0.04045 ? x / 12.92 : pow((x + 0.055) / 1.055, 2.4) }
     return 0.2126 * linear(rgb.redComponent) + 0.7152 * linear(rgb.greenComponent) + 0.0722 * linear(rgb.blueComponent)
 }
+let cell = (0..<records.count).compactMap { center.tableView(center.table, viewFor: nil, row: $0) as? ActivityRowCell }.first { $0.mark.stringValue == "실패" }!
+cell.backgroundStyle = .emphasized
+assert(cell.mark.textColor == .alternateSelectedControlTextColor)
+cell.backgroundStyle = .normal
+assert(cell.mark.textColor == .systemRed)
 let previousAppearance = NSApp.appearance
 for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
     NSApp.appearance = NSAppearance(named: appearance)
