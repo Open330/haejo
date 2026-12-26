@@ -150,3 +150,27 @@ def next_step(result, *, earlier=False):
         named = isinstance(code, str) and re.fullmatch("[a-z][a-z0-9_]{0,63}", code)
         cause = "실행이 중간에 멈췄어요" + (f"(오류 코드: {code})." if named else ".")
     return "다음에 할 일: " + " ".join(filter(None, (cause, todo, retry_advice(result, earlier=earlier))))
+
+
+# Where the first task stopped decides what may be left in TextEdit. It types
+# only into the new document it made, and never sends Save.
+_FIRST_TASK_LEFT = {
+    "launch": "TextEdit 문서는 만들지 않았으니, 확인한 뒤 첫 작업을 다시 실행해도 돼요.",
+    "observe": "TextEdit 문서는 만들지 않았으니, 확인한 뒤 첫 작업을 다시 실행해도 돼요.",
+    "new_document": "글자는 입력하지 않았어요. TextEdit에 빈 새 문서가 생겼을 수 있지만, 확인한 뒤 첫 작업을 다시 실행해도 돼요.",
+}
+_FIRST_TASK_TYPED = ("TextEdit의 새 문서에 글자가 이미 들어갔을 수 있어요. 그 문서를 먼저 확인하세요. "
+                     "첫 작업을 다시 실행하면 새 문서가 하나 더 생겨요.")
+
+
+def first_task_next_step(stage, code):
+    """The same three answers for the welcome task: what, what to do, what is left."""
+    cause, todo = _WORDS.get(code, ("첫 작업이 중간에 멈췄어요.", ""))
+    if "Flow" in todo:   # this task is fixed; the person has no Flow to correct
+        todo = ""
+    left = _FIRST_TASK_LEFT["new_document"] if stage in ("new_document_identity", "authorize") \
+        else _FIRST_TASK_LEFT.get(stage, _FIRST_TASK_TYPED)
+    if code == "aborted_by_user" and left != _FIRST_TASK_TYPED:
+        # Stopping was the person's choice, so do not invite another run.
+        left = "TextEdit에 글자는 입력하지 않았어요."
+    return " ".join(filter(None, (cause, todo, left)))
