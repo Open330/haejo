@@ -79,6 +79,60 @@ class DoctorCliTests(unittest.TestCase):
         self.assertEqual((3, "sandboxed", ""), (code, json.loads(stdout)["error"], stderr))
 
 
+class AppListTests(unittest.TestCase):
+    """macOS 27.3 allows apps one by one; the helper's own grant says nothing about them."""
+    APPS = [("Haejo", "open330.haejo.app"), ("메모", "com.apple.Notes"), ("계산기", "com.apple.calculator")]
+
+    def ask(self, answer):
+        asked = []
+        def allowed(bundle):
+            asked.append(bundle)
+            return answer(bundle)
+        with patch.object(onboard, "_open_apps", return_value=self.APPS):
+            return onboard._apps_not_allowed(SimpleNamespace(app_control_allowed=allowed)), asked
+
+    def test_only_apps_macos_refuses_are_listed_and_never_haejo_itself(self):
+        waiting, asked = self.ask(lambda bundle: bundle == "com.apple.Notes")
+        self.assertEqual([{"name": "계산기", "bundle": "com.apple.calculator"}], waiting)
+        self.assertEqual(3, len(asked))
+        self.assertEqual([], self.ask(lambda _: True)[0])
+
+    def test_older_macos_asks_once_and_a_failed_question_changes_nothing(self):
+        self.assertEqual((None, ["open330.haejo.app"]), self.ask(lambda _: None))
+        def broken(_):
+            raise OSError("gone")
+        self.assertIsNone(self.ask(broken)[0])
+
+    def report(self, **extra):
+        checks = [onboard.Check("accessibility", True, "Accessibility", "", "")]
+        workspace = SimpleNamespace(runningApplications=lambda: [SimpleNamespace(activationPolicy=lambda: 0)])
+        appkit = SimpleNamespace(NSWorkspace=SimpleNamespace(sharedWorkspace=lambda: workspace))
+        helper = {"built": True, "trusted": True, "channel": "launcher", "name": "Haejo Helper", "bundled": True, **extra}
+        lines = []
+        with patch.object(onboard, "check_all", return_value=checks), \
+             patch.object(onboard, "helper_status", return_value=helper), \
+             patch("haejo.session.lock_state", return_value={"locked": False}), \
+             patch("haejo.credential_vault.keychain_state", return_value={"available": True}), \
+             patch.dict("sys.modules", {"AppKit": appkit}):
+            return onboard._run_checks(False, lines.append), "\n".join(lines)
+
+    def test_doctor_names_them_and_stays_ready(self):
+        waiting = [{"name": f"앱{n}", "bundle": f"x.y{n}"} for n in range(7)]
+        report, text = self.report(apps_not_allowed=waiting)
+        self.assertTrue(report["ok"])
+        self.assertEqual(waiting, report["checks"]["helper"]["apps_not_allowed"])
+        self.assertIn("아직 허용되지 않은 앱: 앱0, 앱1, 앱2, 앱3, 앱4 외 2개.", text)
+        self.assertIn("Haejo Helper 옆의 ⓘ", text); self.assertIn("Ask First", text)
+        self.assertIn("준비 끝", text)
+
+    def test_nothing_is_said_when_every_app_is_allowed_or_macos_has_no_answer(self):
+        for extra, known in (({}, False), ({"apps_not_allowed": []}, True)):
+            with self.subTest(extra=extra):
+                report, text = self.report(**extra)
+                self.assertEqual(known, "apps_not_allowed" in report["checks"]["helper"])
+                self.assertNotIn("하나씩 허용", text)
+
+
 class DoctorSnapshotTests(unittest.TestCase):
     def test_gui_probe_failure_cannot_report_ready(self):
         checks = [onboard.Check("accessibility", True, "Accessibility", "", "")]

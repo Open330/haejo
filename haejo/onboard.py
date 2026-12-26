@@ -150,6 +150,8 @@ def _run_checks(interactive, narrate):
         "helper": {"built": helper.get("built"), "ready": helper.get("trusted"),
                    "name": helper.get("name"), "channel": helper.get("channel")},
     }
+    if "apps_not_allowed" in helper:   # macOS 27.3 and later only
+        checks["helper"]["apps_not_allowed"] = helper["apps_not_allowed"]
 
     all_ok = True
     direct_accessibility = None
@@ -300,6 +302,44 @@ if __name__ == "__main__":
 
 # ---------------------------------------------------------------- helper path
 
+def _open_apps() -> list:
+    """(name, bundle id) of the apps with windows or a Dock icon."""
+    from AppKit import NSWorkspace
+    return [(str(app.localizedName() or app.bundleIdentifier()), str(app.bundleIdentifier()))
+            for app in NSWorkspace.sharedWorkspace().runningApplications()
+            if app.activationPolicy() == 0 and app.bundleIdentifier()]
+
+
+def _apps_not_allowed(driver):
+    """Open apps macOS does not let the helper control yet; None without a per-app answer.
+
+    macOS 27.3 allows apps one by one, so the helper's own grant says nothing
+    about them. The question never opens a prompt, and its "no" also covers an
+    app set to Ask First. Best effort: it must not turn a working helper into
+    a failed check.
+    """
+    waiting = []
+    try:
+        for name, bundle in _open_apps()[:40]:
+            allowed = driver.app_control_allowed(bundle)
+            if allowed is None:
+                return None
+            if not allowed and not bundle.startswith("open330.haejo"):
+                waiting.append({"name": name, "bundle": bundle})
+    except Exception:
+        return None
+    return waiting
+
+
+def _explain_app_list(narrate, waiting):
+    names = [app["name"] for app in waiting]
+    more = f" 외 {len(names) - 5}개" if len(names) > 5 else ""
+    narrate(f"○ macOS가 조작할 앱을 하나씩 허용해요. 열려 있지만 아직 허용되지 않은 앱: {', '.join(names[:5])}{more}.")
+    narrate("   맡길 앱만 시스템 설정 > 개인정보 보호 및 보안 > 시스템 및 앱 보호 기능 오버라이드"
+            "(System & App Protection Override)에서 Haejo Helper 옆의 ⓘ를 누르고 +로 추가한 뒤 ‘항상(Always)’으로 바꾸세요.")
+    narrate("   ‘먼저 물어보기(Ask First)’로 둔 앱도 여기에 나오고, 쓸 때 macOS가 물어요.")
+
+
 def helper_status() -> dict:
     """Is the signed helper built, and does it hold the Accessibility grant?
 
@@ -343,6 +383,10 @@ def helper_status() -> dict:
         shake = getattr(driver, "handshake", None) or {}
         if isinstance(shake.get("screen_capture"), bool):
             out["screen_capture"] = shake["screen_capture"]
+        if out["channel"] == "launcher":
+            waiting = _apps_not_allowed(driver)
+            if waiting is not None:
+                out["apps_not_allowed"] = waiting
     except Exception as e:
         out["trusted"] = False
         out["why"] = str(e)
@@ -361,6 +405,8 @@ def run_helper_onboarding(narrate=print, *, interactive=True, status=None) -> bo
     name = st.get("name") or ("Haejo Helper" if st["bundled"] else os.path.basename(st["path"]))
     if st["trusted"]:
         narrate(f"✓ '{name}' 에 권한이 있어요. 파이썬에는 권한이 필요 없습니다.")
+        if st.get("apps_not_allowed"):
+            _explain_app_list(narrate, st["apps_not_allowed"])
         return True
     narrate(f"✕ '{name}' 에 앱 조작 권한이 필요해요.")
     narrate("   이전 버전에서 허용했더라도, 지금 표시된 앱의 권한을 다시 확인해 주세요.")
