@@ -2121,7 +2121,11 @@ def _dispatch_command(cmd, rest):
         if sys.platform != "win32":
             from . import onboard
             if not onboard.run(interactive=False, narrate=lambda s: None):
-                print("먼저 권한이 필요해요:  haejo doctor")
+                code, said = onboard.blocker(onboard.status())
+                print(said)
+                from .access_log import current
+                if current.get() is not None:
+                    current.get().task_result({'status': 'failed', 'error': code, 'stage': 'permission'})
                 return 1
             from .session import preflight
             pf = preflight()
