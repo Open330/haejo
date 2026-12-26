@@ -517,6 +517,10 @@ class Agent:
                             f"{closed} 앱이 열려 있지 않아요. 이 앱에서 할 일이면 연 뒤 다시 실행하고, "
                             f"다른 앱이면 이름을 같이 말씀해 주세요: haejo launch {closed} --helper")
             if not _asks_for_terminal(intent, target):
+                if re.search("터미널|terminal", intent, re.I):
+                    return Turn("unknown_task",
+                                "터미널에서 할 일인지 알 수 없어요. 터미널에서 할 일이면 "
+                                "“터미널에서 …”라고, 아니면 앱 이름을 같이 말씀해 주시겠어요?")
                 target = ""
         if not target:
             return Turn("unknown_task",

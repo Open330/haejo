@@ -135,6 +135,13 @@ class TargetTests(unittest.TestCase):
                 self.assertEqual("unknown_task", turn.status)
                 general.assert_not_called()
 
+    def test_someone_who_did_say_terminal_is_told_how_to_mean_it(self):
+        turn, general = self.turn("터미널 글자 크기 키워줘", TERMINAL[0], TERMINAL)
+        self.assertIn("“터미널에서 …”", turn.say)
+        general.assert_not_called()
+        _, general = self.turn("터미널에서 글자 크기 키워줘", TERMINAL[0], TERMINAL)
+        self.assertEqual(TERMINAL[0], general.call_args.args[0])
+
     @unittest.skipIf(sys.platform == "win32", "macOS app names")
     def test_the_app_the_text_goes_into_wins_over_the_terminal_in_the_text(self):
         notes = ("com.apple.Notes", "Notes")
