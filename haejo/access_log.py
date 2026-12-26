@@ -437,6 +437,9 @@ class AccessLoggingDriver:
                     value = result.get(key)
                     if isinstance(value, str) and _CODE.fullmatch(value):
                         result_fields[key] = value
+                # A locked screen hides every window; the reason says which it was.
+                if (result_fields.get('error'), result.get('reason')) == ('no_window_content', 'screen_locked'):
+                    result_fields['error'] = 'screen_locked'
             self._log.event('access_end', **fields, **result_fields)
             return result
         return call

@@ -497,6 +497,9 @@ private func activityErrorMessage(_ code: String) -> String {
      "selection_label_required":"고를 항목이 적히지 않은 단계가 있어 멈췄어요. Flow를 고쳐야 해요.",
      "invalid_arguments":"명령에 없는 옵션이 있거나 값이 빠져 시작하지 않았어요.",
      "unsupported_schema":"이 버전이 읽을 수 없는 Flow 형식이라 시작하지 않았어요.",
+     "invalid_bundle_id":"앱을 번들 ID로 지정하지 않아 찾지 못했어요.",
+     "application_not_installed":"설치된 앱에서 찾지 못했어요.",
+     "model_not_installed":"이 Mac에서 부를 수 있는 AI(Claude Code·Codex 등)를 찾지 못했어요.",
      "unknown_failure":"작업이 실패했어요. 원인 코드는 기록되지 않았어요."][code] ?? ("오류 코드: " + String(code.prefix(120)))
 }
 
@@ -507,6 +510,21 @@ private func activityLabel(_ text: String, _ size: CGFloat = 13, _ weight: NSFon
     field.setContentCompressionResistancePriority(.required, for:.vertical)
     field.setContentCompressionResistancePriority(.defaultLow, for:.horizontal)
     return field
+}
+
+/// A list row whose coloured status turns white on the selection colour:
+/// red or green words on the blue of a selected row cannot be read.
+final class ActivityRowCell: NSTableCellView {
+    let mark: NSTextField
+    private let markColor: NSColor?
+    init(mark: NSTextField) {
+        self.mark = mark; markColor = mark.textColor
+        super.init(frame: .zero)
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    override var backgroundStyle: NSView.BackgroundStyle {
+        didSet { mark.textColor = backgroundStyle == .emphasized ? .alternateSelectedControlTextColor : markColor }
+    }
 }
 
 final class ActivityCenter: NSWindowController, NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate, NSSplitViewDelegate {
@@ -959,11 +977,11 @@ final class ActivityCenter: NSWindowController, NSWindowDelegate, NSTableViewDat
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard filtered.indices.contains(row) else { return nil }
         let r = filtered[row]
-        let cell = NSTableCellView()
         let title = activityLabel(r.title,13,.semibold)
         let subtitle = activityLabel(r.isTask ? "작업 · 호출 \(r.records.count)회 · \(r.appNames) · \(dateFormatter.string(from:r.latest))" : "\(r.appNames) · \(dateFormatter.string(from:r.latest))",11,secondary:true)
         let mark = activityLabel(r.status,11,.semibold)
         mark.textColor = r.failed ? .systemRed : r.status == "실행함 · 결과 미확인" ? .systemOrange : r.status == "진행 중" ? .controlAccentColor : r.status == "기록만 있음" ? .secondaryLabelColor : r.complete ? .systemGreen : .secondaryLabelColor
+        let cell = ActivityRowCell(mark: mark)
         title.maximumNumberOfLines = 1; subtitle.maximumNumberOfLines = 1
         title.lineBreakMode = .byTruncatingTail; subtitle.lineBreakMode = .byTruncatingTail
         for v in [title,subtitle,mark] { cell.addSubview(v); v.translatesAutoresizingMaskIntoConstraints = false }
@@ -2177,11 +2195,12 @@ final class FlowLibraryPage: NSObject, NSTableViewDataSource, NSTableViewDelegat
     func numberOfRows(in tableView: NSTableView) -> Int { filtered.count }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard filtered.indices.contains(row) else { return nil }
-        let f = filtered[row], cell = NSTableCellView()
+        let f = filtered[row]
         let title = activityLabel(f.name, 13, .semibold)
         let subtitle = activityLabel(f.ok ? "\(f.appName) · \(f.stepCount)단계" + (f.source == "user" ? "" : " · 기본 제공") : flowErrorMessage(f.error), 11, secondary:true)
         let mark = activityLabel(!f.ok ? "읽을 수 없음" : f.consequential > 0 ? "확인 \(f.consequential)" : "", 11, .semibold)
         mark.textColor = f.ok ? .systemOrange : .systemRed
+        let cell = ActivityRowCell(mark: mark)
         for v in [title,subtitle] { v.maximumNumberOfLines = 1; v.lineBreakMode = .byTruncatingTail }
         for v in [title,subtitle,mark] { cell.addSubview(v); v.translatesAutoresizingMaskIntoConstraints = false }
         cell.textField = title

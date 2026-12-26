@@ -29,7 +29,7 @@ class MissingModelCommandTests(unittest.TestCase):
         with (patch.object(authoring, '_try_cli', lambda *a: None), patch.object(authoring, '_try_muxa', lambda *a: None),
               patch.object(authoring, '_unavailable_until', {}),
               patch.object(authoring.shutil, 'which', lambda name, *a, **k: '/x/' + name if name in installed else None),
-              self.assertLogs('haejo.authoring', 'WARNING') if provider == 'auto' else patch.object(authoring, '_unavailable_until', {})):
+              (self.assertLogs if installed else self.assertNoLogs)('haejo.authoring', 'WARNING')):
             with self.assertRaises(RuntimeError) as caught:
                 authoring._ask_model('q', provider=provider)
         return str(caught.exception)

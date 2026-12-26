@@ -38,6 +38,7 @@ from typing import Callable
 from .authoring import _extract_json, reach_model
 from .contract import EFFECTS, REVERSIBILITY, SCOPES
 from .flow import Selector
+from .provider_result import ModelNotInstalled
 
 # Slots a request can leave empty. Closed, like every other vocabulary here:
 # a gap with no name is a gap nothing can ask about.
@@ -68,8 +69,10 @@ class _PagingRequestLimit(ValueError):
 
 
 def ask(q: Q, provider: str = "auto", narrate=None, *, timeout_seconds=420,
-        validation_retries=0, _request_guard=None) -> dict | None:
+        validation_retries=0, _request_guard=None, raise_not_installed=False) -> dict | None:
     """Put one question and return the answer ONLY if it passes its check.
+
+    `raise_not_installed` lets a caller stop when this Mac has no model at all.
 
     Everything is inside the try: the model call, the JSON, and the check. A
     malformed answer is the ordinary case, not an exception to propagate.
@@ -104,6 +107,8 @@ def ask(q: Q, provider: str = "auto", narrate=None, *, timeout_seconds=420,
         # Host cancellation is a stop, never "no answer" to retry or fall back.
         raise
     except Exception as e:
+        if raise_not_installed and isinstance(e, ModelNotInstalled):
+            raise
         if narrate:
             narrate(f"  (판단을 받지 못했습니다: {e})")
         return None

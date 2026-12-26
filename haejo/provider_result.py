@@ -190,6 +190,14 @@ class ProviderUnavailable(RuntimeError):
         self.reason = reason
 
 
+class ModelNotInstalled(RuntimeError):
+    """None of the commands that could reach a model exists on this Mac.
+
+    Asking again cannot help until the person installs one, so callers that
+    are about to ask more questions should stop instead.
+    """
+
+
 UNAVAILABLE_REASONS = frozenset({'not_logged_in', 'usage_limit', 'organization_access_disabled', 'unsupported_client', 'authentication_failed'})
 
 
