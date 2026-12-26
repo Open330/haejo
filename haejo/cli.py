@@ -903,6 +903,51 @@ _NAMED_RECEIPT_USAGE = ('invalid_run_receipt: use replay <name> --receipt /absol
 
 
 _STRICT_PARAM_OPTION = '--strict-params'
+_RUN_FLAGS = ('--helper', '--yes', '-y', '--timings', '--all-windows', '--no-indicator', _STRICT_PARAM_OPTION)
+_RUN_VALUES = ('--document', '--window-id', '--window-match', '--approval', '--repair-packet', '--trace',
+               '--provider', '--auto-repair', '--max-repairs', '--repair-timeout', '--flow-sha256', '--receipt',
+               '--journal-dir', '-p', '--param')
+
+
+def _run_option_problem(args):
+    """Why `run`/`replay` cannot take these words, or None.
+
+    An unknown option was ignored and the recipe ran anyway: `--docment X`
+    lost the document it was meant to stay in, `--think=0` still asked a model.
+    Values are never repeated in the answer.
+    """
+    i = 0
+    while i < len(args):
+        word = args[i]
+        if word in ('-p', '--param'):
+            name, equals, _ = (args[i + 1] if i + 1 < len(args) else '').partition('=')
+            if not name or not equals:
+                return f'{word} needs name=value'
+        if word in _RUN_VALUES:
+            i += 2
+            continue
+        if word == '--think':
+            i += 2 if i + 1 < len(args) and args[i + 1].isdigit() else 1
+            continue
+        if word not in _RUN_FLAGS and re.fullmatch(r'--?[A-Za-z][\w-]*(=.*)?', word, re.S):
+            name = word.partition('=')[0]
+            if name in _RUN_VALUES + _RUN_FLAGS + ('--think',):
+                return f'{name} takes no "="; write its value as the next word'
+            return f'unknown option {name}'
+        i += 1
+    return None
+
+
+def _refuse_run_options(command, args):
+    problem = _run_option_problem(args)
+    if problem is None:
+        return False
+    from .access_log import record_failure
+    record_failure('invalid_arguments', 'load')
+    print(f'invalid_arguments: {problem}; nothing was run. See haejo {command} --help', file=sys.stderr)
+    return True
+
+
 _STRICT_RUN_VALUE_OPTIONS = (frozenset(_RECEIPT_OPERAND_OPTIONS) - {'--think'}) | {
     '--flow-sha256', '--receipt', '--provider',
 }
@@ -998,6 +1043,8 @@ def _replay_with_receipt(original, rest, params):
     path = _named_receipt_operand(original)
     if path is None or _named_receipt_operand(rest) != path or rest[0].startswith('-'):
         print(_NAMED_RECEIPT_USAGE, file=sys.stderr)
+        return 2
+    if _refuse_run_options('replay', original):
         return 2
     index = rest.index('--receipt')
     from .execution_summary import ReviewedRunReceipt
@@ -2069,6 +2116,8 @@ def _dispatch_command(cmd, rest):
         strict_params = _strict_run_requested(rest)
         if strict_params and not _valid_strict_run_arguments(rest):
             return _invalid_strict_run_arguments(rest)
+        if rest and rest[0] not in ("--help", "-h", "help") and _refuse_run_options('run', rest):
+            return 2
         params, rest = _params_from(rest)
         if strict_params:
             rest.remove(_STRICT_PARAM_OPTION)
@@ -2123,6 +2172,8 @@ def _dispatch_command(cmd, rest):
         # be able to swallow --receipt (or a second one) unnoticed.
         original = list(rest)
         receipt_requested = _named_receipt_requested(original)
+        if not receipt_requested and rest[0] not in ("--help", "-h", "help") and _refuse_run_options('replay', original):
+            return 2
         params, rest = _params_from(rest)
         if not rest or rest[0] in ("--help", "-h", "help"):
             print("usage: replay <name> [-p a=12 -p b=34] [--helper] [--yes] [--think N] [--document /absolute/path] [--journal-dir /absolute/private/run]\n"
@@ -2144,7 +2195,7 @@ def _dispatch_command(cmd, rest):
         import os as _os
         if rest and _os.path.exists(rest[0]) and rest[0].endswith(".json"):
             print("  (" + rest[0] + " 은 IR 파일이라 바로 실행합니다)")
-            return main(["run"] + rest)
+            return main(["run"] + [word for word in rest if word not in ('--strict', '--learn')])
         unknown = _unknown_do_option(rest)
         if unknown is not None:
             if unknown in _DO_OPTIONS + _DO_MENU_OPTIONS and unknown not in rest:

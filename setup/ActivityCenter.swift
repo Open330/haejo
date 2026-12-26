@@ -495,6 +495,7 @@ private func activityErrorMessage(_ code: String) -> String {
      "decision_drives_consent":"이 방식으로는 실행할 수 없는 단계가 있어 멈췄어요. Flow를 고쳐야 해요.",
      "unverifiable_input_step":"결과를 확인할 방법이 없는 입력 단계가 있어 멈췄어요. Flow를 고쳐야 해요.",
      "selection_label_required":"고를 항목이 적히지 않은 단계가 있어 멈췄어요. Flow를 고쳐야 해요.",
+     "invalid_arguments":"명령에 없는 옵션이 있거나 값이 빠져 시작하지 않았어요.",
      "unsupported_schema":"이 버전이 읽을 수 없는 Flow 형식이라 시작하지 않았어요.",
      "unknown_failure":"작업이 실패했어요. 원인 코드는 기록되지 않았어요."][code] ?? ("오류 코드: " + String(code.prefix(120)))
 }
