@@ -17,7 +17,7 @@ from haejo.agent import Agent
 from haejo.ask import Q, ask
 from haejo.general import GeneralResult, run as run_general
 from haejo.helper import InheritedHelperDriver
-from haejo.provider_observation import provider_failure_reason
+from haejo.provider_observation import capture_provider_calls, provider_failure_reason
 from haejo.provider_result import UNAVAILABLE_REASONS, ModelNotInstalled, ProviderUnavailable
 
 
@@ -98,6 +98,21 @@ class NoModelTests(unittest.TestCase):
             made.available = lambda: True
             with self.assertRaises(ModelNotInstalled):
                 authoring.reach_model("q")
+
+    def test_a_login_reason_survives_the_launcher(self):
+        self.refused("not_logged_in")
+        reply = {"type": "error", "error": "no_answer",
+                 "provider_result_v1": authoring.ask_model_result("q", timeout=20).to_dict()}
+        helper = object.__new__(InheritedHelperDriver)
+        with mock.patch("haejo.helper.InheritedHelperDriver", return_value=helper) as made, \
+                mock.patch.object(helper, "_ask_launcher_response", return_value=reply):
+            made.available = lambda: True
+            for collecting in (False, True):
+                said = []
+                with capture_provider_calls() if collecting else contextlib.nullcontext():
+                    self.assertIsNone(ask(Q("kind", "q", lambda raw: raw), narrate=said.append))
+                self.assertIn("AI에 로그인되어 있지 않아요", said[-1])
+                self.assertNotIn("no_answer", said[-1])
 
     def test_only_a_caller_that_asked_is_stopped(self):
         question = Q("kind", "q", lambda raw: raw)

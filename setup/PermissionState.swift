@@ -501,7 +501,13 @@ func permissionAppName(_ app: URL) -> String {
 struct SettingsWindowCandidate {
     let id: UInt32
     let bounds: CGRect
+    var layer = 0
 }
+
+/// Ordinary windows, and the modal level where macOS 27.3 puts the app file
+/// panel. Menus sit higher: the guide stays while the + menu is open.
+let settingsWindowLayers: Set<Int> = [0, Int(CGWindowLevelForKey(.modalPanelWindow))]
+
 /// The password dialog, sheets and file panels System Settings has open over
 /// its main window (on macOS 27.2 the password dialog is a 260x348 window).
 func settingsDialogs(_ candidates: [SettingsWindowCandidate], main: UInt32) -> [CGRect] {
@@ -515,7 +521,7 @@ func guideCovers(_ guide: CGRect, dialogs: [CGRect]) -> Bool {
 }
 
 func settingsMainWindow(_ candidates: [SettingsWindowCandidate], anchoredID: UInt32?) -> SettingsWindowCandidate? {
-    let windows = candidates.filter { $0.bounds.width >= 500 && $0.bounds.height >= 400 }
+    let windows = candidates.filter { $0.layer == 0 && $0.bounds.width >= 500 && $0.bounds.height >= 400 }
     if let anchoredID {
         if let pinned = windows.first(where: { $0.id == anchoredID }) { return pinned }
         // Reopened Settings gets a new number. Wait out any small modal first.
