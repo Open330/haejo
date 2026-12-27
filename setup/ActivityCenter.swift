@@ -85,6 +85,8 @@ struct ActivityRecord: Equatable {
     // Macs in November 2026 were sends and saves that had worked).
     var delivered: Bool { (exitCode.map { $0 != 0 } ?? false) && ["commit_unverified", "postcondition_timeout"].contains(error) }
     var failed: Bool { (exitCode.map { $0 != 0 } ?? false) && !delivered }
+    /// What to explain: the recorded code, or that none was, unless a failed step below says it.
+    var reason: String { !error.isEmpty ? error : failed && !steps.contains { $0.outcome == "실패" } ? "unknown_failure" : "" }
     var status: String { !complete ? "완료 확인 없음" : delivered ? "실행함 · 결과 미확인" : failed ? "실패" : "완료" }
     var title: String {
         ["first-run":"첫 작업", "observe":"앱 관찰", "run":"워크플로 실행", "replay":"워크플로 재사용",
@@ -430,7 +432,7 @@ private func activityErrorMessage(_ code: String) -> String {
      "credential_arguments_invalid":"설정에 필요한 항목을 확인하세요.",
      "vault_provider_invalid":"Vault 서버 주소와 실행·세션 파일의 절대 경로를 확인하세요.",
      "new_window_not_unique":"새 문서 창을 하나로 확인하지 못했어요.",
-     "helper_unavailable":"앱 조작 연결을 사용할 수 없어요. 설정의 ‘Mac 권한·에이전트’에서 확인하세요.",
+     "helper_unavailable":"앱 조작 연결을 사용할 수 없어요. 설정의 ‘권한·에이전트 연결’에서 확인하세요.",
      "target_not_found":"대상 앱을 찾지 못했어요.", "no_window_content":"아직 열린 창이 없어요.",
      "observation_unavailable":"앱 상태를 읽지 못했어요.", "aborted_by_user":"사용자가 작업을 중단했어요.",
      "new_document_not_empty":"새 문서가 비어 있지 않아 입력을 멈췄어요.",
@@ -526,6 +528,21 @@ private func activityErrorMessage(_ code: String) -> String {
      "input_cancelled_or_expired":"입력이 취소되었거나 제한 시간이 지나 실행하지 않았어요.",
      "contract_effect_mismatch":"화면에서 확인한 동작의 효과가 Flow에 적힌 것과 달라 실행하지 않았어요.",
      "unverifiable_action":"결과를 확인할 방법이 없는 단계라 실행하지 않았어요.",
+     "app_not_named":"어느 앱에서 할 일인지 알 수 없어 시작하지 않았어요. 앱 이름을 같이 말해 주세요.",
+     "request_not_understood":"부탁한 말을 어떤 작업으로 할지 정하지 못해 멈췄어요.",
+     "request_incomplete":"부탁한 말에 빠진 내용이 있어 시작하지 않았어요.",
+     "request_failed":"부탁한 일을 끝내지 못했어요. 화면을 확인하세요.",
+     "no_next_step":"AI의 답을 받지 못했거나 다음에 할 일을 정하지 못해 멈췄어요.",
+     "needs_foreground":"앱이 맨 앞에 있어야 하는 단계라 멈췄어요. 앱을 앞으로 가져온 뒤 다시 부탁하세요.",
+     "needs_pointer":"마우스 포인터를 움직여야 하는 단계라 하지 않았어요.",
+     "model_timeout":"AI의 답을 기다리다 시간이 지나 멈췄어요.",
+     "deadline_exceeded":"정해 둔 작업 시간이 지나 멈췄어요.",
+     "screen_limit":"정해 둔 화면 수까지 살펴봤지만 끝내지 못했어요.",
+     "candidate_budget_overflow":"화면에 살펴볼 항목이 너무 많아 다 보지 못하고 멈췄어요.",
+     "context_budget_overflow":"화면에 살펴볼 항목이 너무 많아 다 보지 못하고 멈췄어요.",
+     "context_page_limit":"화면에 살펴볼 항목이 너무 많아 다 보지 못하고 멈췄어요.",
+     "candidate_page_limit":"화면에 살펴볼 항목이 너무 많아 다 보지 못하고 멈췄어요.",
+     "cancelled":"취소 요청을 받아 멈췄어요.",
      "unknown_failure":"작업이 실패했어요. 원인 코드는 기록되지 않았어요."][code] ?? ("작업을 마치지 못했어요. 오류 코드: " + String(code.prefix(120)))
 }
 
@@ -1039,7 +1056,7 @@ final class ActivityCenter: NSWindowController, NSWindowDelegate, NSTableViewDat
         detail.addArrangedSubview(activityLabel(metrics,12,secondary:true))
         if r.foreground == true { detail.addArrangedSubview(activityLabel("결과 문서를 앞으로 표시했어요.",12,.medium)) }
         if r.foreground == false { detail.addArrangedSubview(activityLabel(r.presentationSkipped ? "설정에 따라 백그라운드로 완료했어요." : "결과 화면 표시를 확인하지 못했어요.",12,secondary:true)) }
-        if !r.error.isEmpty { detail.addArrangedSubview(activityLabel(activityErrorMessage(r.error),12)) }
+        if !r.reason.isEmpty { detail.addArrangedSubview(activityLabel(activityErrorMessage(r.reason),12)) }
         if r.truncated || r.damaged { detail.addArrangedSubview(activityLabel(r.truncated ? "용량 제한으로 일부 접근 기록이 생략됐습니다." : "일부 기록이 손상되어 읽을 수 없습니다.",12,secondary:true)) }
         let divider = NSBox(); divider.boxType = .separator; detail.addArrangedSubview(divider)
         if r.steps.isEmpty { detail.addArrangedSubview(activityLabel("세부 접근 내역이 없는 실행입니다.",12,secondary:true)) }
@@ -1088,7 +1105,7 @@ final class ActivityCenter: NSWindowController, NSWindowDelegate, NSTableViewDat
             var metrics = dateFormatter.string(from:r.started) + String(format:" · %.2f초 · 동작 %d회",r.elapsed/1000,r.steps.filter { $0.operation == "act" }.count)
             if let calls = r.modelCalls { metrics += " · 모델 호출 \(calls)회" }
             detail.addArrangedSubview(activityLabel(metrics,11,secondary:true))
-            if !r.error.isEmpty { detail.addArrangedSubview(activityLabel(activityErrorMessage(r.error),12)) }
+            if !r.reason.isEmpty { detail.addArrangedSubview(activityLabel(activityErrorMessage(r.reason),12)) }
             if r.truncated || r.damaged { detail.addArrangedSubview(activityLabel(r.truncated ? "용량 제한으로 일부 접근 기록이 생략됐습니다." : "일부 기록이 손상되어 읽을 수 없습니다.",12,secondary:true)) }
             addSteps(r, limit:ActivityCenter.taskStepLimit)
         }

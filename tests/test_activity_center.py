@@ -46,6 +46,9 @@ assert(open.isTask && open.records.count==3 && open.title=="수강 진행" && op
 assert(!open.failed && !open.complete && open.records.first!.started > open.records.last!.started)
 let closed=groups.first{$0.taskID?.hasPrefix("t-bbb") == true}!
 assert(closed.failed && closed.complete && closed.status=="실패")
+assert(closed.records[0].failed == (closed.records[0].reason=="unknown_failure"))
+let refused=open.records.first{$0.failed}!
+assert(refused.reason=="unknown_failure" && open.records.filter{!$0.reason.isEmpty}.count==1)
 let orphan=groups.first{$0.taskID?.hasPrefix("t-ccc") == true}!
 assert(orphan.task == nil && orphan.title.hasPrefix("작업 t-ccc"))
 assert(groups.filter{!$0.isTask}.count==2)

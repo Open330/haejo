@@ -1372,6 +1372,7 @@ def _dispatch_command(cmd, rest):
             except (HelperUnavailable, OSError, ValueError) as exc:
                 if isinstance(exc, HelperLeaseRefused):
                     raise
+                _record_reason('helper_unavailable', 'helper')
                 print(json.dumps({'type': 'error', 'error': 'helper_unavailable', 'effect': 'not_started',
                                   'hint': 'haejo doctor --check'}))
                 return 1
@@ -1489,12 +1490,16 @@ def _dispatch_command(cmd, rest):
         if "--json" in rest:
             report = onboard.status()
             print(json.dumps(report, ensure_ascii=False))
+            if not report["ok"]:
+                _record_reason(_not_ready(report), "permission")
             return 0 if report["ok"] else 1
         if "--check" not in rest:
             from .legacy_data import migrate_legacy_data
             for old, new in migrate_legacy_data():
                 print(f"Tacto 데이터를 옮겼습니다: {old} -> {new}")
         ok = onboard.run(interactive="--check" not in rest)
+        if not ok:
+            _record_reason(_not_ready(onboard.status()), "permission")
         return 0 if ok else 1
 
     if cmd == "eval":
@@ -1688,7 +1693,9 @@ def _dispatch_command(cmd, rest):
         driver=_make_driver(rest)
         if window_id is not None:
             problem=bind_window(driver,targets[0],window_id)
-            if problem is not None:print(json.dumps(problem));return 1
+            if problem is not None:
+                _record_reason(problem.get('error'), 'select_window', targets[0])
+                print(json.dumps(problem));return 1
             from .window_scope import tab_note
             note=tab_note(driver)
             if note:print(note,file=sys.stderr)
@@ -1706,6 +1713,7 @@ def _dispatch_command(cmd, rest):
                 o = {"type": "error", "error": "until_timeout", "effect": "not_started", "waited_s": waited,
                      "detail": f"{timeout_s:g}초 안에 조건이 화면에 나타나지 않았습니다",
                      **({"tree": last["tree"]} if structured and isinstance(last.get("tree"), str) else {})}
+                _record_reason("until_timeout", "observe", targets[0])
                 if not structured and isinstance(last.get("tree"), str):
                     print(f"until_timeout: {o['detail']} (waited {waited}s) — 마지막 화면:")
                     print(last["tree"] if "--all-windows" in rest else focused_window_view(last["tree"]))
@@ -1739,6 +1747,8 @@ def _dispatch_command(cmd, rest):
                 if o.get('truncated') or o.get('has_more_observation'):
                     print("… (트리 일부만 표시)")
                 return 0
+        if o.get("type") != "observation":
+            _record_reason(o.get("error") or "observation_failed", "observe", targets[0])
         if structured:
             try:
                 encoded=json.dumps(o,ensure_ascii=False,allow_nan=False)
@@ -2256,6 +2266,7 @@ def _dispatch_command(cmd, rest):
             pf = preflight()
             if pf["verdict"] == "session_locked":
                 print("화면이 잠겨 있어요. 잠금을 풀어주시면 바로 이어서 할게요.")
+                _record_reason("screen_locked", "permission")
                 return 1
         # Read the flag BEFORE stripping it. Checking `rest` afterwards, as this
         # did, could never be true — so `--learn` has never once reached the
@@ -2437,6 +2448,8 @@ def _dispatch_command(cmd, rest):
             print(json.dumps(detail, ensure_ascii=False), file=_MENU_JSON_OUT or sys.stdout)
             return PENDING_EXIT if detail['type'] in ('approval_pending', 'approval_claimed') else 1
         print(f"\n[{turn.status}] {turn.say}")
+        from .agent import turn_error
+        _record_reason(turn_error(turn), 'request')
         return 0 if turn.status == "done" else 1
 
     from .command_help import unknown_command
@@ -2452,6 +2465,23 @@ _DO_READ_EARLIER = ('--provider', '--general-timeout', '--max-screens', '--promp
 
 _COMPILE_VALUES = ('-o', '--provider', '--compile-engine', '--engine')
 _COMPILE_OPTIONS = ('--verify', '--verify-rounds', '--repair-rounds', '--helper') + _COMPILE_VALUES
+
+
+def _not_ready(report):
+    """Why this Mac is not ready, for the history; never a reason for doctor to fail."""
+    from .onboard import blocker
+    try:
+        return blocker(report)[0]
+    except (KeyError, TypeError):
+        return 'unknown_failure'
+
+
+def _record_reason(error, stage, target=None):
+    """Name a failure in the run history unless this run already named one."""
+    from .access_log import current, record_failure
+    log = current.get()
+    if error and log is not None and not log.failure_recorded:
+        record_failure(error, stage, target)
 
 
 def _unknown_do_option(words):
