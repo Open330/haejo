@@ -149,7 +149,6 @@ final class CommandPanel: NSPanel {
         let version = revision
         let trace = DirectTrace(id: id, phase: "approval")
         worker = Task {
-            var attemptedScroll = false
             do {
                 let step = try await DirectApproval.run(
                     id: id, command: command, baseline: baseline,
@@ -158,9 +157,8 @@ final class CommandPanel: NSPanel {
                         let result = try await self.scan(command, pid: pid, id: id, version: version,
                                                          phase: refocused ? "refocus" : "approval")
                         guard result.0.needsScroll else { return result }
-                        guard !attemptedScroll, !refocused else { throw DirectFault.occluded }
-                        attemptedScroll = true
-                        let revealed = try await DirectReveal.run(enabled: DirectOptions.current.enabled,
+                        guard !self.session.scrollRequested, !refocused else { throw DirectFault.occluded }
+                        try await DirectReveal.run(enabled: DirectOptions.current.enabled,
                             target: result.0, finished: result.1, command: command, id: id,
                             session: { self.session }, now: { self.now },
                             foreground: { self.revision == version && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid },
@@ -171,18 +169,17 @@ final class CommandPanel: NSPanel {
                                 trace.log("scroll_requested")
                             }, rescan: {
                                 try await self.scan(command, pid: pid, id: id, version: version, phase: "after_scroll")
-                            }, relocate: { try self.session.relocate($0, id: id, now: self.now) })
-                        if DirectReveal.requiresNewCard(command, labels: revealed.0.labels) {
-                            guard let bundle = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier,
-                                  let next = self.session.begin(command) else { throw DirectFault.window }
-                            self.revision += 1
-                            self.worker = nil
-                            trace.log("scroll_reconfirm")
-                            self.showCard(revealed.0, command: command, id: next, preview: bundle)
-                            // The old generation cannot consume the newly staged card.
-                            throw DirectFault.cancelled
-                        }
-                        return revealed
+                            }, newCard: { fresh in
+                                guard let bundle = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier
+                                else { throw DirectFault.window }
+                                let next = try self.session.afterScroll(fresh, id: id, now: self.now)
+                                self.revision += 1
+                                self.worker = nil
+                                trace.log("scroll_reconfirm")
+                                self.showCard(fresh, command: command, id: next, preview: bundle)
+                            })
+                        // End this task. Only the next explicit gesture may execute.
+                        throw DirectFault.cancelled
                     },
                     previous: { $0.previous }, identity: { $0.element },
                     currentFocus: {
@@ -353,13 +350,14 @@ final class CommandPanel: NSPanel {
             detail = "‘\(caption(name))’ \(role) \(target.previous?.isEmpty == false ? "기존 내용을 덮어씁니다" : "입력")\n“\(value)”"
         }
         let host = target.document.flatMap { URL(string: $0)?.host }.map { " · " + $0 } ?? ""
+        approve.title = target.needsScroll ? "스크롤만 허용" : "확인 후 실행"
         let condition: String
         if target.needsScroll {
-            condition = DirectReveal.requiresNewCard(command, labels: target.labels)
-                ? "화면 밖 또는 가려짐 · 스크롤 후 다시 승인"
-                : "화면 밖 또는 가려짐 · 스크롤 후 재검증하고 실행"
+            condition = "화면 밖 또는 가려짐 · 스크롤 후 다시 승인"
+        } else if session.scrollRequested {
+            condition = "스크롤 완료 · 강조한 대상을 확인한 뒤 승인하세요"
         } else {
-            condition = DirectOptions.current.enabled ? "30초 이내 확인 · 필요하면 스크롤 후 재확인" : "30초 이내 확인"
+            condition = DirectOptions.current.enabled ? "30초 이내 확인 · 스크롤 시 다시 승인" : "30초 이내 확인"
         }
         let message = "\(preview)\(host) · \(target.title)\n\(condition)\n\(detail)"
         status.stringValue = message

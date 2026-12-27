@@ -66,10 +66,12 @@ struct DirectSession<T: Equatable> {
         return now >= start + 0.6 && now < start + 30 && original == target
     }
 
-    mutating func relocate(_ fresh: T, id: UInt64, now: TimeInterval) throws where T: DirectViewport {
-        guard let (original, start) = staged, matches(original, id: id, now: now),
-              original.anchor == fresh.anchor, !fresh.needsScroll else { throw DirectFault.changed }
-        staged = (fresh, start) // Never renew the approval.
+    mutating func afterScroll(_ fresh: T, id: UInt64, now: TimeInterval) throws -> UInt64 where T: DirectViewport {
+        guard let (original, _) = staged, matches(original, id: id, now: now),
+              let command = pending, original.anchor == fresh.anchor, !fresh.needsScroll,
+              let next = begin(command) else { throw DirectFault.changed }
+        markScrollRequest()
+        return next
     }
 
     mutating func approve(_ target: T, id: UInt64, now: TimeInterval) -> DirectCommand? {

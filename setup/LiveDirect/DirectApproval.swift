@@ -15,10 +15,10 @@ import Foundation
         var afterFocus = false
         var retried = false
         while true {
-            guard session().stagedTarget(id: id, command: command) != nil,
+            guard let original = session().stagedTarget(id: id, command: command),
                   !Task.isCancelled else { throw DirectFault.cancelled }
             let (target, finished) = try await scan(afterFocus)
-            guard !Task.isCancelled, let original = session().stagedTarget(id: id, command: command)
+            guard !Task.isCancelled, session().stagedTarget(id: id, command: command) != nil
             else { throw DirectFault.cancelled }
             guard foreground() else { throw DirectFault.foreground }
             guard original == target else { throw difference(target, original) }

@@ -13,18 +13,13 @@ protocol DirectViewport: Equatable {
 }
 
 @MainActor enum DirectReveal {
-    static func requiresNewCard(_ command: DirectCommand, labels: [String]) -> Bool {
-        guard case .press(let name) = command else { return false }
-        return ([name] + labels).contains(where: DirectCommand.requiresDocument)
-    }
-
     static func run<T: DirectViewport>(
         enabled: Bool, target: T, finished: TimeInterval, command: DirectCommand, id: UInt64,
         session: () -> DirectSession<T>, now: () -> TimeInterval, foreground: () -> Bool,
         scroll: (T) throws -> Void, rescan: () async throws -> (T, TimeInterval),
-        relocate: (T) throws -> Void
-    ) async throws -> (T, TimeInterval) {
-        guard target.needsScroll else { return (target, finished) }
+        newCard: (T) throws -> Void
+    ) async throws {
+        guard target.needsScroll else { throw DirectFault.changed }
         guard enabled else { throw DirectFault.occluded }
         func validate(_ candidate: T, _ stamp: TimeInterval) throws {
             guard !Task.isCancelled, let original = session().stagedTarget(id: id, command: command)
@@ -40,8 +35,7 @@ protocol DirectViewport: Equatable {
         let (fresh, stamp) = try await rescan()
         try validate(fresh, stamp)
         guard !fresh.needsScroll else { throw DirectFault.occluded }
-        try relocate(fresh)
-        return (fresh, stamp)
+        try newCard(fresh)
     }
 }
 
