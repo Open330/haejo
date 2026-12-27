@@ -45,7 +45,7 @@ from .contract import Envelope, describe, policy
 from .flow import Selector, _same_role
 from .outcome import OutcomeSpec
 from .model_budget import model_cancellation, model_deadline
-from .provider_observation import capture_provider_calls, provider_failure_reason
+from .provider_observation import capture_provider_calls, provider_failure_code, provider_failure_reason
 from .protocol import RETURN_BOUND_CAPABILITY
 
 # What can be done to a thing depends on what it is, and saying so is what
@@ -887,6 +887,7 @@ def run(driver, target: str, goal: str, ask_here, *, max_screens: int = 8,
         except Exception as exc:
             if stopped():
                 return res
+            res.stop_reason = provider_failure_code(calls) or "no_next_step"
             res.why = provider_failure_reason(calls) or f"판단을 받지 못했습니다: {exc}"
             return res
         finally:
@@ -895,7 +896,7 @@ def run(driver, target: str, goal: str, ask_here, *, max_screens: int = 8,
         if stopped():
             return res
         if answer is None:
-            res.stop_reason = "no_next_step"
+            res.stop_reason = provider_failure_code(calls) or "no_next_step"
             res.why = provider_failure_reason(calls) or "다음에 할 일을 정하지 못했습니다"
             return res
         if answer.get("stop_reason"):
