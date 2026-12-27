@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from examples.probes import native_snapshot_planning as probe
+from tests.exact_tokens import needs_tiktoken
 from tests.test_candidate_context_paging import screen
 
 
@@ -24,6 +25,7 @@ class SnapshotPlanningTests(unittest.TestCase):
                 probe.run(path,0,'codex',root/'output.json')
             model.assert_not_called();self.assertFalse((root/'output.json').exists())
 
+    @needs_tiktoken
     def test_model_failure_preserves_usage_and_never_claims_ui_completion(self):
         from haejo.provider_observation import record_provider_result
         from haejo.provider_result import ProviderResult
