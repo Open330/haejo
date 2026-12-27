@@ -17,6 +17,8 @@ from haejo import cli
 from haejo.access_log import AccessLog, current
 from haejo.agent import Agent, Turn, turn_error
 from haejo.general import GeneralResult
+from haejo.provider_observation import _FAILURE_CODES, provider_failure_code, record_provider_result
+from haejo.provider_result import UNAVAILABLE_REASONS, ProviderError, ProviderResult
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = "com.example.app"
@@ -92,6 +94,29 @@ class DoTests(unittest.TestCase):
         with mock.patch("haejo.authoring.guess_target", return_value=APP):
             self.assertEqual("no_next_step", turn_error(agent._work_it_out("이 버튼 눌러줘", {}, ask=None)))
 
+    def test_an_ai_that_cannot_answer_is_named_whether_it_raised_or_returned_nothing(self):
+        from haejo import general
+        for raised in (True, False):
+            for code, wanted in (("not_logged_in", "not_logged_in"), ("usage_limit", "usage_limit"),
+                                 ("ClaudeProtocolError_model_refusal", "model_refused"),
+                                 ("PRIVATE_CODE", "no_next_step")):
+                def ask(*args, code=code):
+                    record_provider_result(ProviderResult("m", "codex", "codex", "cli-json", "error", None,
+                                                          ProviderError(code, "SECRET"), .1))
+                    if raised:
+                        raise RuntimeError("SECRET")
+                driver = Screen({"type": "observation", "obs_id": "o",
+                                 "tree": "0 Window\n  1 TextField  Identifier: name"})
+                with self.subTest(code=code, raised=raised):
+                    result = general.run(driver, APP, "이 버튼 눌러줘", ask)
+                    self.assertEqual((False, wanted), (result.ok, result.stop_reason))
+                    self.assertTrue(result.provider_calls, "the screen was never asked about")
+
+    def test_an_answer_after_a_failure_is_not_a_failure(self):
+        failed = {"status": "error", "error": {"code": "not_logged_in"}}
+        self.assertEqual("not_logged_in", provider_failure_code([failed]))
+        self.assertIsNone(provider_failure_code([failed, {"status": "ok"}]))
+
     def test_a_reason_already_recorded_is_kept(self):
         with tempfile.TemporaryDirectory() as folder:
             log = AccessLog("do", root=Path(folder) / "Logs")
@@ -144,9 +169,9 @@ class DoTests(unittest.TestCase):
         ask = (ROOT / "haejo/ask.py").read_text(encoding="utf-8")
         codes = (set(re.findall(r'error="(\w+)"', agent)) | set(re.findall(r'stop_reason = "(\w+)"', general))
                  | set(re.findall(r'"stop_reason": "(\w+)"', ask))
-                 | {"request_incomplete", "request_not_understood", "request_failed", "gated", "commit_unverified",
+                 | UNAVAILABLE_REASONS | set(_FAILURE_CODES.values())
+                 | {"no_next_step", "request_incomplete", "request_not_understood", "request_failed", "gated", "commit_unverified",
                     "needs_foreground", "needs_pointer", "deadline_exceeded", "cancelled"})
-        self.assertIn("no_next_step", codes)
         self.assertEqual([], sorted(codes - words))
 
 
