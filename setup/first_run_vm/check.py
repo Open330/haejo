@@ -46,7 +46,7 @@ def settings_button(lines, which):
     """The settings button of the app-control card (0) or the screen-capture card (1)."""
     hits = sorted(VM.find(lines, r'^설정 (다시 )?열기$', exact=True), key=lambda l: l['cy'])
     if which == 0:   # never the other card's, even when this one is covered
-        other = VM.find(lines, r'^화면 캡처')
+        other = VM.find(lines, r'화면 캡처.*선택')   # its circle can be read as an O in front
         hits = [l for l in hits if not other or l['cy'] < other[0]['cy'] - 30]
         return hits[0] if hits else None
     return hits[-1] if hits else None

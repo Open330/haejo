@@ -62,7 +62,7 @@ class FirstRunVMTests(unittest.TestCase):
                                                       line('ㅎ Haejo Helper', 544, 879, 196)))
 
     def test_a_notice_over_the_first_card_is_closed_not_mistaken(self):
-        card = [line('화면 캡처 (선택)', 746, 981, 200, 38), line('설정 열기', 1589, 994, 101)]
+        card = [line('O 화면 캡처 (선택)', 660, 983, 286, 44), line('설정 열기', 1589, 994, 101)]
         app = line('설정 열기', 1589, 371, 101)
         notices = [line('App Running in Background', 1440, 111, 356), line('Login Item Added', 1440, 301, 231)]
         self.assertIsNone(check.settings_button(card, 0))
