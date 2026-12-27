@@ -26,9 +26,11 @@ struct DirectAX: @unchecked Sendable, DirectViewport {
 
     private(set) var needsScroll = false
     private(set) var expanded: Bool?
+    var width: Double { frame.width }
+    var height: Double { frame.height }
     var anchor: DirectAX {
         var copy = self
-        copy.frame.origin = .zero
+        copy.frame = .zero
         copy.needsScroll = false
         return copy
     }

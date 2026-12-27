@@ -8,8 +8,18 @@ struct DirectOptions: Sendable {
 
 protocol DirectViewport: Equatable {
     var needsScroll: Bool { get }
-    // Exclude only the target origin and whether the target was visible.
+    var height: Double { get }
+    var width: Double { get }
+    // Geometry is checked separately only for the scroll transition.
     var anchor: Self { get }
+}
+
+extension DirectViewport {
+    func matchesViewport(_ fresh: Self, afterScroll: Bool) -> Bool {
+        let tolerance = afterScroll ? 1.0 : 0.0
+        return anchor == fresh.anchor && abs(height - fresh.height) <= tolerance
+            && abs(width - fresh.width) <= tolerance
+    }
 }
 
 @MainActor enum DirectReveal {
@@ -25,7 +35,7 @@ protocol DirectViewport: Equatable {
             guard !Task.isCancelled, let original = session().stagedTarget(id: id, command: command)
             else { throw DirectFault.cancelled }
             guard foreground() else { throw DirectFault.foreground }
-            guard original.anchor == candidate.anchor else { throw DirectFault.changed }
+            guard original.matchesViewport(candidate, afterScroll: session().scrollRequested) else { throw DirectFault.changed }
             let time = now()
             guard session().matches(original, id: id, now: time) else { throw DirectFault.expired }
             guard (0..<0.03).contains(time - stamp) else { throw DirectFault.stale }

@@ -49,6 +49,11 @@ final class CommandPanel: NSPanel {
         for view in stack.arrangedSubviews {
             view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         }
+        if DirectOptions.current.enabled {
+            status.preferredMaxLayoutWidth = stack.frame.width
+            status.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            stack.widthAnchor.constraint(equalToConstant: stack.frame.width).isActive = true
+        }
         panel.contentView!.addSubview(stack)
         panel.center()
         panel.orderFrontRegardless()
@@ -168,7 +173,10 @@ final class CommandPanel: NSPanel {
                                 try target.reveal()
                                 trace.log("scroll_requested")
                             }, rescan: {
-                                try await self.scan(command, pid: pid, id: id, version: version, phase: "after_scroll")
+                                let next = try await self.scan(command, pid: pid, id: id, version: version, phase: "after_scroll")
+                                let a = result.0.anchor, b = next.0.anchor
+                                trace.log("scroll_width_delta=\(next.0.width - result.0.width) scroll_height_delta=\(next.0.height - result.0.height) anchor_changed=\(a != b)")
+                                return next
                             }, newCard: { fresh in
                                 guard let bundle = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier
                                 else { throw DirectFault.window }

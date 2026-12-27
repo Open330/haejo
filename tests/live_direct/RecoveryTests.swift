@@ -2,14 +2,25 @@ import Foundation
 
 @MainActor func testDirectRecovery() async throws {
     struct Fake: DirectViewport {
+        var height = 38.0, width = 60.0
         var hash = 12, window = 7, url = "file:///one", text = "Bottom"
         var path = [1, 4, 12], position = 980, needsScroll = true
         var anchor: Self {
             var copy = self
+            copy.height = 0
+            copy.width = 0
             copy.position = 0
             copy.needsScroll = false
             return copy
         }
+    }
+    for delta in [-2.0, -1.01, -1, 0, 1, 1.01, 2] {
+        let before = Fake()
+        var after = before
+        after.height += delta
+        after.width -= delta
+        precondition(before.matchesViewport(after, afterScroll: true) == (abs(delta) <= 1))
+        precondition(before.matchesViewport(after, afterScroll: false) == (delta == 0))
     }
     precondition(!DirectOptions([]).enabled && !DirectOptions(["--direct-trace"]).enabled)
     precondition(DirectOptions(["--live-direct-recovery"]).enabled)
@@ -18,7 +29,7 @@ import Foundation
     stopped.stop()
     precondition(stopped.notice("중단").contains("스크롤"))
     enum Change: CaseIterable {
-        case stable, stale, background, disabled, replaced, window, navigation, text, parent, covered, cancelled,
+        case wider, rounding, resize, beforeResize, stable, stale, background, disabled, replaced, window, navigation, text, parent, covered, cancelled,
              expired, unsupported, noCard, before, hash, visible, movedOffscreen
     }
     for change in Change.allCases {
@@ -26,6 +37,7 @@ import Foundation
         var original = Fake()
         if change == .visible || change == .movedOffscreen { original.needsScroll = false }
         var current = original
+        if change == .beforeResize { current.height += 1 }
         if change == .before { current.text = "Pay" }
         if change == .movedOffscreen { current.position += 500; current.needsScroll = true }
         var session = DirectSession<Fake>()
@@ -41,6 +53,7 @@ import Foundation
             try await DirectReveal.run(enabled: enabled, target: current, finished: change == .stale ? 0 : time,
                 command: command, id: id, session: { session }, now: { time }, foreground: { change != .background },
                 scroll: { _ in
+                    session.markScrollRequest()
                     scrolls += 1
                     if change == .unsupported { throw DirectFault.outside }
                 }, rescan: {
@@ -48,6 +61,11 @@ import Foundation
                     next.position = 200
                     next.needsScroll = change == .covered
                     switch change {
+                    case .rounding:
+                        next.height += 1
+                        next.width += 1
+                    case .wider: next.width += 2
+                    case .resize: next.height += 2
                     case .replaced: next.path[2] += 1
                     case .hash: next.hash += 1
                     case .window: next.window += 1
@@ -63,6 +81,18 @@ import Foundation
                     let next = try session.afterScroll(target, id: id, now: time)
                     precondition(next != id && session.scrollRequested)
                     precondition(session.stage(target, id: next, now: time))
+                    do {
+                        var moved = target
+                        moved.position += 1
+                        var duplicate = session
+                        precondition(duplicate.approve(moved, id: next, now: 2) == nil)
+                    }
+                    for delta in [\Fake.width, \Fake.height] {
+                        var resized = target
+                        resized[keyPath: delta] += 1
+                        var duplicate = session
+                        precondition(duplicate.approve(resized, id: next, now: 2) == nil)
+                    }
                     cards += 1
                     precondition(session.approve(target, id: id, now: 2) == nil)
                     precondition(!session.releasedForExecution)
@@ -71,9 +101,9 @@ import Foundation
                     for _ in 0...1 where session.approve(target, id: next, now: 2) != nil { presses += 1 }
                 })
         } catch is DirectFault {}
-        precondition(cards == ([Change.stable, .movedOffscreen].contains(change) ? 1 : 0), "\(change)")
+        precondition(cards == ([Change.stable, .rounding, .movedOffscreen].contains(change) ? 1 : 0), "\(change)")
         precondition(presses == cards)
-        precondition(scrolls == ([Change.disabled, .stale, .background, .noCard, .before, .visible].contains(change) ? 0 : 1))
+        precondition(scrolls == ([Change.disabled, .stale, .background, .noCard, .before, .beforeResize, .visible].contains(change) ? 0 : 1))
     }
     // A single approved scroll never grants a write, even for an unknown
     // verb or field. Only a second approval can move focus and dispatch.

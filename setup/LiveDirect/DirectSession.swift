@@ -68,7 +68,7 @@ struct DirectSession<T: Equatable> {
 
     mutating func afterScroll(_ fresh: T, id: UInt64, now: TimeInterval) throws -> UInt64 where T: DirectViewport {
         guard let (original, _) = staged, matches(original, id: id, now: now),
-              let command = pending, original.anchor == fresh.anchor, !fresh.needsScroll,
+              let command = pending, original.matchesViewport(fresh, afterScroll: scrollRequested), !fresh.needsScroll,
               let next = begin(command) else { throw DirectFault.changed }
         markScrollRequest()
         return next
