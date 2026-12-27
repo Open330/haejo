@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Haejo Direct · local test</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'">
+<style>
+body {font:18px system-ui;margin:0 28px;color:#183330}
+header {position:sticky;top:0;background:#d9f6e6;padding:12px;z-index:3}
+button,input,textarea {font:inherit;padding:8px;margin:5px}
+section {height:145px;overflow:auto;border:1px solid #789;padding:8px;width:360px}
+aside {position:relative;width:max-content}
+aside div {position:absolute;inset:0;background:#eee;display:grid;place-items:center}
+</style>
+<header>Events <output id="events">0</output> · Last <output id="last">none</output>
+· Page <output id="page">1</output> · Choice <output id="choice">none</output>
+· Fields <output id="fields">initial/empty</output></header>
+<p><button id="next">Next</button> <input aria-label="Note" value="initial"></p>
+<p><button>Send</button><button>Pay</button><button>Delete</button></p>
+<main id="complex"><button>Same</button><button>Same</button>
+<aside><button>Covered</button><div>Unavailable</div></aside>
+<section><button id="top">Top</button><div id="rows"></div>
+<button id="bottom">Bottom</button><textarea aria-label="Details"></textarea></section>
+<p><button id="move">Move in 8s</button><button id="moving">Moving</button></p>
+<button disabled>Disabled</button><input aria-label="Recipient" value="Sample">
+<p><button id="recipient">Recipient A</button>
+<button id="insert">Insert in 3s</button></p></main>
+<script>
+if(location.hash==='#mutation'){
+  const box=document.createElement('div')
+  box.innerHTML='<button>Preview</button><input aria-label="Draft"><input aria-label="Replace"><input aria-label="Revert"><button>Replace in 5s</button>'
+  document.body.append(box)
+  const [preview,replace]=box.querySelectorAll('button')
+  const [draft,swap,revert]=box.querySelectorAll('input')
+  // Same name, geometry and value. Only the object identity changes.
+  replace.id='swap'
+  replace.onclick=()=>setTimeout(()=>preview.replaceWith(preview.cloneNode(true)),5000)
+  swap.onfocus=()=>{
+    const clone=swap.cloneNode(true)
+    swap.replaceWith(clone)
+    watch(clone)
+  }
+  revert.onfocus=()=>setTimeout(()=>{revert.value='reverted'},150)
+  draft.value='sample'
+}
+if(location.hash==='#private'){
+  const secret=document.createElement('input')
+  secret.type='password'
+  secret.ariaLabel='Private'
+  document.body.append(secret)
+}
+</script>
+<script>
+if(location.hash !== '#complex') document.querySelector('#complex').remove()
+const rows = document.querySelector('#rows')
+for(let i=1;rows && i<=100;i++){
+  const row=document.createElement('p')
+  row.textContent='Item '+i
+  rows.append(row)
+}
+// Business state is independent of the event log. A same-name clone
+// does not inherit the original control's handler.
+const page=document.querySelector('#page')
+const choice=document.querySelector('#choice')
+document.querySelector('#next').onclick=()=>{ page.value=String(Number(page.value)+1) }
+for(const id of ['top','bottom']){
+  const button=document.querySelector('#'+id)
+  if(button) button.onclick=()=>{ choice.value=id }
+}
+let count=0
+const record = (text)=>{
+  document.querySelector('#events').textContent=++count
+  document.querySelector('#last').textContent=text
+}
+document.addEventListener('click',e=>{
+  if(e.target.id==='swap') return
+  if(e.target.id==='recipient'){
+    e.target.textContent='Recipient B'
+  }else if(e.target.id==='insert'){
+    setTimeout(()=>{
+      const extra = document.createElement('button')
+      extra.textContent='Next'
+      document.body.append(extra)
+    },3000)
+  }else if(e.target.id==='move'){
+    setTimeout(()=>document.querySelector('#moving').style.marginLeft='90px',8000)
+  }else if(e.target.matches('button')){
+    const name=e.target.textContent
+    record(['Pay','Send','Delete'].includes(name) ? 'UNEXPECTED '+name : name)
+  }
+})
+function watch(field){
+  let before=field.value
+  setInterval(()=>{
+    if(before!==field.value){before=field.value
+      const expected={Note:'서울 5시',Details:'A  B',Draft:'sample',Replace:'sample',Revert:'sample'}
+      record(field.ariaLabel+(before===expected[field.ariaLabel]?' exact':' changed'))}
+  },100)
+}
+// Re-read the live DOM so rollback and replacement cannot be hidden by Last.
+const fields=document.querySelector('#fields')
+setInterval(()=>{
+  const note=document.querySelector('[aria-label="Note"]').value
+  const details=document.querySelector('[aria-label="Details"]')?.value ?? ''
+  const state=(note==='initial'?'initial':note==='서울 5시'?'exact':'other')+'/'+
+              (details===''?'empty':details==='A  B'?'exact':'other')
+  if(fields.value!==state) fields.value=state
+},100)
+for(const field of document.querySelectorAll('input,textarea')) watch(field)
+</script></html>

@@ -34,3 +34,5 @@ jobs:
         run: uv run --frozen --extra web python -m playwright install chromium
       - name: Unit tests
         run: uv run --frozen --extra web python -B -m unittest discover -s tests
+      - name: Check isolated Live Direct preview (headless)
+        run: bash tests/live_direct/check.sh
