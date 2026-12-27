@@ -1491,7 +1491,7 @@ def _dispatch_command(cmd, rest):
             report = onboard.status()
             print(json.dumps(report, ensure_ascii=False))
             if not report["ok"]:
-                _record_reason(onboard.blocker(report)[0], "permission")
+                _record_reason(_not_ready(report), "permission")
             return 0 if report["ok"] else 1
         if "--check" not in rest:
             from .legacy_data import migrate_legacy_data
@@ -1499,7 +1499,7 @@ def _dispatch_command(cmd, rest):
                 print(f"Tacto 데이터를 옮겼습니다: {old} -> {new}")
         ok = onboard.run(interactive="--check" not in rest)
         if not ok:
-            _record_reason(onboard.blocker(onboard.status())[0], "permission")
+            _record_reason(_not_ready(onboard.status()), "permission")
         return 0 if ok else 1
 
     if cmd == "eval":
@@ -2465,6 +2465,15 @@ _DO_READ_EARLIER = ('--provider', '--general-timeout', '--max-screens', '--promp
 
 _COMPILE_VALUES = ('-o', '--provider', '--compile-engine', '--engine')
 _COMPILE_OPTIONS = ('--verify', '--verify-rounds', '--repair-rounds', '--helper') + _COMPILE_VALUES
+
+
+def _not_ready(report):
+    """Why this Mac is not ready, for the history; never a reason for doctor to fail."""
+    from .onboard import blocker
+    try:
+        return blocker(report)[0]
+    except (KeyError, TypeError):
+        return 'unknown_failure'
 
 
 def _record_reason(error, stage, target=None):
