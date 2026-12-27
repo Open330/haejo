@@ -142,6 +142,26 @@ class TargetTests(unittest.TestCase):
         self.assertIn("haejo launch com.apple.TextEdit --helper", turn.say)
         general.assert_not_called()
 
+    @unittest.skipIf(sys.platform == "win32", "macOS app names")
+    def test_two_named_apps_are_not_replaced_by_the_one_in_front(self):
+        safari, notes, slack = ("com.apple.Safari", "Safari"), ("com.apple.Notes", "Notes"), ("com.example.chat", "Chat")
+        for front in (slack, TERMINAL):
+            for said, names in (("사파리에서 본 주소를 메모에 적어줘", ("사파리", "메모")),
+                                ("copy the title in Safari to Notes", ("safari", "notes")),
+                                ("메일에서 받은 주소를 메모에 붙여줘", ("메일", "메모"))):
+                with self.subTest(front=front, said=said):
+                    turn, general = self.turn(said, front[0], safari, notes, slack, TERMINAL)
+                    self.assertEqual(("unknown_task", "several_apps_named"), (turn.status, turn.error))
+                    self.assertIn("({}, {})".format(*names), turn.say.lower())
+                    general.assert_not_called()
+
+    @unittest.skipIf(sys.platform == "win32", "macOS app names")
+    def test_a_named_app_in_front_is_still_used(self):
+        # "메일" here is a web page, and Safari is where the person already is.
+        safari = ("com.apple.Safari", "Safari")
+        _, general = self.turn("사파리에서 네이버 메일에 들어가줘", safari[0], safari, ("com.apple.mail", "Mail"))
+        self.assertEqual(safari[0], general.call_args.args[0])
+
     def test_an_unnamed_app_is_asked_for_when_only_the_terminal_is_in_front(self):
         turn, general = self.turn("이 버튼 눌러줘", TERMINAL[0], TERMINAL)
         self.assertEqual("unknown_task", turn.status)

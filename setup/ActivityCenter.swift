@@ -529,6 +529,7 @@ private func activityErrorMessage(_ code: String) -> String {
      "contract_effect_mismatch":"화면에서 확인한 동작의 효과가 Flow에 적힌 것과 달라 실행하지 않았어요.",
      "unverifiable_action":"결과를 확인할 방법이 없는 단계라 실행하지 않았어요.",
      "app_not_named":"어느 앱에서 할 일인지 알 수 없어 시작하지 않았어요. 앱 이름을 같이 말해 주세요.",
+     "several_apps_named":"앱을 둘 이상 말해 어디에서 할지 정하지 못했어요. 한 번에 한 앱씩 부탁하세요.",
      "request_not_understood":"부탁한 말을 어떤 작업으로 할지 정하지 못해 멈췄어요.",
      "request_incomplete":"부탁한 말에 빠진 내용이 있어 시작하지 않았어요.",
      "request_failed":"부탁한 일을 끝내지 못했어요. 화면을 확인하세요.",

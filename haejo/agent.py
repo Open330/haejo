@@ -526,10 +526,19 @@ class Agent:
         문서 폴더 열어줘" is a worse instruction to work from than the "문서
         폴더 열기" it reduces to.
         """
-        from .authoring import closed_app_named, guess_target
+        from .authoring import closed_app_named, guess_target, places_named
         from .contract import Envelope
         goal = reading.get("goal") or intent
-        target = guess_target(intent, self.driver) or _frontmost()
+        target = guess_target(intent, self.driver)
+        if not target:
+            target = _frontmost()
+            places = places_named(intent, self.driver)
+            if len(places) > 1 and (target not in places or target in _TERMINALS):
+                # The front app is neither of them, or only where the command
+                # was typed; it was read and typed into all the same.
+                return Turn("unknown_task",
+                            f"앱을 둘 이상 말씀하셔서({', '.join(places.values())}) 어디에서 할지 정하지 못했어요. "
+                            "한 번에 한 앱에서 할 일만 말씀해 주시겠어요?", error="several_apps_named")
         if target in _TERMINALS:
             # In front only because the command was typed there, or a word in
             # what the person wants written. Reading it, or typing into it, is
