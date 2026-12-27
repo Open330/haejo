@@ -753,7 +753,10 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
             switch connection {
             case .current:
                 connectButton.title = "연결 완료"
-                connectionInfo.stringValue = "Claude Code · Codex 연결 완료"
+                // With neither installed, the first-task card says so right below.
+                connectionInfo.stringValue = detectedAgents.isEmpty
+                    ? "Claude Code · Codex에서 쓸 명령과 스킬을 준비했어요. 설치하면 바로 연결됩니다."
+                    : "Claude Code · Codex 연결 완료"
             case .other:
                 connectButton.title = "이 버전으로 연결"
                 connectionInfo.stringValue = "다른 경로의 Haejo 명령·스킬이 연결되어 있어요. 이 앱의 연결로 바꿀 수 있습니다."
@@ -1226,7 +1229,7 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 self.installing = false; self.refreshConnection()
                 self.shownConnectionFailure = nil
                 if automatic && ok && self.connection == .current {
-                    self.message.stringValue = Self.connectedBeforeGrant
+                    self.message.stringValue = self.detectedAgents.isEmpty ? "" : Self.connectedBeforeGrant
                 } else {
                     let connected = ok && self.connection == .current
                     self.message.stringValue = connected
