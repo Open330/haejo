@@ -20,7 +20,7 @@ protocol DirectViewport: Equatable {
         newCard: (T) throws -> Void
     ) async throws {
         guard target.needsScroll else { throw DirectFault.changed }
-        guard enabled else { throw DirectFault.occluded }
+        guard enabled, !session().scrollRequested else { throw DirectFault.occluded }
         func validate(_ candidate: T, _ stamp: TimeInterval) throws {
             guard !Task.isCancelled, let original = session().stagedTarget(id: id, command: command)
             else { throw DirectFault.cancelled }

@@ -108,6 +108,14 @@ import Foundation
         do { try await approve(id, 1); preconditionFailure() } catch DirectFault.cancelled {}
         precondition(next != id && focus == 0 && effects == 0)
         do { try await approve(id, 2); preconditionFailure() } catch DirectFault.cancelled {}
+        do {
+            try await DirectReveal.run(enabled: true, target: hidden, finished: 2, command: command,
+                id: next, session: { session }, now: { 2 }, foreground: { true },
+                scroll: { _ in preconditionFailure() }, rescan: { preconditionFailure() },
+                newCard: { _ in preconditionFailure() })
+            preconditionFailure()
+        } catch DirectFault.occluded {}
+        precondition(effects == 0 && focus == 0)
         try await approve(next, 2)
         precondition(effects == 1 && focus == (isField ? shown.hash : 0))
     }

@@ -344,7 +344,8 @@ final class CommandPanel: NSPanel {
                 reset("이 창에서는 전송·결제·삭제 대상을 확인할 수 없습니다."); return
             }
             let role = target.role == "AXLink" ? "링크" : "버튼"
-            detail = "‘\(caption(name))’ \(role) 클릭 · 전송이나 결제가 바로 진행될 수 있습니다."
+            detail = target.needsScroll ? "‘\(caption(name))’ \(role) · 이번 승인은 스크롤만 합니다."
+                : "‘\(caption(name))’ \(role) 클릭 · 전송이나 결제가 바로 진행될 수 있습니다."
         case .fill(let name, let value):
             let role = target.role == "AXTextArea" ? "텍스트 영역" : "입력란"
             detail = "‘\(caption(name))’ \(role) \(target.previous?.isEmpty == false ? "기존 내용을 덮어씁니다" : "입력")\n“\(value)”"

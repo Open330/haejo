@@ -412,6 +412,7 @@ struct DirectAX: @unchecked Sendable, DirectViewport {
         }
         if targetURL != original.targetURL || path != original.path || !CFEqual(element, original.element) || frame != original.frame || labels != original.labels
             || role != original.role || subrole != original.subrole { return .changed }
+        if needsScroll != original.needsScroll || expanded != original.expanded { return .changed }
         if previous != original.previous { return .valueChanged }
         if visible != original.visible || webURL != original.webURL || context != original.context { return .contextChanged }
         return .expired
