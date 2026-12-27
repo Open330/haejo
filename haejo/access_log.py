@@ -391,7 +391,7 @@ class AccessLog:
                 pass
 
 
-def record_failure(error, stage=None):
+def record_failure(error, stage=None, target=None):
     """Name why a run failed, so the history shows a reason and not only an exit code.
 
     Only closed codes reach the receipt; free text (selectors, typed values,
@@ -401,7 +401,7 @@ def record_failure(error, stage=None):
     if log is not None:
         if not (isinstance(error, str) and _CODE.fullmatch(error)):
             error = 'unknown_failure'
-        log.task_result({'status': 'failed', 'error': error, 'stage': stage})
+        log.task_result({'status': 'failed', 'error': error, 'stage': stage, 'target': target})
 
 
 class AccessLoggingDriver:
@@ -437,6 +437,9 @@ class AccessLoggingDriver:
                     value = result.get(key)
                     if isinstance(value, str) and _CODE.fullmatch(value):
                         result_fields[key] = value
+                # A locked screen hides every window; the reason says which it was.
+                if (result_fields.get('error'), result.get('reason')) == ('no_window_content', 'screen_locked'):
+                    result_fields['error'] = 'screen_locked'
             self._log.event('access_end', **fields, **result_fields)
             return result
         return call

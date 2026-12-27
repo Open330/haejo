@@ -19,7 +19,7 @@ import threading
 import time
 
 from .flow import Flow, every_step
-from .flow_errors import feedback
+from .flow_errors import FlowFieldError, feedback
 
 MAX_JOBS = 16
 # One warm helper per worker; the helper pool has four (HaejoMode.workerCount).
@@ -144,8 +144,13 @@ def parse_jobs(manifest):
         try:
             template = Flow.from_json(json.dumps(raw['flow'], allow_nan=False), strict_checks=True)
             if any(step.for_each is not None for step in every_step(template.steps)):
-                raise ValueError('expand repetitions before submitting parallel jobs')
-            flow = template.bind()
+                raise FlowFieldError('expand repetitions before submitting parallel jobs', 'for_each',
+                                     'Parallel jobs do not repeat a step. Write the repeated steps out, or use haejo run.')
+            try:
+                flow = template.bind()
+            except (ValueError, TypeError, KeyError, ArithmeticError) as exc:
+                raise FlowFieldError('unbound parallel flow', 'params',
+                                     'Give every {{name}} its value in this Flow; parallel jobs take no -p.') from exc
         except (ValueError, TypeError, KeyError, ArithmeticError, RecursionError) as exc:
             raise ParallelRefused('parallel_invalid_flow', job=raw['id'], detail=feedback(exc)) from None
         if not _TARGET.fullmatch(flow.target) or len(flow.target) > 255:

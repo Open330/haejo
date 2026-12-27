@@ -24,7 +24,7 @@ import sys
 import time
 import uuid
 
-from .provider_result import (CANCELLED_MESSAGE, ProviderAttempt, ProviderError, ProviderResult, ProviderUnavailable,
+from .provider_result import (ABSENT_CODES, CANCELLED_MESSAGE, ModelNotInstalled, ProviderAttempt, ProviderError, ProviderResult, ProviderUnavailable,
                               UNAVAILABLE_REASONS, classify_unavailable)
 from .provider_observation import collecting_provider_calls, record_provider_result
 from .model_budget import ModelCancelled, raise_if_model_cancelled, remaining_model_seconds
@@ -322,6 +322,8 @@ def reach_model(prompt: str, provider: str = "auto",
         if result.status == "timeout":
             raise TimeoutError("model request deadline exceeded")
         if result.status != "ok" or not result.text:
+            if result.error is not None and result.error.code == ModelNotInstalled.__name__:
+                raise ModelNotInstalled(_not_installed(provider))
             raise RuntimeError("model request failed")
         return result.text
     from .helper import InheritedHelperDriver
@@ -332,6 +334,8 @@ def reach_model(prompt: str, provider: str = "auto",
             # The launcher's own error code, never provider text: which of its
             # refusals this was is the only way to tell them apart from here.
             code = getattr(helper, "last_ask_error", None)
+            if code == ModelNotInstalled.__name__:
+                raise ModelNotInstalled(_not_installed(provider))
             code = code if isinstance(code, str) and re.fullmatch(r"[A-Za-z_]{1,40}", code) else "unknown"
             raise RuntimeError(f"런처가 모델 답을 받지 못했습니다 ({code})")
         return text
@@ -362,6 +366,16 @@ MODEL_UNAVAILABLE_ON_WINDOWS = ("model providers are macOS-only for now; on Wind
                                 "(replay, run, batch, or a saved flow's sentence with do); see docs/windows.md")
 
 
+def _command(provider: str) -> str:
+    return _CLI[provider][0] if provider in _CLI else provider
+
+
+def _not_installed(provider) -> str:
+    order = PROVIDER_ORDER if provider in ("auto", None) else (provider,)
+    return ("AI 모델을 부를 명령을 찾지 못했습니다 (찾아본 것: " + ", ".join(map(_command, order))
+            + "). 그중 하나를 설치하고 로그인한 뒤 다시 하세요.")
+
+
 def _ask_model(prompt: str, provider: str = "auto", timeout: int = 420,
                expect_json: bool = False, *, _metadata: dict | None = None) -> str:
     """Reach a model for the one token-spending step.
@@ -370,7 +384,7 @@ def _ask_model(prompt: str, provider: str = "auto", timeout: int = 420,
     the CLI after locally rejecting Muxa's unisolated Global Ask contract;
     Claude uses only its tools-disabled structured adapter. Other CLI providers
     do not yet have an inference-only guarantee. Naming a provider pins it;
-    auto fallback is logged. Muxa route rejection invokes no subprocess/model.
+    auto fallback from an installed command is logged. Muxa route rejection invokes no subprocess/model.
 
     `expect_json` is what makes a broken provider fall through to the next one
     rather than poison the result. An agent CLI can fail while reporting
@@ -384,6 +398,8 @@ def _ask_model(prompt: str, provider: str = "auto", timeout: int = 420,
         # instead of trying, and failing, every provider in turn.
         raise RuntimeError(MODEL_UNAVAILABLE_ON_WINDOWS)
     order = PROVIDER_ORDER if provider in ("auto", None) else (provider,)
+    # What a route reports when its command is not there (or said nothing).
+    absent = ("no answer", *ABSENT_CODES)
     tried = []
     attempts = []
     if _metadata is not None:
@@ -400,7 +416,10 @@ def _ask_model(prompt: str, provider: str = "auto", timeout: int = 420,
             tried.append(f"{name}/remembered: {skipped}")
             attempts.append(_provider_attempt(name, "remembered", "error", time.monotonic(), None, skipped))
             continue
-        if tried:
+        # A command that is not installed is not a provider that failed, nor
+        # one to fall back to.
+        if shutil.which(_command(name)) and any(not entry.endswith(absent) or shutil.which(_command(entry.split("/")[0]))
+               for entry in tried):
             logging.getLogger(__name__).warning(
                 "Model auto fallback to provider=%s after %s", name, "; ".join(tried))
         routes = (("cli-json", _try_cli),) if name == "claude" else (
@@ -478,15 +497,15 @@ def _ask_model(prompt: str, provider: str = "auto", timeout: int = 420,
             tried.append(f"{name}/{how}: no answer")
     if timed_out:
         raise TimeoutError("model request timed out; " + "; ".join(tried))
-    commands = [_CLI[name][0] if name in _CLI else name for name in order]
     # Only when that is all there is to say: a named reason (not signed in, over
     # quota) tells the person more.
-    absent = ("no answer", "FileNotFoundError", "muxa_isolated_ask_unavailable")
     if (all(entry.endswith(absent) for entry in tried)
-            and all(shutil.which(command) is None for command in commands)):
-        raise RuntimeError("AI 모델을 부를 명령을 찾지 못했습니다 (찾아본 것: " + ", ".join(commands)
-                           + "). 그중 하나를 설치하고 로그인한 뒤 다시 하세요.")
-    raise RuntimeError("모델을 호출하지 못했습니다. 시도: " + "; ".join(tried))
+            and all(shutil.which(_command(name)) is None for name in order)):
+        raise ModelNotInstalled(_not_installed(provider))
+    # A command that is not there was not tried in any sense a person knows.
+    real = [entry for entry in tried if not entry.endswith(absent)
+            or (not entry.endswith(ABSENT_CODES) and shutil.which(_command(entry.split("/")[0])))]
+    raise RuntimeError("모델을 호출하지 못했습니다. 시도: " + "; ".join(real or tried))
 
 
 _PROVIDER_TELEMETRY = (
@@ -530,7 +549,12 @@ def _model_result(prompt: str, provider: str, timeout: int,
         # the error without carrying anything a provider printed.
         attempts = str(exc).split("시도: ", 1)[1] if "시도: " in str(exc) else ""
         failed_attempts = metadata.get('attempts') or ()
-        last_code = failed_attempts[-1].error_code if failed_attempts else None
+        # A command that is not installed did not fail; it must not hide that
+        # the one that is installed needs a login.
+        real = [a for a in failed_attempts if not (
+            (a.error_code in ABSENT_CODES or a.status == 'no_answer')
+            and (a.transport == 'muxa' or shutil.which(_command(a.provider)) is None))]
+        last_code = real[-1].error_code if real else None
         # Only our closed unavailable reasons become the logical error code.
         # Unknown exception/provider strings and prior failures do not replace
         # a timeout or a later route's different failure.
@@ -758,10 +782,32 @@ _APP_ALIASES = {
     "할일": "com.apple.reminders", "메시지": "com.apple.MobileSMS",
     "문자": "com.apple.MobileSMS", "사진": "com.apple.Photos",
     "파인더": "com.apple.finder", "탐색기": "com.apple.finder",
-    "텍스트편집기": "com.apple.TextEdit", "safari": "com.apple.Safari",
+    "텍스트편집기": "com.apple.TextEdit", "텍스트 편집기": "com.apple.TextEdit",
+    "시스템설정": "com.apple.systempreferences", "safari": "com.apple.Safari",
     "사파리": "com.apple.Safari", "지도": "com.apple.Maps",
     "연락처": "com.apple.AddressBook", "시스템 설정": "com.apple.systempreferences",
 }
+
+
+# Ordinary nouns too, so they are the app only where the work is placed:
+# "Notes에 적어줘" on a Mac that shows the app as "메모".
+_PLACE_ONLY_ALIASES = {
+    "calculator": "com.apple.calculator", "mail": "com.apple.mail", "calendar": "com.apple.iCal",
+    "notes": "com.apple.Notes", "reminders": "com.apple.reminders", "messages": "com.apple.MobileSMS",
+    "photos": "com.apple.Photos", "finder": "com.apple.finder", "textedit": "com.apple.TextEdit",
+    "maps": "com.apple.Maps", "contacts": "com.apple.AddressBook", "preview": "com.apple.Preview",
+    "미리보기": "com.apple.Preview", "system settings": "com.apple.systempreferences",
+}
+
+
+# "미리 알림" is also what a calendar event has, so with a space it is the app
+# only where something is put into it, and only when no other app is named.
+_REMINDERS_AS_A_PLACE = re.compile(r"미리 알림\s*(?:에|앱)")
+
+# What follows (Korean) or precedes (English) a name that is where the work
+# happens, rather than what it is about: "메모에 터미널 명령어 적어줘".
+_PLACE_AFTER = re.compile(r"\s*(?:에|으?로|앱|창|화면)|\s+(?:app|window)\b")
+_PLACE_BEFORE = re.compile(r"\b(?:in|into|to|from|on|using|with)\s+(?:the\s+)?$")
 
 
 # Windows names its apps by executable. Packaged apps (Calculator, Photos)
@@ -782,27 +828,84 @@ def guess_target(intent: str, driver: Driver) -> str | None:
 
     Only an unambiguous single match counts; anything else goes to the model.
     """
-    said = intent.lower()
-    hits = []
-    # The system names its apps in its own language while people name them in
-    # theirs, so an English-locale Mac never matches "계산기" on its own.
-    for word, bundle in (_WINDOWS_APP_ALIASES if sys.platform == "win32" else _APP_ALIASES).items():
-        if word in said:
-            hits.append(bundle)
-    apps = driver.list_targets()["apps"]
-    for app in apps:
-        for name in (app["displayName"], app["id"]):
-            if name and name.lower() in said:
-                hits.append(app["id"])
-                break
-    unique = sorted(set(hits))
-    if len(unique) != 1:
-        return None
+    app, running = _named_app(intent, driver)
     # Only worth returning if the app can actually be driven right now. The
     # running list is what every driver offers; `_resolve` is the in-process
     # driver's own, and the signed helper's driver has none (2026-10-23:
     # `haejo do --helper` raised AttributeError on a fresh Mac).
-    return unique[0] if unique[0] in {app["id"] for app in apps} else None
+    return app if running else None
+
+
+def closed_app_named(intent: str, driver: Driver, only_as_place: bool = False) -> str | None:
+    """The one app the request names, when it is not running.
+
+    `only_as_place` leaves out a name that may be a plain noun, as in
+    "터미널에 나온 오류 메시지 읽어줘".
+    """
+    app, running = _named_app(intent, driver, only_as_place)
+    return None if running else app
+
+
+def said_as(name: str, said: str) -> str:
+    """How lower-case `said` uses `name`: "place", "mention", or "" for not at all.
+
+    "사파리 말고" rules Safari out, so it does not count as naming it.
+    """
+    use = ""
+    # A whole word: "Gmail에서" and "지메일에서" are a web page, not Mail.
+    before = "(?<![지핫한웹])" if name == "메일" else "(?<![a-z0-9])" if re.match("[a-z0-9]", name, re.I) else ""
+    after_name = "(?![a-z0-9])" if re.search("[a-z0-9]$", name, re.I) else ""
+    for m in re.finditer(before + re.escape(name.lower()) + after_name, said):
+        after = said[m.end():]
+        if re.match(r"\s*(?:앱|창)?\s*말고", after):
+            continue
+        if _PLACE_AFTER.match(after) or _PLACE_BEFORE.search(said[:m.start()]):
+            return "place"
+        use = "mention"
+    return use
+
+
+def places_named(intent: str, driver: Driver) -> dict[str, str]:
+    """Every app the request names as a place, with the name that was said.
+
+    "사파리에서 본 주소를 메모에 적어줘" has two, so neither is the one app.
+    """
+    uses, _ = _app_uses(intent, driver)
+    places = {bundle: said["place"] for bundle, said in uses.items() if "place" in said}
+    return dict(sorted(places.items(), key=lambda item: intent.lower().find(item[1].lower())))
+
+
+def _app_uses(intent: str, driver: Driver) -> tuple[dict[str, dict[str, str]], list]:
+    """How each app is named (see `said_as`), with the first name used so."""
+    said = intent.lower()
+    uses: dict[str, dict[str, str]] = {}
+    # The system names its apps in its own language while people name them in
+    # theirs, so an English-locale Mac never matches "계산기" on its own.
+    names = list((_WINDOWS_APP_ALIASES if sys.platform == "win32" else _APP_ALIASES).items())
+    apps = driver.list_targets()["apps"]
+    names += [(name, app["id"]) for app in apps for name in (app["displayName"], app["id"]) if name]
+    for name, bundle in names:
+        use = said_as(name, said)
+        if use:
+            uses.setdefault(bundle, {}).setdefault(use, name)
+    if sys.platform != "win32":
+        for name, bundle in _PLACE_ONLY_ALIASES.items():
+            if said_as(name, said) == "place":
+                uses.setdefault(bundle, {}).setdefault("place", name)
+    if not uses and sys.platform != "win32" and _REMINDERS_AS_A_PLACE.search(said):
+        uses["com.apple.reminders"] = {"place": "미리 알림"}
+    return uses, apps
+
+
+def _named_app(intent: str, driver: Driver, only_as_place: bool = False) -> tuple[str | None, bool]:
+    uses, apps = _app_uses(intent, driver)
+    named = sorted(uses)
+    if len(named) > 1 or only_as_place:
+        # Two names, one of them only the subject: the place is the app.
+        named = [bundle for bundle in named if "place" in uses[bundle]]
+    if len(named) != 1:
+        return None, False
+    return named[0], named[0] in {app["id"] for app in apps}
 
 
 def pick_target(intent: str, driver: Driver, provider: str = "auto") -> str:

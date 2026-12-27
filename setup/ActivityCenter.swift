@@ -85,6 +85,8 @@ struct ActivityRecord: Equatable {
     // Macs in November 2026 were sends and saves that had worked).
     var delivered: Bool { (exitCode.map { $0 != 0 } ?? false) && ["commit_unverified", "postcondition_timeout"].contains(error) }
     var failed: Bool { (exitCode.map { $0 != 0 } ?? false) && !delivered }
+    /// What to explain: the recorded code, or that none was, unless a failed step below says it.
+    var reason: String { !error.isEmpty ? error : failed && !steps.contains { $0.outcome == "실패" } ? "unknown_failure" : "" }
     var status: String { !complete ? "완료 확인 없음" : delivered ? "실행함 · 결과 미확인" : failed ? "실패" : "완료" }
     var title: String {
         ["first-run":"첫 작업", "observe":"앱 관찰", "run":"워크플로 실행", "replay":"워크플로 재사용",
@@ -430,7 +432,7 @@ private func activityErrorMessage(_ code: String) -> String {
      "credential_arguments_invalid":"설정에 필요한 항목을 확인하세요.",
      "vault_provider_invalid":"Vault 서버 주소와 실행·세션 파일의 절대 경로를 확인하세요.",
      "new_window_not_unique":"새 문서 창을 하나로 확인하지 못했어요.",
-     "helper_unavailable":"앱 조작 연결을 사용할 수 없어요. 설정의 ‘Mac 권한·에이전트’에서 확인하세요.",
+     "helper_unavailable":"앱 조작 연결을 사용할 수 없어요. 설정의 ‘권한·에이전트 연결’에서 확인하세요.",
      "target_not_found":"대상 앱을 찾지 못했어요.", "no_window_content":"아직 열린 창이 없어요.",
      "observation_unavailable":"앱 상태를 읽지 못했어요.", "aborted_by_user":"사용자가 작업을 중단했어요.",
      "new_document_not_empty":"새 문서가 비어 있지 않아 입력을 멈췄어요.",
@@ -481,22 +483,68 @@ private func activityErrorMessage(_ code: String) -> String {
      "new_document_focus_not_verified":"새 문서를 앞으로 가져오지 못해 입력하지 않았어요.",
      "first_run_contract_refused":"첫 작업이 안전 확인을 통과하지 못해 입력하지 않았어요.",
      "new_text_area_not_unique":"새 문서의 입력 위치를 하나로 정하지 못해 입력하지 않았어요.",
-     "invalid_action":"이 방식으로는 실행할 수 없는 단계가 있어 시작하지 않았어요. Flow를 고쳐야 해요.",
-     "invalid_wait":"이 방식으로는 실행할 수 없는 단계가 있어 시작하지 않았어요. Flow를 고쳐야 해요.",
-     "visual_scope_required":"이 방식으로는 실행할 수 없는 단계가 있어 시작하지 않았어요. Flow를 고쳐야 해요.",
-     "drag_unavailable":"이 방식으로는 실행할 수 없는 단계가 있어 시작하지 않았어요. Flow를 고쳐야 해요.",
-     "explicit_opening_contract_required":"이 방식으로는 실행할 수 없는 단계가 있어 시작하지 않았어요. Flow를 고쳐야 해요.",
-     "upload_contract_required":"이 방식으로는 실행할 수 없는 단계가 있어 시작하지 않았어요. Flow를 고쳐야 해요.",
-     "attach_contract_required":"이 방식으로는 실행할 수 없는 단계가 있어 시작하지 않았어요. Flow를 고쳐야 해요.",
-     "window_preparation_contract_required":"이 방식으로는 실행할 수 없는 단계가 있어 시작하지 않았어요. Flow를 고쳐야 해요.",
-     "focused_document_guard_unavailable":"이 방식으로는 실행할 수 없는 단계가 있어 시작하지 않았어요. Flow를 고쳐야 해요.",
-     "navigation_contract_required":"이 방식으로는 실행할 수 없는 단계가 있어 시작하지 않았어요. Flow를 고쳐야 해요.",
-     "composed_text_aims":"이 방식으로는 실행할 수 없는 단계가 있어 시작하지 않았어요. Flow를 고쳐야 해요.",
-     "decision_drives_consent":"이 방식으로는 실행할 수 없는 단계가 있어 시작하지 않았어요. Flow를 고쳐야 해요.",
-     "unverifiable_input_step":"결과를 확인할 방법이 없는 입력 단계가 있어 시작하지 않았어요. Flow를 고쳐야 해요.",
-     "selection_label_required":"고를 항목이 적히지 않은 단계가 있어 시작하지 않았어요. Flow를 고쳐야 해요.",
+     "invalid_action":"이 방식으로는 실행할 수 없는 단계가 있어 멈췄어요. Flow를 고쳐야 해요.",
+     "invalid_wait":"이 방식으로는 실행할 수 없는 단계가 있어 멈췄어요. Flow를 고쳐야 해요.",
+     "visual_scope_required":"이 방식으로는 실행할 수 없는 단계가 있어 멈췄어요. Flow를 고쳐야 해요.",
+     "drag_unavailable":"이 방식으로는 실행할 수 없는 단계가 있어 멈췄어요. Flow를 고쳐야 해요.",
+     "explicit_opening_contract_required":"이 방식으로는 실행할 수 없는 단계가 있어 멈췄어요. Flow를 고쳐야 해요.",
+     "upload_contract_required":"이 방식으로는 실행할 수 없는 단계가 있어 멈췄어요. Flow를 고쳐야 해요.",
+     "attach_contract_required":"이 방식으로는 실행할 수 없는 단계가 있어 멈췄어요. Flow를 고쳐야 해요.",
+     "window_preparation_contract_required":"이 방식으로는 실행할 수 없는 단계가 있어 멈췄어요. Flow를 고쳐야 해요.",
+     "focused_document_guard_unavailable":"이 방식으로는 실행할 수 없는 단계가 있어 멈췄어요. Flow를 고쳐야 해요.",
+     "navigation_contract_required":"이 방식으로는 실행할 수 없는 단계가 있어 멈췄어요. Flow를 고쳐야 해요.",
+     "composed_text_aims":"이 방식으로는 실행할 수 없는 단계가 있어 멈췄어요. Flow를 고쳐야 해요.",
+     "decision_drives_consent":"이 방식으로는 실행할 수 없는 단계가 있어 멈췄어요. Flow를 고쳐야 해요.",
+     "unverifiable_input_step":"결과를 확인할 방법이 없는 입력 단계가 있어 멈췄어요. Flow를 고쳐야 해요.",
+     "selection_label_required":"고를 항목이 적히지 않은 단계가 있어 멈췄어요. Flow를 고쳐야 해요.",
+     "invalid_arguments":"명령에 없는 옵션이 있거나 값이 빠져 시작하지 않았어요.",
      "unsupported_schema":"이 버전이 읽을 수 없는 Flow 형식이라 시작하지 않았어요.",
-     "unknown_failure":"작업이 실패했어요. 원인 코드는 기록되지 않았어요."][code] ?? ("오류 코드: " + String(code.prefix(120)))
+     "invalid_bundle_id":"앱을 번들 ID로 지정하지 않아 찾지 못했어요.",
+     "application_not_installed":"설치된 앱에서 찾지 못했어요.",
+     "model_not_installed":"이 Mac에서 부를 수 있는 AI(Claude Code·Codex 등)를 찾지 못했어요.",
+     "screen_capture_permission_missing":"화면을 볼 권한이 없어 읽지 못했어요. 설정의 ‘권한·에이전트 연결’에서 확인하세요.",
+     "launch_timeout":"앱을 여는 데 시간이 오래 걸려 기다리기를 멈췄어요. 앱이 열렸는지 확인하세요.",
+     "activation_not_observed":"앱이 맨 앞으로 나온 것을 확인하지 못했어요.",
+     "presentation_identity_changed":"앱을 앞으로 가져오는 중에 앱이 바뀌어 멈췄어요.",
+     "window_match_none":"조건에 맞는 창을 찾지 못해 실행하지 않았어요.",
+     "window_match_ambiguous":"조건에 맞는 창이 여러 개라 실행하지 않았어요.",
+     "window_match_paused_too_long":"창을 찾는 중에 오래 멈춰 있어 실행하지 않았어요.",
+     "until_timeout":"기다린 내용이 시간 안에 화면에 나타나지 않았어요.",
+     "action_unverified":"동작은 보냈지만 결과를 확인하지 못했어요. 화면을 확인하세요.",
+     "postcondition_already_true":"기대한 결과가 이미 화면에 있어 다시 실행하지 않았어요.",
+     "open_failed":"페이지를 여는 중 오류가 났어요. 열렸는지는 확인하지 못했어요.",
+     "invalid_url":"주소 형식이 맞지 않아 열지 않았어요. http나 https로 시작하는 주소가 필요해요.",
+     "unknown_flow":"그 이름으로 저장된 Flow가 없어요.",
+     "observation_failed":"앱 화면을 읽지 못했어요.",
+     "visual_read_failed":"화면 이미지에서 내용을 읽지 못했어요.",
+     "menu_read_timeout":"메뉴를 시간 안에 읽지 못해 실행하지 않았어요.",
+     "menu_state_unavailable":"메뉴를 누를 수 있는 상태인지 읽지 못해 실행하지 않았어요.",
+     "web_runtime_missing":"웹 작업에 필요한 Playwright가 설치되어 있지 않아 실행하지 않았어요.",
+     "input_deadline_expired":"입력하기 전에 제한 시간이 지나 실행하지 않았어요.",
+     "window_scope_changed":"작업할 창이 바뀌어 실행하지 않았어요.",
+     "window_scope_unavailable":"작업할 창을 지정하지 못해 실행하지 않았어요.",
+     "window_input_unavailable":"이 창에는 입력할 수 없어 실행하지 않았어요.",
+     "save_panel_unavailable":"저장 창을 확인할 수 없어 실행하지 않았어요.",
+     "input_cancelled_or_expired":"입력이 취소되었거나 제한 시간이 지나 실행하지 않았어요.",
+     "contract_effect_mismatch":"화면에서 확인한 동작의 효과가 Flow에 적힌 것과 달라 실행하지 않았어요.",
+     "unverifiable_action":"결과를 확인할 방법이 없는 단계라 실행하지 않았어요.",
+     "app_not_named":"어느 앱에서 할 일인지 알 수 없어 시작하지 않았어요. 앱 이름을 같이 말해 주세요.",
+     "several_apps_named":"앱을 둘 이상 말해 어디에서 할지 정하지 못했어요. 한 번에 한 앱씩 부탁하세요.",
+     "request_not_understood":"부탁한 말을 어떤 작업으로 할지 정하지 못해 멈췄어요.",
+     "request_incomplete":"부탁한 말에 빠진 내용이 있어 시작하지 않았어요.",
+     "request_failed":"부탁한 일을 끝내지 못했어요. 화면을 확인하세요.",
+     "no_next_step":"AI의 답을 받지 못했거나 다음에 할 일을 정하지 못해 멈췄어요.",
+     "needs_foreground":"앱이 맨 앞에 있어야 하는 단계라 멈췄어요. 앱을 앞으로 가져온 뒤 다시 부탁하세요.",
+     "needs_pointer":"마우스 포인터를 움직여야 하는 단계라 하지 않았어요.",
+     "model_timeout":"AI의 답을 기다리다 시간이 지나 멈췄어요.",
+     "deadline_exceeded":"정해 둔 작업 시간이 지나 멈췄어요.",
+     "screen_limit":"정해 둔 화면 수까지 살펴봤지만 끝내지 못했어요.",
+     "candidate_budget_overflow":"화면에 살펴볼 항목이 너무 많아 다 보지 못하고 멈췄어요.",
+     "context_budget_overflow":"화면에 살펴볼 항목이 너무 많아 다 보지 못하고 멈췄어요.",
+     "context_page_limit":"화면에 살펴볼 항목이 너무 많아 다 보지 못하고 멈췄어요.",
+     "candidate_page_limit":"화면에 살펴볼 항목이 너무 많아 다 보지 못하고 멈췄어요.",
+     "cancelled":"취소 요청을 받아 멈췄어요.",
+     "unknown_failure":"작업이 실패했어요. 원인 코드는 기록되지 않았어요."][code] ?? ("작업을 마치지 못했어요. 오류 코드: " + String(code.prefix(120)))
 }
 
 private func activityLabel(_ text: String, _ size: CGFloat = 13, _ weight: NSFont.Weight = .regular, secondary: Bool = false) -> NSTextField {
@@ -506,6 +554,21 @@ private func activityLabel(_ text: String, _ size: CGFloat = 13, _ weight: NSFon
     field.setContentCompressionResistancePriority(.required, for:.vertical)
     field.setContentCompressionResistancePriority(.defaultLow, for:.horizontal)
     return field
+}
+
+/// A list row whose coloured status turns white on the selection colour:
+/// red or green words on the blue of a selected row cannot be read.
+final class ActivityRowCell: NSTableCellView {
+    let mark: NSTextField
+    private let markColor: NSColor?
+    init(mark: NSTextField) {
+        self.mark = mark; markColor = mark.textColor
+        super.init(frame: .zero)
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    override var backgroundStyle: NSView.BackgroundStyle {
+        didSet { mark.textColor = backgroundStyle == .emphasized ? .alternateSelectedControlTextColor : markColor }
+    }
 }
 
 final class ActivityCenter: NSWindowController, NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate, NSSplitViewDelegate {
@@ -958,11 +1021,11 @@ final class ActivityCenter: NSWindowController, NSWindowDelegate, NSTableViewDat
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard filtered.indices.contains(row) else { return nil }
         let r = filtered[row]
-        let cell = NSTableCellView()
         let title = activityLabel(r.title,13,.semibold)
         let subtitle = activityLabel(r.isTask ? "작업 · 호출 \(r.records.count)회 · \(r.appNames) · \(dateFormatter.string(from:r.latest))" : "\(r.appNames) · \(dateFormatter.string(from:r.latest))",11,secondary:true)
         let mark = activityLabel(r.status,11,.semibold)
         mark.textColor = r.failed ? .systemRed : r.status == "실행함 · 결과 미확인" ? .systemOrange : r.status == "진행 중" ? .controlAccentColor : r.status == "기록만 있음" ? .secondaryLabelColor : r.complete ? .systemGreen : .secondaryLabelColor
+        let cell = ActivityRowCell(mark: mark)
         title.maximumNumberOfLines = 1; subtitle.maximumNumberOfLines = 1
         title.lineBreakMode = .byTruncatingTail; subtitle.lineBreakMode = .byTruncatingTail
         for v in [title,subtitle,mark] { cell.addSubview(v); v.translatesAutoresizingMaskIntoConstraints = false }
@@ -994,7 +1057,7 @@ final class ActivityCenter: NSWindowController, NSWindowDelegate, NSTableViewDat
         detail.addArrangedSubview(activityLabel(metrics,12,secondary:true))
         if r.foreground == true { detail.addArrangedSubview(activityLabel("결과 문서를 앞으로 표시했어요.",12,.medium)) }
         if r.foreground == false { detail.addArrangedSubview(activityLabel(r.presentationSkipped ? "설정에 따라 백그라운드로 완료했어요." : "결과 화면 표시를 확인하지 못했어요.",12,secondary:true)) }
-        if !r.error.isEmpty { detail.addArrangedSubview(activityLabel(activityErrorMessage(r.error),12)) }
+        if !r.reason.isEmpty { detail.addArrangedSubview(activityLabel(activityErrorMessage(r.reason),12)) }
         if r.truncated || r.damaged { detail.addArrangedSubview(activityLabel(r.truncated ? "용량 제한으로 일부 접근 기록이 생략됐습니다." : "일부 기록이 손상되어 읽을 수 없습니다.",12,secondary:true)) }
         let divider = NSBox(); divider.boxType = .separator; detail.addArrangedSubview(divider)
         if r.steps.isEmpty { detail.addArrangedSubview(activityLabel("세부 접근 내역이 없는 실행입니다.",12,secondary:true)) }
@@ -1043,7 +1106,7 @@ final class ActivityCenter: NSWindowController, NSWindowDelegate, NSTableViewDat
             var metrics = dateFormatter.string(from:r.started) + String(format:" · %.2f초 · 동작 %d회",r.elapsed/1000,r.steps.filter { $0.operation == "act" }.count)
             if let calls = r.modelCalls { metrics += " · 모델 호출 \(calls)회" }
             detail.addArrangedSubview(activityLabel(metrics,11,secondary:true))
-            if !r.error.isEmpty { detail.addArrangedSubview(activityLabel(activityErrorMessage(r.error),12)) }
+            if !r.reason.isEmpty { detail.addArrangedSubview(activityLabel(activityErrorMessage(r.reason),12)) }
             if r.truncated || r.damaged { detail.addArrangedSubview(activityLabel(r.truncated ? "용량 제한으로 일부 접근 기록이 생략됐습니다." : "일부 기록이 손상되어 읽을 수 없습니다.",12,secondary:true)) }
             addSteps(r, limit:ActivityCenter.taskStepLimit)
         }
@@ -1829,6 +1892,11 @@ private func flowErrorMessage(_ code: String, _ detail: String = "") -> String {
      "legacy_schema":"이전 형식(schema 1)의 Flow예요. 변환한 뒤 사용할 수 있어요.",
      "corrupt_flow":"Flow 파일이 손상되어 읽을 수 없어요.",
      "library_unavailable":"Flow 보관함을 읽지 못했어요.",
+     "flow_changed":"그사이 Flow가 다른 곳에서 바뀌어 저장하지 않았어요. 새로고침한 뒤 다시 고쳐 주세요.",
+     "invalid_flow_digest":"Flow의 현재 상태를 확인하지 못해 저장하지 않았어요. 새로고침한 뒤 다시 고쳐 주세요.",
+     "flow_too_large":"Flow 파일이 너무 커서 읽지 않았어요(최대 4MB).",
+     "file_unavailable":"선택한 파일을 읽지 못했어요. 파일 위치와 권한을 확인하세요.",
+     "invalid_arguments":"바꿀 내용이 없거나 형식이 맞지 않아 저장하지 않았어요.",
      "runtime_unavailable":"Haejo 실행 파일을 찾지 못했어요. 앱을 다시 설치해 주세요."][code]
     return known ?? ("오류 코드: " + String(code.prefix(80)) + (detail.isEmpty ? "" : " · " + String(detail.prefix(160))))
 }
@@ -2176,11 +2244,12 @@ final class FlowLibraryPage: NSObject, NSTableViewDataSource, NSTableViewDelegat
     func numberOfRows(in tableView: NSTableView) -> Int { filtered.count }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard filtered.indices.contains(row) else { return nil }
-        let f = filtered[row], cell = NSTableCellView()
+        let f = filtered[row]
         let title = activityLabel(f.name, 13, .semibold)
         let subtitle = activityLabel(f.ok ? "\(f.appName) · \(f.stepCount)단계" + (f.source == "user" ? "" : " · 기본 제공") : flowErrorMessage(f.error), 11, secondary:true)
         let mark = activityLabel(!f.ok ? "읽을 수 없음" : f.consequential > 0 ? "확인 \(f.consequential)" : "", 11, .semibold)
         mark.textColor = f.ok ? .systemOrange : .systemRed
+        let cell = ActivityRowCell(mark: mark)
         for v in [title,subtitle] { v.maximumNumberOfLines = 1; v.lineBreakMode = .byTruncatingTail }
         for v in [title,subtitle,mark] { cell.addSubview(v); v.translatesAutoresizingMaskIntoConstraints = false }
         cell.textField = title

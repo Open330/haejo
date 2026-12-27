@@ -227,6 +227,20 @@ def command_help(command, args):
     return text if text is not None else _listed_usage(command)
 
 
+_RUN_OPTIONS_HELP = (
+    '  -p, --param name=value   an input of the recipe; repeat for each\n'
+    '  --yes, -y                answer yes to steps that ask first\n'
+    '  --document PATH          stay in one TextEdit document; --window-id ID or --window-match url=...|title=...\n'
+    '                           stays in one window; --all-windows, the default, limits neither\n'
+    '  --provider NAME          model for --think\n'
+    '  --trace out.json, --timings, --json   record a trace, time the run, JSON for connection errors\n'
+    '  --journal-dir PATH       refuse duplicate input after a restart\n'
+    '  --repair-packet PATH     write what a repair needs; --auto-repair codex|claude [--max-repairs 1..10]\n'
+    '                           [--repair-timeout 1..120] repairs selectors\n'
+    '  --no-indicator           do not outline the window; --approval ap_... while menu approval is on'
+)
+
+
 def _specific_help(command, args):
     if command == "doctor":
         return (
@@ -237,6 +251,58 @@ def _specific_help(command, args):
             "--json also checks without opening settings and emits one JSON object.\n"
             "Exit codes: 0 ready, 1 required check failed, 2 usage/platform, 3 sandboxed.\n"
             "For the optional Playwright/Chromium runtime, use haejo web status --json."
+        )
+    if command == "do":
+        return (
+            'usage: haejo do "<request>" [--helper] [--yes] [options]\n'
+            'Quote the request. A known recipe runs without a model; otherwise a model reads the request and the screen.\n'
+            '  --helper          use the signed helper that holds the Mac permissions\n'
+            '  --yes, -y         answer yes to steps that ask first (saving, sending)\n'
+            '  --strict          only phrasings Haejo already knows; never ask a model to read the request\n'
+            '  --learn           author a recipe for an unknown task (uses a model)\n'
+            '  --think [N]       let a run ask a model when the screen disagrees, at most N times; 0 = never.\n'
+            '                    Unset: 0 for built-in recipes, 1 for ones promoted from a walk\n'
+            '  --provider auto|claude|codex|gemini|opencode|cxweb   which model to use\n'
+            '  --max-screens N   most screens to work through for a task without a recipe (default 8)\n'
+            '  --max-pages N     most parts of one long screen to show the model (default 8)\n'
+            '  --prompt-budget N size of one screen question to the model (default 16000)\n'
+            '  --general-timeout SECONDS   stop such a task after this long (default: no limit)\n'
+            '  --trace run.json  record a reproducible trace\n'
+            '  --no-indicator    do not outline the window being used\n'
+            '  --journal-dir /absolute/private/run   refuse duplicate input after a restart (macOS)\n'
+            '  --json, --approval ap_…   only while approval in the menu app is on'
+        )
+    if command == "compile":
+        return (
+            'usage: haejo compile "<request>" [-o flow.json] [--provider NAME] [--repair-rounds N] [--verify | --verify-rounds N]\n'
+            'Ask a model to write a recipe and save it. No app is operated unless --verify is given.\n'
+            '  -o flow.json        write here instead of the saved flows\n'
+            '  --provider auto|claude|codex|gemini|opencode|cxweb   which model to use\n'
+            '                      (--compile-engine and --engine are the same option)\n'
+            '  --repair-rounds N   ask the model again about an invalid recipe, at most N times (default 1)\n'
+            '  --verify            run the recipe and return a failure to the model; this operates the app\n'
+            '  --verify-rounds N   the same, at most N times; not with --repair-rounds\n'
+            '  --helper            use the signed helper that holds the Mac permissions'
+        )
+    if command == "parameterize":
+        return (
+            'usage: haejo parameterize <flow.json | name> -p 12=a -p 34=b [--digits] [--derived NAME=FORMULA] [-o out.json]\n'
+            'Turn values written in a recipe into inputs. No model, app or screen is used.\n'
+            '  -p VALUE=NAME       this value in the recipe becomes the input NAME\n'
+            '  --digits            a number typed key by key becomes one input\n'
+            '  --derived NAME=FORMULA   work NAME out from the inputs, e.g. --derived \'result={{a}} * {{b}}\'\n'
+            '  -o out.json         write here instead of the saved flows'
+        )
+    if command == "replay":
+        return (
+            'usage: haejo replay <name> [-p a=12 -p b=34] [--helper] [--yes] [options]\n'
+            '  names: haejo list · inputs and steps: haejo show <name>\n'
+            + _RUN_OPTIONS_HELP +
+            '\n  --receipt /absolute/private/new.json\n'
+            '  --think N lets a step that declared a surprise ask a model N times; unset, a recipe promoted\n'
+            '  from a walk may ask once, a written one never\n'
+            '  --receipt also writes one content-free outcome with the recipe\'s identity to a new file in an\n'
+            '  owner-only folder. Once, as two words (not --receipt=), and not with --flow-sha256 or auto-repair'
         )
     if command == "show":
         return (
@@ -269,9 +335,12 @@ def _specific_help(command, args):
             "usage: haejo observe <bundle-id> --helper [--json] "
             "[--all-windows | --document /absolute/path] [--reveal TEXT] "
             "[--overview | --region NAME] "
-            "[--until TEXT | --until-text TEXT | --until-gone TEXT] [--timeout SECONDS]\n"
+            "[--window-id ID | --window-match title=TEXT] [--window-identity] "
+            "[--until '<postcondition JSON>' | --until-text TEXT | --until-gone TEXT] [--timeout SECONDS]\n"
             "Example: haejo observe com.apple.calculator --helper\n"
             "Read current accessibility selectors. --json includes capabilities.\n"
+            "--window-id (from haejo windows) or --window-match reads one window; "
+            "with --json, --window-identity adds which process and window was read (not with --until...).\n"
             "Use --document to pin a TextEdit document; session reuses the connection."
         )
     if command == 'parallel':
@@ -300,6 +369,8 @@ def _specific_help(command, args):
         text = (
             "usage: haejo run <flow.json> --helper [-p key=value] [--think N] [--timings] "
             "[--document /absolute/path] [--repair-packet /absolute/new.json] [--journal-dir /absolute/private/run] [--yes] [--auto-repair codex|claude] [--max-repairs 1..10] [--repair-timeout 1..120]\n"
+            + _RUN_OPTIONS_HELP + "\n"
+            "  --flow-sha256 DIGEST [--receipt /absolute/private/new.json]   run only this exact file; write one outcome\n"
             "--strict-params requires --flow-sha256; accept each declared writable input once, without auto-repair.\n"
             "Observe first; author a Flow using current selectors and result checks.\n"
             "Plain flows use no model judgment. --timings writes durations to stderr.\n"

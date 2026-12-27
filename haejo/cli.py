@@ -202,6 +202,9 @@ def _confirmer(argv):
     return ask
 
 
+_PROVIDERS = ("auto", "claude", "codex", "gemini", "opencode", "cxweb")
+
+
 def _provider_from(argv):
     """Keep provider configuration out of the user's task text."""
     provider, rest, seen = "auto", [], False
@@ -219,7 +222,7 @@ def _provider_from(argv):
                 provider = argv[i]
             else:
                 provider = token.split("=", 1)[1]
-            if provider not in ("auto", "claude", "codex", "gemini", "opencode", "cxweb"):
+            if provider not in _PROVIDERS:
                 raise ValueError(f"unsupported provider: {provider!r}")
         else:
             rest.append(token)
@@ -900,6 +903,58 @@ _NAMED_RECEIPT_USAGE = ('invalid_run_receipt: use replay <name> --receipt /absol
 
 
 _STRICT_PARAM_OPTION = '--strict-params'
+# `--json` shapes the errors main() writes for a refused task or a failed connection.
+_RUN_FLAGS = ('--helper', '--yes', '-y', '--json', '--timings', '--all-windows', '--no-indicator')
+_RUN_VALUES = ('--document', '--window-id', '--window-match', '--approval', '--repair-packet', '--trace',
+               '--provider', '--auto-repair', '--max-repairs', '--repair-timeout', '--receipt',
+               '--journal-dir', '-p', '--param')
+# Read by `run` alone; `replay` ignored them, so a pinned digest was never checked.
+_FILE_RUN_FLAGS, _FILE_RUN_VALUES = (_STRICT_PARAM_OPTION,), ('--flow-sha256',)
+
+
+def _run_option_problem(command, args):
+    """Why `run`/`replay` cannot take these words, or None.
+
+    An unknown option was ignored and the recipe ran anyway: `--docment X`
+    lost the document it was meant to stay in, `--think=0` still asked a model.
+    Values are never repeated in the answer.
+    """
+    file_run = command == 'run'
+    flags = _RUN_FLAGS + (_FILE_RUN_FLAGS if file_run else ())
+    values = _RUN_VALUES + (_FILE_RUN_VALUES if file_run else ())
+    i = 0
+    while i < len(args):
+        word = args[i]
+        if word in ('-p', '--param'):
+            name, equals, _ = (args[i + 1] if i + 1 < len(args) else '').partition('=')
+            if not name or not equals:
+                return f'{word} needs name=value'
+        if word in values:
+            i += 2
+            continue
+        if word == '--think':
+            i += 2 if i + 1 < len(args) and args[i + 1].isdigit() else 1
+            continue
+        if (word not in flags and not word.startswith('--provider=')      # _provider_from takes both forms
+                and re.fullmatch(r'--?[A-Za-z][\w-]*(=.*)?', word, re.S)):
+            name = word.partition('=')[0]
+            if name in values + flags + ('--think',):
+                return f'{name} takes no "="; write its value as the next word'
+            return f'unknown option {name}'
+        i += 1
+    return None
+
+
+def _refuse_run_options(command, args):
+    problem = _run_option_problem(command, args)
+    if problem is None:
+        return False
+    from .access_log import record_failure
+    record_failure('invalid_arguments', 'load')
+    print(f'invalid_arguments: {problem}; nothing was run. See haejo {command} --help', file=sys.stderr)
+    return True
+
+
 _STRICT_RUN_VALUE_OPTIONS = (frozenset(_RECEIPT_OPERAND_OPTIONS) - {'--think'}) | {
     '--flow-sha256', '--receipt', '--provider',
 }
@@ -995,6 +1050,8 @@ def _replay_with_receipt(original, rest, params):
     path = _named_receipt_operand(original)
     if path is None or _named_receipt_operand(rest) != path or rest[0].startswith('-'):
         print(_NAMED_RECEIPT_USAGE, file=sys.stderr)
+        return 2
+    if _refuse_run_options('replay', original):
         return 2
     index = rest.index('--receipt')
     from .execution_summary import ReviewedRunReceipt
@@ -1315,6 +1372,7 @@ def _dispatch_command(cmd, rest):
             except (HelperUnavailable, OSError, ValueError) as exc:
                 if isinstance(exc, HelperLeaseRefused):
                     raise
+                _record_reason('helper_unavailable', 'helper')
                 print(json.dumps({'type': 'error', 'error': 'helper_unavailable', 'effect': 'not_started',
                                   'hint': 'haejo doctor --check'}))
                 return 1
@@ -1432,12 +1490,16 @@ def _dispatch_command(cmd, rest):
         if "--json" in rest:
             report = onboard.status()
             print(json.dumps(report, ensure_ascii=False))
+            if not report["ok"]:
+                _record_reason(_not_ready(report), "permission")
             return 0 if report["ok"] else 1
         if "--check" not in rest:
             from .legacy_data import migrate_legacy_data
             for old, new in migrate_legacy_data():
                 print(f"Tacto 데이터를 옮겼습니다: {old} -> {new}")
         ok = onboard.run(interactive="--check" not in rest)
+        if not ok:
+            _record_reason(_not_ready(onboard.status()), "permission")
         return 0 if ok else 1
 
     if cmd == "eval":
@@ -1505,6 +1567,10 @@ def _dispatch_command(cmd, rest):
                  " [--overview | --region NAME]"
                  " [--reveal <exact label>]... [--until '<postcondition JSON>' | --until-text TEXT"
                  " | --until-gone TEXT] [--timeout SECONDS]")
+
+        def refuse(reason):
+            print(f"observe: {reason}; nothing was read\n{usage}")
+            return 2
         structured = "--json" in rest
         until = None
         until_options = [flag for flag in ("--until", "--until-text", "--until-gone", "--timeout") if flag in rest]
@@ -1515,12 +1581,13 @@ def _dispatch_command(cmd, rest):
             for flag in until_options:
                 k = rest.index(flag)
                 if rest.count(flag) != 1 or k + 1 >= len(rest):
-                    print(usage); return 2
+                    return refuse(f"give {flag} once, followed by its value")
                 values[flag] = rest[k + 1]
                 rest = rest[:k] + rest[k + 2:]
             kinds = [flag for flag in ("--until", "--until-text", "--until-gone") if flag in values]
             if len(kinds) != 1:
-                print(usage); return 2
+                return refuse("use one of --until, --until-text or --until-gone"
+                              + ("" if kinds else "; --timeout only limits such a wait"))
             try:
                 timeout_s = float(values.get("--timeout", "10"))
                 import math as _math
@@ -1564,7 +1631,7 @@ def _dispatch_command(cmd, rest):
                 except (ValueError, TypeError, KeyError) as error:
                     print("invalid_until: " + feedback(error).replace("steps[0].", "")); return 2
             if "--document" in rest or "--reveal" in rest:
-                print(usage); return 2
+                return refuse("a wait cannot be combined with --document or --reveal")
         from .window_scope import take_window_arg, bind_window
         try:rest,window_id=take_window_arg(rest)
         except ValueError as error:print(str(error));return 2
@@ -1575,45 +1642,49 @@ def _dispatch_command(cmd, rest):
             # Each one an exact name to look for past the per-container cap.
             k = rest.index("--reveal")
             if k + 1 >= len(rest):
-                print(usage)
-                return 2
+                return refuse("--reveal needs the exact label to look for")
             reveal.append(rest[k + 1])
             rest = rest[:k] + rest[k + 2:]
         from .protocol import reveal_problem
-        if reveal and (reveal_problem(reveal) or "--document" in rest):
-            print(usage)
-            return 2
+        if reveal and "--document" in rest:
+            return refuse("--reveal cannot be combined with --document")
+        if reveal and reveal_problem(reveal):
+            return refuse("--reveal: " + reveal_problem(reveal))
         if rest.count("--json") > 1:
-            print(usage)
-            return 2
+            return refuse("give --json once")
         document = None
         if "--document" in rest:
             k = rest.index("--document")
-            if rest.count("--document") != 1 or k + 1 >= len(rest) or "--all-windows" in rest:
-                print(usage)
-                return 2
+            if rest.count("--document") != 1 or k + 1 >= len(rest):
+                return refuse("give --document once, followed by its path")
+            if "--all-windows" in rest:
+                return refuse("use either --document or --all-windows")
             document = rest[k + 1]
             rest = rest[:k] + rest[k + 2:]
             if not document.startswith("/"):
-                print(usage)
-                return 2
+                return refuse("--document needs an absolute path, starting with /")
         overview = "--overview" in rest
         region_name = None
         if "--region" in rest:
             k = rest.index("--region")
-            if (overview or rest.count("--region") != 1 or k + 1 >= len(rest)
+            if overview:
+                return refuse("use either --overview or --region")
+            if (rest.count("--region") != 1 or k + 1 >= len(rest)
                     or not rest[k + 1].strip() or rest[k + 1].startswith("-")):
-                print(usage)
-                return 2
+                return refuse("give --region once, followed by a region name from --overview")
             region_name = rest[k + 1]
             rest = rest[:k] + rest[k + 2:]
-        if rest.count("--overview") > 1 or (identities and (overview or region_name is not None)):
-            print(usage)
-            return 2
+        if rest.count("--overview") > 1:
+            return refuse("give --overview once")
+        if identities and (overview or region_name is not None):
+            return refuse("--window-identity cannot be combined with --overview or --region")
         targets = [value for value in rest if value not in ("--helper", "--all-windows", "--json", "--overview")]
-        if len(targets) != 1 or targets[0].startswith("-"):
-            print(usage)
-            return 2
+        for word in targets:
+            if word.startswith("-"):
+                return refuse(f"unknown option {word.partition('=')[0]}"
+                              + (" (options and values are separate words)" if "=" in word else ""))
+        if len(targets) != 1:
+            return refuse("name one app" if not targets else "name only one app; quote a value that has spaces")
         if document is not None and targets[0]!='com.apple.TextEdit':
             print('document_scope_unavailable: --document requires com.apple.TextEdit')
             return 2
@@ -1622,11 +1693,15 @@ def _dispatch_command(cmd, rest):
         driver=_make_driver(rest)
         if window_id is not None:
             problem=bind_window(driver,targets[0],window_id)
-            if problem is not None:print(json.dumps(problem));return 1
+            if problem is not None:
+                _record_reason(problem.get('error'), 'select_window', targets[0])
+                print(json.dumps(problem));return 1
             from .window_scope import tab_note
             note=tab_note(driver)
             if note:print(note,file=sys.stderr)
         if until is not None:
+            if identities:
+                print('--window-identity is not reported with --until', file=sys.stderr)
             import time as _time
             started = _time.monotonic()
             import inspect
@@ -1638,6 +1713,7 @@ def _dispatch_command(cmd, rest):
                 o = {"type": "error", "error": "until_timeout", "effect": "not_started", "waited_s": waited,
                      "detail": f"{timeout_s:g}초 안에 조건이 화면에 나타나지 않았습니다",
                      **({"tree": last["tree"]} if structured and isinstance(last.get("tree"), str) else {})}
+                _record_reason("until_timeout", "observe", targets[0])
                 if not structured and isinstance(last.get("tree"), str):
                     print(f"until_timeout: {o['detail']} (waited {waited}s) — 마지막 화면:")
                     print(last["tree"] if "--all-windows" in rest else focused_window_view(last["tree"]))
@@ -1671,6 +1747,8 @@ def _dispatch_command(cmd, rest):
                 if o.get('truncated') or o.get('has_more_observation'):
                     print("… (트리 일부만 표시)")
                 return 0
+        if o.get("type") != "observation":
+            _record_reason(o.get("error") or "observation_failed", "observe", targets[0])
         if structured:
             try:
                 encoded=json.dumps(o,ensure_ascii=False,allow_nan=False)
@@ -1697,27 +1775,23 @@ def _dispatch_command(cmd, rest):
 
     if cmd == "vroid-focus":
         from .vroid_focus import main as focus_main
-        return focus_main(rest, _make_driver(rest))
+        return _after_arguments(focus_main, rest)
 
     if cmd == "capture":
         from .native_drag import capture_main
-        return capture_main(rest, _make_driver(rest))
+        return _after_arguments(capture_main, rest)
     if cmd == "drag":
         from .native_drag import main as drag_main
-        return drag_main(rest, _make_driver(rest))
+        return _after_arguments(drag_main, rest)
     if cmd == 'resize':
         from .window_resize import main as resize_main
-        driver = _make_driver(rest)
-        try:
-            return resize_main(rest, driver)
-        finally:
-            driver.close()
+        return _after_arguments(resize_main, rest, close=True)
     if cmd == "hover":
         from .native_hover import main as hover_main
-        return hover_main(rest, _make_driver(rest))
+        return _after_arguments(hover_main, rest)
     if cmd == "vroid-drag":
         from .vroid_drag import main as drag_main
-        return drag_main(rest, _make_driver(rest))
+        return _after_arguments(drag_main, rest)
 
     if cmd == "document-attachments":
         if len(rest) != 2 or rest.count('--helper') != 1:
@@ -1765,6 +1839,11 @@ def _dispatch_command(cmd, rest):
                 del args[index:index+2]
             except (ValueError,IndexError):
                 print('usage: --wait-enabled SECONDS (finite 0..60)');return 2
+        unknown = _unknown_option(args, ())
+        if unknown is not None:
+            # It was looked for as a menu item.
+            print(f"menu-state: unknown option {unknown}; nothing was read. See haejo menu-state --help")
+            return 2
         if len(args) < 3 or args[0].startswith("-"):
             print("usage: menu-state <bundle-id> <Menu> <Item> [<Submenu item> ...] [--helper] [--wait-enabled SECONDS]")
             return 2
@@ -1967,6 +2046,20 @@ def _dispatch_command(cmd, rest):
                 verify = verify or flag == '--verify-rounds'
                 rest = rest[:k] + rest[k+2:]
         words = [w for w in rest if w != "--verify"]
+        if words.count('-o') > 1 or sum(words.count(flag) for flag in _COMPILE_VALUES[1:]) > 1:
+            print('give -o and the provider once each; nothing was run')
+            return 2
+        for flag in _COMPILE_VALUES:
+            if flag in words and (words.index(flag) + 1 == len(words)
+                                  or words[words.index(flag) + 1].startswith('-')):
+                print(f'{flag} requires a value; nothing was run')
+                return 2
+        unknown = _unknown_option(words, _COMPILE_OPTIONS)
+        if unknown is not None:
+            # It used to join the request and be sent to the model with it.
+            print(f"{unknown} 은(는) 여기서 쓸 수 없는 옵션이거나 = 없이 띄어 써야 하는 옵션입니다. "
+                  f"모델을 부르지 않았습니다.\n쓸 수 있는 옵션: {' '.join(_COMPILE_OPTIONS)}")
+            return 2
         for flag, setter in (("-o", "out"), ("--provider", "provider"),
                              ("--compile-engine", "provider"), ("--engine", "provider")):
             if flag in words:
@@ -1977,6 +2070,9 @@ def _dispatch_command(cmd, rest):
                 else:
                     provider = val
                 del words[k:k + 2]
+        if provider is not None and provider not in _PROVIDERS:
+            print(f"unsupported provider: {provider!r}; use {' | '.join(_PROVIDERS)}")
+            return 2
         intent = " ".join(w for w in words if w != "--helper")
         if not intent.strip():
             return _nothing_asked('compile')
@@ -2011,20 +2107,39 @@ def _dispatch_command(cmd, rest):
         import json as _j, os as _os
         from .flow import Flow as _F
         from .reparam import parameterize as _par, digits_table as _dt
+        if not all(value and name for value, name in params.items()) or "-p" in rest or "--param" in rest:
+            print("-p needs VALUE=NAME; nothing was saved")
+            return 2
         src, out, derived = rest[0], None, {}
         words = rest[1:]
-        if "-o" in words:
-            k = words.index("-o"); out = words[k+1] if k+1 < len(words) else None
-        for w in words:
-            if w.startswith("--derived"):
-                _, _, expr = w.partition("=")
-                name, _, rhs = expr.partition("=") if "=" in expr else ("result", "", expr)
-                derived[name or "result"] = rhs or expr
+        i = 0
+        while i < len(words):
+            flag, equals, value = words[i].partition("=")
+            if flag in ("-o", "--derived") and not equals:
+                i += 1
+                value = words[i] if i < len(words) else ""
+            if flag == "-o" and value and not value.startswith("-"):
+                out = value
+            elif flag == "--derived" and value and not value.startswith("--"):
+                # A bare formula is the result's.
+                name, _, rhs = value.partition("=") if "=" in value else ("result", "", value)
+                if not rhs:
+                    print("--derived needs NAME=FORMULA; nothing was saved")
+                    return 2
+                derived[name or "result"] = rhs
+            elif flag not in ("--digits", "--helper") or equals:
+                print(f"{flag}: not an option here, or its value is missing; nothing was saved")
+                return 2
+            i += 1
         if _os.path.exists(src):
             with open(src, encoding="utf-8") as source:
                 flow = _F.from_json(source.read())
         else:
-            flow = _load_recipe(src)
+            try:
+                flow = _load_recipe(src)
+            except FileNotFoundError:
+                print(f"unknown_flow: no recipe named '{src}' — names: haejo list", file=sys.stderr)
+                return 2
         tmpl = _par(flow, params, tables=_dt() if "--digits" in words else None,
                     derived=derived or None)
         if out:
@@ -2034,7 +2149,7 @@ def _dispatch_command(cmd, rest):
             path = FlowStore().save(tmpl)
         print(f"  ✓ 파라미터화: {path}")
         print(f"    params={tmpl.params} derived={tmpl.derived or {}}")
-        print(f"    실행:  haejo run {path} " + " ".join(f"-p {k}=…" for k in tmpl.params))
+        print(f"    실행:  haejo run {path} " + " ".join(f"-p {k}=…" for k in tmpl.params if k not in (tmpl.derived or {})))
         return 0
 
     if cmd == "run":
@@ -2043,6 +2158,8 @@ def _dispatch_command(cmd, rest):
         strict_params = _strict_run_requested(rest)
         if strict_params and not _valid_strict_run_arguments(rest):
             return _invalid_strict_run_arguments(rest)
+        if rest and rest[0] not in ("--help", "-h", "help") and _refuse_run_options('run', rest):
+            return 2
         params, rest = _params_from(rest)
         if strict_params:
             rest.remove(_STRICT_PARAM_OPTION)
@@ -2097,6 +2214,8 @@ def _dispatch_command(cmd, rest):
         # be able to swallow --receipt (or a second one) unnoticed.
         original = list(rest)
         receipt_requested = _named_receipt_requested(original)
+        if not receipt_requested and rest[0] not in ("--help", "-h", "help") and _refuse_run_options('replay', original):
+            return 2
         params, rest = _params_from(rest)
         if not rest or rest[0] in ("--help", "-h", "help"):
             print("usage: replay <name> [-p a=12 -p b=34] [--helper] [--yes] [--think N] [--document /absolute/path] [--journal-dir /absolute/private/run]\n"
@@ -2118,7 +2237,17 @@ def _dispatch_command(cmd, rest):
         import os as _os
         if rest and _os.path.exists(rest[0]) and rest[0].endswith(".json"):
             print("  (" + rest[0] + " 은 IR 파일이라 바로 실행합니다)")
-            return main(["run"] + rest)
+            return main(["run"] + [word for word in rest if word not in ('--strict', '--learn')])
+        unknown = _unknown_do_option(rest)
+        if unknown is not None:
+            if unknown in _DO_OPTIONS + _DO_MENU_OPTIONS and unknown not in rest:
+                print(f"{unknown} 은(는) = 없이 띄어 써 주세요"
+                      f"{' (예: --think 2)' if unknown == '--think' else ''}. 아무것도 실행하지 않았습니다.")
+                return 2
+            print(f"{unknown} 은(는) 여기서 쓸 수 없는 옵션입니다. 아무것도 실행하지 않았습니다.\n"
+                  f"부탁하는 말의 일부라면 따옴표로 묶어 주세요: haejo do \"… {unknown} …\"\n"
+                  f"쓸 수 있는 옵션: {' '.join(_DO_OPTIONS + _DO_READ_EARLIER)}")
+            return 2
         intent = " ".join(rest)
         if not intent.strip():
             return _nothing_asked('do')
@@ -2137,6 +2266,7 @@ def _dispatch_command(cmd, rest):
             pf = preflight()
             if pf["verdict"] == "session_locked":
                 print("화면이 잠겨 있어요. 잠금을 풀어주시면 바로 이어서 할게요.")
+                _record_reason("screen_locked", "permission")
                 return 1
         # Read the flag BEFORE stripping it. Checking `rest` afterwards, as this
         # did, could never be true — so `--learn` has never once reached the
@@ -2227,7 +2357,8 @@ def _dispatch_command(cmd, rest):
 
             def interpret(q):                                  # noqa: F811
                 print(f"  🧠 말씀을 읽는 중… ({q.kind})")
-                return _ask(q, provider=provider, narrate=lambda m: print(f"  {m}"))
+                return _ask(q, provider=provider, narrate=lambda m: print(f"  {m}"),
+                            raise_not_installed=True)
 
         # The other half: a task no recipe covers is done by looking at the
         # screen and asking about it — one question per screen, not per click.
@@ -2293,9 +2424,17 @@ def _dispatch_command(cmd, rest):
                 guess = builders()[hit.name]().target
         except Exception:
             guess = None
-        with _indicator_for(guess or "", rest):
-            turn = (agent.handle(intent, ask=_confirmer(rest), think=think, approval_id=_approval)
-                    if _approval is not None else agent.handle(intent, ask=_confirmer(rest), think=think))
+        from .provider_result import ModelNotInstalled
+        try:
+            with _indicator_for(guess or "", rest):
+                turn = (agent.handle(intent, ask=_confirmer(rest), think=think, approval_id=_approval)
+                        if _approval is not None else agent.handle(intent, ask=_confirmer(rest), think=think))
+        except ModelNotInstalled as error:
+            # Raised while the request was being read, before any app is touched.
+            from .access_log import record_failure
+            record_failure('model_not_installed', stage='command')
+            from .agent import Turn
+            turn = Turn("failed", f"{error}\n아직 아무것도 하지 않았어요. 저장된 작업은 AI 없이도 할 수 있어요: haejo list")
         if tracer is not None:
             tracer.trace.flow = turn.flow or "(unresolved)"
             print(f"\n트레이스 저장: {tracer.trace.save(trace_path)}"
@@ -2309,11 +2448,103 @@ def _dispatch_command(cmd, rest):
             print(json.dumps(detail, ensure_ascii=False), file=_MENU_JSON_OUT or sys.stdout)
             return PENDING_EXIT if detail['type'] in ('approval_pending', 'approval_claimed') else 1
         print(f"\n[{turn.status}] {turn.say}")
+        from .agent import turn_error
+        _record_reason(turn_error(turn), 'request')
         return 0 if turn.status == "done" else 1
 
     from .command_help import unknown_command
     print(unknown_command(cmd))
     return 2
+
+
+_DO_OPTIONS = ('--helper', '--yes', '--think', '--learn', '--strict', '--trace', '--no-indicator')
+_DO_MENU_OPTIONS = ('--approval', '--json')
+_DO_READ_EARLIER = ('--provider', '--general-timeout', '--max-screens', '--prompt-budget',
+                    '--max-pages', '--journal-dir')
+
+
+_COMPILE_VALUES = ('-o', '--provider', '--compile-engine', '--engine')
+_COMPILE_OPTIONS = ('--verify', '--verify-rounds', '--repair-rounds', '--helper') + _COMPILE_VALUES
+
+
+def _not_ready(report):
+    """Why this Mac is not ready, for the history; never a reason for doctor to fail."""
+    from .onboard import blocker
+    try:
+        return blocker(report)[0]
+    except (KeyError, TypeError):
+        return 'unknown_failure'
+
+
+def _record_reason(error, stage, target=None):
+    """Name a failure in the run history unless this run already named one."""
+    from .access_log import current, record_failure
+    log = current.get()
+    if error and log is not None and not log.failure_recorded:
+        record_failure(error, stage, target)
+
+
+def _unknown_do_option(words):
+    """The first word shaped like an option that `do` does not have.
+
+    It used to join the request, so a mistyped `--helpr` was read as something
+    the person had asked for. A quoted request is one word with spaces in it
+    and may contain any option it likes. `--json` and `--approval` belong to
+    menu approval and are refused while that is off.
+    """
+    from .menu_approval import enabled
+    return _unknown_option(words, ('-y',) + _DO_OPTIONS + (_DO_MENU_OPTIONS if enabled() else ()))
+
+
+def _unknown_option(words, known):
+    for i, word in enumerate(words):
+        if (re.fullmatch(r'--?[A-Za-z][\w-]*(=.*)?', word, re.S) and word not in known
+                and (i == 0 or words[i - 1] != '--trace')):
+            return word.partition('=')[0]
+    return None
+
+
+class _DriverNotMade(Exception):
+    """Carries a failure to connect past a command's own handlers.
+
+    Those handlers answer for input that may have been sent; none was.
+    Deliberately not a RuntimeError, which they catch.
+    """
+
+
+def _after_arguments(command, rest, *, close=False):
+    """Run a command that parses `rest` itself, then needs a driver."""
+    driver = _DriverOnFirstUse(rest)
+    try:
+        return command(rest, driver)
+    except _DriverNotMade as error:
+        raise error.__cause__ from None
+    finally:
+        if close:
+            driver.close()
+
+
+class _DriverOnFirstUse:
+    """Makes the driver when a command first needs it.
+
+    These commands check their own arguments, but were handed a driver first:
+    `haejo resize` alone answered with a missing permission, not its usage.
+    """
+
+    def __init__(self, rest):
+        self._rest, self._made = rest, None
+
+    def __getattr__(self, name):
+        if self._made is None:
+            try:
+                self._made = _make_driver(self._rest)
+            except Exception as error:
+                raise _DriverNotMade from error
+        return getattr(self._made, name)
+
+    def close(self):
+        if self._made is not None:
+            self._made.close()
 
 
 def _nothing_asked(command):

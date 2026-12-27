@@ -33,6 +33,29 @@ class Turn:
     say: str               # plain-language message for the user
     flow: str | None = None
     detail: dict | None = None
+    error: str | None = None   # closed code for the run history, when known
+
+
+_CODE = re.compile(r"[a-z][a-z0-9_]{0,80}")
+
+
+def turn_error(turn: Turn) -> str | None:
+    """The closed code that says why a turn did not finish, for the run history.
+
+    `do` printed its reason and recorded only an exit code, so the activity
+    window showed a failed task with nothing about why.
+    """
+    if turn.status == "done":
+        return None
+    detail = turn.detail if isinstance(turn.detail, dict) else {}
+    for code in (turn.error, detail.get("error"), detail.get("stop_reason")):
+        if isinstance(code, str) and _CODE.fullmatch(code):
+            return code
+    if detail.get("missing"):
+        return "request_incomplete"
+    return {"unknown_task": "request_not_understood", "needs_confirm": "gated",
+            "needs_handoff": "gated", "unverified": "commit_unverified",
+            }.get(turn.status, "request_failed")
 
 
 # The unfilled slots, in the words a person would use for them.
@@ -108,6 +131,26 @@ def _folder(m: re.Match) -> dict:
 WINDOWS_UNKNOWN_TASK = ("저장된 flow 중에 이 말에 맞는 것이 없어요. Windows에서는 아직 새 작업을 "
                         "배우지 못해요(모델은 macOS 전용). 저장된 flow의 문장으로 말씀하시거나 "
                         "haejo replay·run·batch로 실행해 주세요. docs/windows.md 참고.")
+
+
+_TERMINALS = {
+    "com.apple.Terminal": (), "com.googlecode.iterm2": ("아이텀", "iterm2", "iterm"),
+    "com.mitchellh.ghostty": ("ghostty",), "dev.warp.Warp-Stable": ("warp",),
+    "net.kovidgoyal.kitty": ("kitty",), "org.alacritty": ("alacritty",),
+    "com.github.wez.wezterm": ("wezterm",)}
+# Acting on the terminal itself: "터미널 읽어줘" has no place marker.
+_TERMINAL_OBJECT = re.compile(r"\s*(?:을|를|의)?\s*(?:읽|보여|봐|닫|스크롤|확인|내용|출력|read\b)")
+
+
+def _asks_for_terminal(intent: str, bundle: str) -> bool:
+    """Whether the work is in this terminal, not merely about terminals."""
+    from .authoring import said_as
+    said = intent.lower()
+    for name in ("터미널", "terminal", "명령 창", "명령창", *_TERMINALS[bundle]):
+        use = said_as(name, said)
+        if use == "place" or use and _TERMINAL_OBJECT.match(said.split(name, 1)[1]):
+            return True
+    return False
 
 
 def _frontmost() -> str:
@@ -483,14 +526,40 @@ class Agent:
         문서 폴더 열어줘" is a worse instruction to work from than the "문서
         폴더 열기" it reduces to.
         """
-        from .authoring import guess_target
+        from .authoring import closed_app_named, guess_target, places_named
         from .contract import Envelope
         goal = reading.get("goal") or intent
-        target = guess_target(intent, self.driver) or _frontmost()
+        target = guess_target(intent, self.driver)
+        if not target:
+            target = _frontmost()
+            places = places_named(intent, self.driver)
+            if len(places) > 1 and (target not in places or target in _TERMINALS):
+                # The front app is neither of them, or only where the command
+                # was typed; it was read and typed into all the same.
+                return Turn("unknown_task",
+                            f"앱을 둘 이상 말씀하셔서({', '.join(places.values())}) 어디에서 할지 정하지 못했어요. "
+                            "한 번에 한 앱에서 할 일만 말씀해 주시겠어요?", error="several_apps_named")
+        if target in _TERMINALS:
+            # In front only because the command was typed there, or a word in
+            # what the person wants written. Reading it, or typing into it, is
+            # what was asked only when the request places the work there.
+            closed = closed_app_named(intent, self.driver, only_as_place=_asks_for_terminal(intent, target))
+            if closed:
+                return Turn("needs_handoff",
+                            f"{closed} 앱이 열려 있지 않아요. 이 앱에서 할 일이면 연 뒤 다시 실행하고, "
+                            f"다른 앱이면 이름을 같이 말씀해 주세요: haejo launch {closed} --helper",
+                            error="application_not_running")
+            if not _asks_for_terminal(intent, target):
+                if re.search("터미널|terminal", intent, re.I):
+                    return Turn("unknown_task",
+                                "터미널에서 할 일인지 알 수 없어요. 터미널에서 할 일이면 "
+                                "“터미널에서 …”라고, 아니면 앱 이름을 같이 말씀해 주시겠어요?",
+                                error="app_not_named")
+                target = ""
         if not target:
             return Turn("unknown_task",
                         "어느 앱에서 할 일인지 알 수 없어요. 앱 이름을 같이 "
-                        "말씀해 주시겠어요?")
+                        "말씀해 주시겠어요?", error="app_not_named")
         self.narrate(f"처음 하는 일이라 화면을 보면서 해볼게요: {goal}")
         # What the request authorizes, from the user's own words. Without a
         # reading there is none, and the loop falls back to looking and typing
@@ -583,7 +652,7 @@ class Agent:
                 receipt = replace_state(receipt, RECOVERED)
         did = ("여기까지 했어요: " + ", ".join(r.did[:8])
                + (" …" if len(r.did) > 8 else "")) if r.did else ""
-        detail = {"screens": r.path, "asked": r.asked, "did": r.did,
+        detail = {"stop_reason": getattr(r, "stop_reason", ""), "screens": r.path, "asked": r.asked, "did": r.did,
                   "state": receipt.state, "checked": receipt.checked,
                   "unchecked": receipt.unchecked,
                   "undone": undone.__dict__ if undone else None}
@@ -597,9 +666,14 @@ class Agent:
         status = ("needs_handoff"
                   if r.stop_reason in ("needs_foreground", "needs_pointer")
                   else "failed")
-        return Turn(status,
-                    "\n".join(x for x in (f"{r.why}.", did, receipt.say())
-                               if x), detail=detail)
+        why, said = f"{r.why}." if not r.why.endswith((".", "요", "?", "!")) else r.why, receipt.say()
+        if receipt.problems == [r.why] and not r.effects - {"read"}:
+            # Stopped before doing anything: the reason is the whole answer,
+            # and there is no result left to have checked.
+            said = ""
+        elif r.why and r.why in said:
+            why = ""
+        return Turn(status, "\n".join(x for x in (why, did, said) if x), detail=detail)
 
     def _put_it_back(self, r):
         """Undo what this run caused, where we actually hold the means.
@@ -898,7 +972,7 @@ class Agent:
         hooks = self.commit_adapter_hooks(receipt)
         problem = self.pin_window(flow)
         if problem is not None:
-            return Turn("failed", f"이 절차가 쓰는 창을 찾지 못했어요: {problem.get('error')}", flow.name)
+            return Turn("failed", f"이 절차가 쓰는 창을 찾지 못했어요: {problem.get('error')}", flow.name, problem)
         walk = None
         if self.general is not None:
             def walk(goal, question, choice):

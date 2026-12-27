@@ -78,6 +78,7 @@ class PlanningBoundaryTests(unittest.TestCase):
         metadata={}
         with patch('haejo.claude_result.claude_result', return_value=answer(text='invalid')), \
              patch('haejo.authoring._try_muxa', return_value='{}') as muxa, \
+             patch('haejo.authoring.shutil.which', return_value='/x/codex'), \
              self.assertLogs('haejo.authoring',level='WARNING') as logs:
             self.assertEqual('{}',_ask_model('q',expect_json=True,_metadata=metadata))
         self.assertEqual('codex',metadata['provider'])

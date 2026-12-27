@@ -20,7 +20,7 @@ are saved immediately and apply to the next invocation; disabling logging does
 not erase existing records. **저장된 기록 모두 삭제…** asks for confirmation and
 removes recognized local access receipts, preserving saved workflows and other
 files. Mac permissions and agent connection remain available through
-**Mac 권한·에이전트**.
+**권한·에이전트 연결**.
 
 For file-level diagnostics, `haejo logs` lists recent filenames and `haejo logs
 --json` returns metadata. `haejo logs --open` opens the underlying macOS folder,

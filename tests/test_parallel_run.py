@@ -75,6 +75,10 @@ class ValidationTests(unittest.TestCase):
         self.assertIn('steps[0].action',row['detail'])
         row=refused(lambda job:step(job).pop('postcondition'))
         self.assertEqual('job-1',row['job']);self.assertIn('postcondition',row['detail'])
+        row=refused(lambda job:job['flow'].update(params={'private-1':None}))
+        self.assertIn('no -p',row['detail'])
+        row=refused(lambda job:step(job).update(for_each='{{private-1}}'))
+        self.assertIn('for_each',row['detail'])
         row=refused(lambda job:job.update(id='private-1 !'))
         self.assertEqual(1,row['job']);self.assertIn('window_id',row['detail'])   # its position, not the bad id
 
