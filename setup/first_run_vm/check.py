@@ -33,6 +33,25 @@ PASSWORD_PROMPT = r'odify Settings|ssword to continue|Enter your password'
 APP_LIST_PANE = r'System & App Protection Override'
 
 
+def notice_close(lines):
+    """Where the close button of the top macOS notice appears once pointed at.
+
+    These notices stay until closed and cover the first card's button."""
+    found = sorted(VM.find(lines, r'^(App Running in Background|(Login|Background) Items? Added)$', exact=True),
+                   key=lambda l: l['cy'])
+    return (found[0]['x'] - 104, found[0]['cy'] - 32) if found else None
+
+
+def settings_button(lines, which):
+    """The settings button of the app-control card (0) or the screen-capture card (1)."""
+    hits = sorted(VM.find(lines, r'^설정 (다시 )?열기$', exact=True), key=lambda l: l['cy'])
+    if which == 0:   # never the other card's, even when this one is covered
+        other = VM.find(lines, r'^화면 캡처')
+        hits = [l for l in hits if not other or l['cy'] < other[0]['cy'] - 30]
+        return hits[0] if hits else None
+    return hits[-1] if hits else None
+
+
 def app_list_step(lines, app_name='Haejo Helper', target='TextEdit'):
     """The one next thing to do on 27.3's app-control screens: (what, x, y).
 
@@ -76,7 +95,8 @@ def app_list_step(lines, app_name='Haejo Helper', target='TextEdit'):
         return ('click', sheet[0]['x'] + 2, empty[0]['cy'] + 71) if empty else ('wait', 0, 0)
     recent = find(lines, r'^Recently Requested$', exact=True)
     if recent:
-        name = [l for l in find(lines, rf'^{app_name}$', exact=True) if l['cy'] > recent[0]['cy']]
+        # OCR can read the app's icon as a letter in front of its name.
+        name = [l for l in find(lines, rf'^(?:\S{{1,2}} )?{app_name}$', exact=True) if l['cy'] > recent[0]['cy']]
         return at('click', name[0]) if name else ('wait', 0, 0)
     pane = find(lines, APP_LIST_PANE)
     if pane:
@@ -448,6 +468,16 @@ expect eof
                 and not (lay['g_left'] <= l['cx'] <= lay['g_right'])]
         return rows[0] if rows else None
 
+    def close_notices(self, label):
+        for number in range(4):
+            lines, _ = self.screen(f'{label}-notice-{number}')
+            close = notice_close(lines)
+            if not close:
+                return
+            self._vncdo('move', close[0] + 200, close[1] + 40, 'pause', '1')   # shows the button
+            self.click(*close)
+            time.sleep(2)
+
     def grant(self, label, which, app_name, drag_icon):
         # Start each grant from the setup window alone (Haejo returns in front of
         # Settings after a grant; an earlier build stayed behind it).
@@ -455,6 +485,7 @@ expect eof
         time.sleep(2)
         heading = r'앱 조작 권한 켜기' if which == 0 else r'화면 캡처.*권한 켜기'
         pane_title = r'Device Control and Data Access|Accessibility$' if which == 0 else r'Screen & System Audio Recording'
+        self.close_notices(label)
         for attempt in range(3):   # a first click may only bring the window forward
             lines, path = self.screen(f'{label}-uncover')
             if not self.find(lines, r'^설정 (다시 )?열기$', exact=True):
@@ -470,8 +501,10 @@ expect eof
                     self._vncdo('move', content[-1]['cx'], content[-1]['cy'],
                                 'click', 5, 'click', 5, 'click', 5, 'click', 5)
                     self.wait_for(r'화면 캡처.*선택', f'{label}-card', timeout=12)
-            hits, lines, _ = self.wait_for(r'^설정 (다시 )?열기$', f'{label}-before', exact=True)
-            target = sorted(hits, key=lambda l: l['cy'])[0 if which == 0 else -1]   # a granted card has no button
+            _, lines, shown = self.wait_for(r'^설정 (다시 )?열기$', f'{label}-before', exact=True)
+            target = settings_button(lines, which)   # a granted card has no button
+            if target is None:
+                raise Failed(f'the {label} button is covered ({shown.name})')
             self.click(target['cx'], target['cy'])
             try:
                 self.wait_for(heading, f'{label}-guide', timeout=15)

@@ -57,6 +57,21 @@ class FirstRunVMTests(unittest.TestCase):
         self.assertEqual(expected[0], got[0])
         self.assertLess(abs(expected[1] - got[1]) + abs(expected[2] - got[2]), 16, (expected, got))
 
+    def test_the_icon_read_as_a_letter_does_not_hide_the_app(self):
+        self.near(('click', 321, 447), self.next_step(*self.PANE, line('Recently Requested', 540, 834, 216),
+                                                      line('ㅎ Haejo Helper', 544, 879, 196)))
+
+    def test_a_notice_over_the_first_card_is_closed_not_mistaken(self):
+        card = [line('화면 캡처 (선택)', 746, 981, 200, 38), line('설정 열기', 1589, 994, 101)]
+        app = line('설정 열기', 1589, 371, 101)
+        notices = [line('App Running in Background', 1440, 111, 356), line('Login Item Added', 1440, 301, 231)]
+        self.assertIsNone(check.settings_button(card, 0))
+        self.assertEqual(386, check.settings_button(card + [app], 0)['cy'])
+        self.assertEqual(1009, check.settings_button(card + [app], 1)['cy'])
+        self.assertEqual((1336, 94), check.notice_close(card + notices))
+        self.assertEqual((1336, 284), check.notice_close(card + notices[1:]))
+        self.assertIsNone(check.notice_close(card + [app]))
+
     def test_app_list_steps_follow_the_screens_of_27_3(self):
         row, ask = line('TextEdit', 395, 651, 107), line('Ask First', 958, 651, 119)
         picker = [line('Cancel', 1568, 999, 84), line('Add', 1759, 999, 53), line('App Store', 537, 329, 120)]
