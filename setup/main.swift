@@ -1057,11 +1057,11 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
               let primary = NSScreen.screens.first?.frame.height else { return nil }
         let candidates: [SettingsWindowCandidate] = list.compactMap { entry in
             guard (entry[kCGWindowOwnerPID as String] as? pid_t) == app.processIdentifier,
-                  (entry[kCGWindowLayer as String] as? Int) == 0,
+                  let layer = entry[kCGWindowLayer as String] as? Int, settingsWindowLayers.contains(layer),
                   let number = entry[kCGWindowNumber as String] as? UInt32,
                   let bounds = entry[kCGWindowBounds as String] as? NSDictionary,
                   let rect = CGRect(dictionaryRepresentation: bounds) else { return nil }
-            return SettingsWindowCandidate(id: number, bounds: rect)
+            return SettingsWindowCandidate(id: number, bounds: rect, layer: layer)
         }
         guard let selected = settingsMainWindow(candidates, anchoredID: settingsAnchorID) else { return nil }
         settingsAnchorID = selected.id

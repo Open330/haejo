@@ -324,6 +324,8 @@ def reach_model(prompt: str, provider: str = "auto",
         if result.status != "ok" or not result.text:
             if result.error is not None and result.error.code == ModelNotInstalled.__name__:
                 raise ModelNotInstalled(_not_installed(provider))
+            if result.error is not None and result.error.code in UNAVAILABLE_REASONS:
+                raise ProviderUnavailable(result.error.code)   # the caller says it in words
             raise RuntimeError("model request failed")
         return result.text
     from .helper import InheritedHelperDriver
@@ -336,6 +338,8 @@ def reach_model(prompt: str, provider: str = "auto",
             code = getattr(helper, "last_ask_error", None)
             if code == ModelNotInstalled.__name__:
                 raise ModelNotInstalled(_not_installed(provider))
+            if code in UNAVAILABLE_REASONS:
+                raise ProviderUnavailable(code)
             code = code if isinstance(code, str) and re.fullmatch(r"[A-Za-z_]{1,40}", code) else "unknown"
             raise RuntimeError(f"런처가 모델 답을 받지 못했습니다 ({code})")
         return text
