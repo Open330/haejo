@@ -436,6 +436,22 @@ func accessoryOrigin(settings: CGRect, panel: CGSize, screen: CGRect, gap: CGFlo
     return CGPoint(x: x, y: y)
 }
 
+/// The same place, unless a dialog of System Settings (a wide file panel, for
+/// one) lies there: then the nearest side or corner that stays clear of it. The
+/// person works in that dialog, so the window behind it may be covered.
+/// Without a clear spot the usual place is returned and the guide hides.
+func accessoryOrigin(settings: CGRect, panel: CGSize, screen: CGRect, dialogs: [CGRect]) -> CGPoint {
+    let usual = accessoryOrigin(settings: settings, panel: panel, screen: screen)
+    func clear(_ origin: CGPoint) -> Bool { !guideCovers(CGRect(origin: origin, size: panel), dialogs: dialogs) }
+    if clear(usual) { return usual }
+    // A panel larger than the screen has nowhere else to go.
+    guard panel.width <= screen.width, panel.height <= screen.height else { return usual }
+    let xs = [usual.x, screen.minX, screen.maxX - panel.width]
+    let ys = [usual.y, screen.minY, screen.maxY - panel.height]
+    let spots = xs.flatMap { x in ys.map { CGPoint(x: x, y: $0) } }.filter(clear)
+    return spots.min { hypot($0.x - usual.x, $0.y - usual.y) < hypot($1.x - usual.x, $1.y - usual.y) } ?? usual
+}
+
 /// A CGWindowList rectangle (top-left origin of the primary display) in Cocoa
 /// coordinates (bottom-left origin).
 func cocoaRect(fromWindowList rect: CGRect, primaryHeight: CGFloat) -> CGRect {

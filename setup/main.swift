@@ -1038,7 +1038,8 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let screen = NSScreen.screens.first(where: { $0.frame.intersects(settings) })?.visibleFrame
             ?? NSScreen.main?.visibleFrame ?? settings
         if !guideMovedByPerson {
-            panel.setFrameOrigin(accessoryOrigin(settings: settings, panel: panel.frame.size, screen: screen))
+            panel.setFrameOrigin(accessoryOrigin(settings: settings, panel: panel.frame.size, screen: screen,
+                                                  dialogs: settingsDialogFrames))
         }
         panel.pointTowardSettings(settings)
         if guideCovers(panel.frame, dialogs: settingsDialogFrames) { panel.orderOut(nil); return }
