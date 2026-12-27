@@ -25,7 +25,7 @@ import time
 import uuid
 
 from .provider_result import (ABSENT_CODES, CANCELLED_MESSAGE, ModelNotInstalled, ProviderAttempt, ProviderError, ProviderResult, ProviderUnavailable,
-                              UNAVAILABLE_REASONS, classify_unavailable)
+                              UNAVAILABLE_REASONS, classify_unavailable, unavailable_words)
 from .provider_observation import collecting_provider_calls, record_provider_result
 from .model_budget import ModelCancelled, raise_if_model_cancelled, remaining_model_seconds
 
@@ -1005,7 +1005,7 @@ def _author(intent: str, driver: Driver, target: str | None,
             # work the person paid for; stop here and hand back what we have.
             last_error = e
             if narrate:
-                narrate(f"  ⚠ 더 고치지 못했습니다 — {e}")
+                narrate(f"  ⚠ 더 고치지 못했습니다 — {unavailable_words(str(e)) or e}")
             break
         if not verify:
             return flow
@@ -1021,7 +1021,7 @@ def _author(intent: str, driver: Driver, target: str | None,
         # anything would throw away work the person already paid for — but it is
         # handed over labelled, not as if it had passed.
         if narrate:
-            narrate(f"  ⚠ 확인하지 못한 채로 저장합니다 — {last_error}")
+            narrate(f"  ⚠ 확인하지 못한 채로 저장합니다 — {unavailable_words(str(last_error)) or last_error}")
         return last_flow
     raise last_error if last_error else RuntimeError("레시피를 만들지 못했습니다")
 

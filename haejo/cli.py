@@ -2085,7 +2085,8 @@ def _dispatch_command(cmd, rest):
         except DirectPermissionMissing:
             raise
         except RuntimeError as exc:
-            print(f"compile_failed: {exc}")
+            from .provider_result import unavailable_words
+            print(f"compile_failed: {unavailable_words(str(exc)) or exc}")
             return 1
         if out:
             from .storage import write_private
