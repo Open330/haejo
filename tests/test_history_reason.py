@@ -7,6 +7,7 @@ import contextlib
 import io
 import json
 import re
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -102,6 +103,37 @@ class DoTests(unittest.TestCase):
                 current.reset(token)
                 log.close()
             self.assertEqual("model_not_installed", log.last_failure["error"])
+
+    def main(self, *args):
+        with tempfile.TemporaryDirectory() as folder:
+            log = AccessLog(args[0], root=Path(folder) / "Logs")
+            token = current.set(log)
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    code = cli._main(list(args))
+            finally:
+                current.reset(token)
+                log.close()
+        return code, (log.last_failure or {}).get("error")
+
+    @unittest.skipUnless(sys.platform == "darwin", "Mac screen lock and permissions")
+    def test_a_locked_screen_is_named(self):
+        with mock.patch("haejo.onboard.run", return_value=True), \
+                mock.patch("haejo.session.preflight", return_value={"verdict": "session_locked"}):
+            self.assertEqual((1, "screen_locked"), self.main("do", "계산해줘"))
+
+    @unittest.skipUnless(sys.platform == "darwin", "Mac screen lock and permissions")
+    def test_doctor_names_what_is_missing(self):
+        report = {"ok": False, "checks": {"gui_session": {"locked": False, "attached": True}}}
+        with mock.patch("haejo.onboard.run", return_value=False), \
+                mock.patch("haejo.onboard.status", return_value=report):
+            for args in (("doctor", "--check"), ("doctor", "--json")):
+                self.assertEqual((1, "helper_unavailable"), self.main(*args), args)
+
+    def test_a_missing_helper_is_named_when_opening_a_page(self):
+        from haejo.helper import HelperUnavailable
+        with mock.patch.object(cli, "_make_driver", side_effect=HelperUnavailable("SECRET")):
+            self.assertEqual((1, "helper_unavailable"), self.main("open-url", "https://example.com/", "--helper"))
 
     def test_every_reason_has_words_in_the_window(self):
         table = (ROOT / "setup/ActivityCenter.swift").read_text(encoding="utf-8")

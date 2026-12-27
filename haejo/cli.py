@@ -1372,6 +1372,7 @@ def _dispatch_command(cmd, rest):
             except (HelperUnavailable, OSError, ValueError) as exc:
                 if isinstance(exc, HelperLeaseRefused):
                     raise
+                _record_reason('helper_unavailable', 'helper')
                 print(json.dumps({'type': 'error', 'error': 'helper_unavailable', 'effect': 'not_started',
                                   'hint': 'haejo doctor --check'}))
                 return 1
@@ -1489,12 +1490,16 @@ def _dispatch_command(cmd, rest):
         if "--json" in rest:
             report = onboard.status()
             print(json.dumps(report, ensure_ascii=False))
+            if not report["ok"]:
+                _record_reason(onboard.blocker(report)[0], "permission")
             return 0 if report["ok"] else 1
         if "--check" not in rest:
             from .legacy_data import migrate_legacy_data
             for old, new in migrate_legacy_data():
                 print(f"Tacto 데이터를 옮겼습니다: {old} -> {new}")
         ok = onboard.run(interactive="--check" not in rest)
+        if not ok:
+            _record_reason(onboard.blocker(onboard.status())[0], "permission")
         return 0 if ok else 1
 
     if cmd == "eval":
@@ -2261,6 +2266,7 @@ def _dispatch_command(cmd, rest):
             pf = preflight()
             if pf["verdict"] == "session_locked":
                 print("화면이 잠겨 있어요. 잠금을 풀어주시면 바로 이어서 할게요.")
+                _record_reason("screen_locked", "permission")
                 return 1
         # Read the flag BEFORE stripping it. Checking `rest` afterwards, as this
         # did, could never be true — so `--learn` has never once reached the

@@ -85,6 +85,8 @@ struct ActivityRecord: Equatable {
     // Macs in November 2026 were sends and saves that had worked).
     var delivered: Bool { (exitCode.map { $0 != 0 } ?? false) && ["commit_unverified", "postcondition_timeout"].contains(error) }
     var failed: Bool { (exitCode.map { $0 != 0 } ?? false) && !delivered }
+    /// What to explain: the recorded code, or that none was, unless a failed step below says it.
+    var reason: String { !error.isEmpty ? error : failed && !steps.contains { $0.outcome == "실패" } ? "unknown_failure" : "" }
     var status: String { !complete ? "완료 확인 없음" : delivered ? "실행함 · 결과 미확인" : failed ? "실패" : "완료" }
     var title: String {
         ["first-run":"첫 작업", "observe":"앱 관찰", "run":"워크플로 실행", "replay":"워크플로 재사용",
@@ -430,7 +432,7 @@ private func activityErrorMessage(_ code: String) -> String {
      "credential_arguments_invalid":"설정에 필요한 항목을 확인하세요.",
      "vault_provider_invalid":"Vault 서버 주소와 실행·세션 파일의 절대 경로를 확인하세요.",
      "new_window_not_unique":"새 문서 창을 하나로 확인하지 못했어요.",
-     "helper_unavailable":"앱 조작 연결을 사용할 수 없어요. 설정의 ‘Mac 권한·에이전트’에서 확인하세요.",
+     "helper_unavailable":"앱 조작 연결을 사용할 수 없어요. 설정의 ‘권한·에이전트 연결’에서 확인하세요.",
      "target_not_found":"대상 앱을 찾지 못했어요.", "no_window_content":"아직 열린 창이 없어요.",
      "observation_unavailable":"앱 상태를 읽지 못했어요.", "aborted_by_user":"사용자가 작업을 중단했어요.",
      "new_document_not_empty":"새 문서가 비어 있지 않아 입력을 멈췄어요.",
@@ -1054,7 +1056,7 @@ final class ActivityCenter: NSWindowController, NSWindowDelegate, NSTableViewDat
         detail.addArrangedSubview(activityLabel(metrics,12,secondary:true))
         if r.foreground == true { detail.addArrangedSubview(activityLabel("결과 문서를 앞으로 표시했어요.",12,.medium)) }
         if r.foreground == false { detail.addArrangedSubview(activityLabel(r.presentationSkipped ? "설정에 따라 백그라운드로 완료했어요." : "결과 화면 표시를 확인하지 못했어요.",12,secondary:true)) }
-        if !r.error.isEmpty { detail.addArrangedSubview(activityLabel(activityErrorMessage(r.error),12)) }
+        if !r.reason.isEmpty { detail.addArrangedSubview(activityLabel(activityErrorMessage(r.reason),12)) }
         if r.truncated || r.damaged { detail.addArrangedSubview(activityLabel(r.truncated ? "용량 제한으로 일부 접근 기록이 생략됐습니다." : "일부 기록이 손상되어 읽을 수 없습니다.",12,secondary:true)) }
         let divider = NSBox(); divider.boxType = .separator; detail.addArrangedSubview(divider)
         if r.steps.isEmpty { detail.addArrangedSubview(activityLabel("세부 접근 내역이 없는 실행입니다.",12,secondary:true)) }
@@ -1103,7 +1105,7 @@ final class ActivityCenter: NSWindowController, NSWindowDelegate, NSTableViewDat
             var metrics = dateFormatter.string(from:r.started) + String(format:" · %.2f초 · 동작 %d회",r.elapsed/1000,r.steps.filter { $0.operation == "act" }.count)
             if let calls = r.modelCalls { metrics += " · 모델 호출 \(calls)회" }
             detail.addArrangedSubview(activityLabel(metrics,11,secondary:true))
-            if !r.error.isEmpty { detail.addArrangedSubview(activityLabel(activityErrorMessage(r.error),12)) }
+            if !r.reason.isEmpty { detail.addArrangedSubview(activityLabel(activityErrorMessage(r.reason),12)) }
             if r.truncated || r.damaged { detail.addArrangedSubview(activityLabel(r.truncated ? "용량 제한으로 일부 접근 기록이 생략됐습니다." : "일부 기록이 손상되어 읽을 수 없습니다.",12,secondary:true)) }
             addSteps(r, limit:ActivityCenter.taskStepLimit)
         }
