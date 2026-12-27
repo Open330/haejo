@@ -2088,6 +2088,13 @@ def _dispatch_command(cmd, rest):
             from .provider_result import unavailable_words
             print(f"compile_failed: {unavailable_words(str(exc)) or exc}")
             return 1
+        except TimeoutError:
+            print("compile_failed: AI가 제시간에 답하지 않아 저장한 것이 없습니다. 잠시 뒤 다시 해 주세요.")
+            return 1
+        except ValueError as exc:
+            print("compile_failed: AI의 답으로 레시피를 만들지 못해 저장한 것이 없습니다. "
+                  f"앱 이름과 할 일을 더 자세히 적어 다시 해 주세요. ({exc})")
+            return 1
         if out:
             from .storage import write_private
             path = write_private(out, flow.to_json())
