@@ -72,6 +72,22 @@ class FirstRunVMTests(unittest.TestCase):
         self.assertEqual((1336, 284), check.notice_close(card + notices[1:]))
         self.assertIsNone(check.notice_close(card + [app]))
 
+    def test_a_misread_title_still_names_the_screen_capture_card(self):
+        # Read this way from a 27.3 screen on 2026-12-27; the card was in plain view.
+        card = [line('ㅇ 화면 캡치 (선택)', 651, 696, 300, 92), line('설정 열기', 1589, 726, 104)]
+        self.assertIsNone(check.settings_button(card, 0))
+        self.assertEqual(741, check.settings_button(card, 1)['cy'])
+
+    def test_only_the_first_screen_capture_list_is_used(self):
+        # 27.3 with three apps allowed; the audio-only list below is empty.
+        pane = [line('osascript', 580, 383, 122, 27), line('tart-guest-agent', 580, 544, 211, 24),
+                line('System Audio Recording Only', 520, 708, 378), line('No Items', 916, 800, 114, 27)]
+        self.assertIsNone(check.empty_list(pane))
+        self.assertEqual(395, check.empty_list([line('No Items', 916, 382, 114, 27)] + pane[2:])['cy'])
+        x, y = check.plus_button(pane)
+        self.assertLess(abs(x - 528) + abs(y - 618), 8)
+        self.assertIsNone(check.plus_button(pane[:2]))
+
     def test_app_list_steps_follow_the_screens_of_27_3(self):
         row, ask = line('TextEdit', 395, 651, 107), line('Ask First', 958, 651, 119)
         picker = [line('Cancel', 1568, 999, 84), line('Add', 1759, 999, 53), line('App Store', 537, 329, 120)]

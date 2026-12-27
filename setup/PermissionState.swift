@@ -240,7 +240,8 @@ struct PermissionReceipt: Decodable {
 
 /// macOS 27.3 replaced the Accessibility list and its switches with a pane
 /// that takes no dropped app: `+` adds one, and the person then picks which
-/// apps it may control. The older pane is a list that accepts a drop.
+/// apps it may control. The older pane is a list that accepts a drop. The
+/// screen-capture list of 27.3 keeps its switches but takes no drop either.
 func controlIsPerApp(_ version: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion) -> Bool {
     (version.majorVersion, version.minorVersion) >= (27, 3)
 }
