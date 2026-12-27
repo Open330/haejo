@@ -371,7 +371,7 @@ final class AccessoryPanel: NSPanel {
             ? "목록에 이 앱이 이미 있으면 옆 스위치만 켜세요."
             : permission == .control
             ? "Haejo의 앱 조작 도우미입니다. 아래 앱 이름을 설정 목록에서 찾아 허용하세요."
-            : "이 Haejo 앱에 화면 기록을 허용합니다. 같은 앱이 있으면 스위치만 켜세요."
+            : "이 Haejo 앱에 화면 캡처를 허용합니다. 같은 앱이 있으면 스위치만 켜세요."
         dropWhere.stringValue = choosing
             ? "2. ‘앱 선택(Choose Apps)’을 누르고, 새 창의 +로 Haejo가 조작할 앱을 추가하세요."
             : adding
@@ -382,7 +382,7 @@ final class AccessoryPanel: NSPanel {
         dropHint.stringValue = choosing
             ? "첫 작업에는 텍스트 편집기(TextEdit)가 필요해요. 앱을 하나도 추가하지 않고 닫으면 권한이 켜지지 않아요."
             : adding
-            ? "아래쪽 ‘시스템 오디오만 녹음(System Audio Recording Only)’의 +가 아니에요. 이 목록에는 앱을 끌어다 놓을 수 없어요."
+            ? "아래쪽 ‘시스템 오디오 녹음만(System Audio Recording Only)’의 +가 아니에요. 이 목록에는 앱을 끌어다 놓을 수 없어요."
             : "앱 이름과 스위치가 줄지어 있는 목록의 빈 곳이나 행 사이에 놓으세요."
         dropWhere.invalidateIntrinsicContentSize(); dropHint.invalidateIntrinsicContentSize()
         dropHeight.constant = dropWhere.fittingSize.height + dropHint.fittingSize.height + 30
