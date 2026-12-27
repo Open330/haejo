@@ -50,6 +50,7 @@ class FirstRunGUIStateTests(unittest.TestCase):
         assert(firstRunLaunchControls.isHidden && !exampleButton.isHidden && exampleButton.isEnabled)
         assert(firstRunHint.stringValue.contains("첫 요청을 복사해"))
         assert(firstRunHint.stringValue.contains("찾지 못했어요") && firstRunHint.stringValue.contains("먼저 설치"))
+        assert(connectionInfo.stringValue.contains("준비했어요") && !connectionInfo.stringValue.contains("연결 완료"))
         assert(!agentGuideButton.isHidden && agentGuideButton.isEnabled)
         contentStack.layoutSubtreeIfNeeded()
         assert(firstRunHint.frame.height + 1 >= firstRunHint.fittingSize.height)
@@ -68,6 +69,7 @@ class FirstRunGUIStateTests(unittest.TestCase):
         render()
         assert(!firstRunLaunchControls.isHidden && startFirstRunButton.isEnabled)
         assert(agentGuideButton.isHidden)
+        assert(connectionInfo.stringValue.contains("연결 완료"))
         assert(firstRunHint.stringValue.contains("TextEdit"))
         assert(allowFirstTaskAppButton.isHidden)
         // macOS 27.3: allowed, but not for the first task's app. Ask First
