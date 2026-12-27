@@ -526,6 +526,21 @@ private func activityErrorMessage(_ code: String) -> String {
      "input_cancelled_or_expired":"입력이 취소되었거나 제한 시간이 지나 실행하지 않았어요.",
      "contract_effect_mismatch":"화면에서 확인한 동작의 효과가 Flow에 적힌 것과 달라 실행하지 않았어요.",
      "unverifiable_action":"결과를 확인할 방법이 없는 단계라 실행하지 않았어요.",
+     "app_not_named":"어느 앱에서 할 일인지 알 수 없어 시작하지 않았어요. 앱 이름을 같이 말해 주세요.",
+     "request_not_understood":"부탁한 말을 어떤 작업으로 할지 정하지 못해 멈췄어요.",
+     "request_incomplete":"부탁한 말에 빠진 내용이 있어 시작하지 않았어요.",
+     "request_failed":"부탁한 일을 끝내지 못했어요. 화면을 확인하세요.",
+     "no_next_step":"AI의 답을 받지 못했거나 다음에 할 일을 정하지 못해 멈췄어요.",
+     "needs_foreground":"앱이 맨 앞에 있어야 하는 단계라 멈췄어요. 앱을 앞으로 가져온 뒤 다시 부탁하세요.",
+     "needs_pointer":"마우스 포인터를 움직여야 하는 단계라 하지 않았어요.",
+     "model_timeout":"AI의 답을 기다리다 시간이 지나 멈췄어요.",
+     "deadline_exceeded":"정해 둔 작업 시간이 지나 멈췄어요.",
+     "screen_limit":"정해 둔 화면 수까지 살펴봤지만 끝내지 못했어요.",
+     "candidate_budget_overflow":"화면에 살펴볼 항목이 너무 많아 다 보지 못하고 멈췄어요.",
+     "context_budget_overflow":"화면에 살펴볼 항목이 너무 많아 다 보지 못하고 멈췄어요.",
+     "context_page_limit":"화면에 살펴볼 항목이 너무 많아 다 보지 못하고 멈췄어요.",
+     "candidate_page_limit":"화면에 살펴볼 항목이 너무 많아 다 보지 못하고 멈췄어요.",
+     "cancelled":"취소 요청을 받아 멈췄어요.",
      "unknown_failure":"작업이 실패했어요. 원인 코드는 기록되지 않았어요."][code] ?? ("작업을 마치지 못했어요. 오류 코드: " + String(code.prefix(120)))
 }
 

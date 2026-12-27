@@ -895,6 +895,7 @@ def run(driver, target: str, goal: str, ask_here, *, max_screens: int = 8,
         if stopped():
             return res
         if answer is None:
+            res.stop_reason = "no_next_step"
             res.why = provider_failure_reason(calls) or "다음에 할 일을 정하지 못했습니다"
             return res
         if answer.get("stop_reason"):

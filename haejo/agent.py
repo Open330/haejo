@@ -33,6 +33,29 @@ class Turn:
     say: str               # plain-language message for the user
     flow: str | None = None
     detail: dict | None = None
+    error: str | None = None   # closed code for the run history, when known
+
+
+_CODE = re.compile(r"[a-z][a-z0-9_]{0,80}")
+
+
+def turn_error(turn: Turn) -> str | None:
+    """The closed code that says why a turn did not finish, for the run history.
+
+    `do` printed its reason and recorded only an exit code, so the activity
+    window showed a failed task with nothing about why.
+    """
+    if turn.status == "done":
+        return None
+    detail = turn.detail if isinstance(turn.detail, dict) else {}
+    for code in (turn.error, detail.get("error"), detail.get("stop_reason")):
+        if isinstance(code, str) and _CODE.fullmatch(code):
+            return code
+    if detail.get("missing"):
+        return "request_incomplete"
+    return {"unknown_task": "request_not_understood", "needs_confirm": "gated",
+            "needs_handoff": "gated", "unverified": "commit_unverified",
+            }.get(turn.status, "request_failed")
 
 
 # The unfilled slots, in the words a person would use for them.
@@ -515,17 +538,19 @@ class Agent:
             if closed:
                 return Turn("needs_handoff",
                             f"{closed} 앱이 열려 있지 않아요. 이 앱에서 할 일이면 연 뒤 다시 실행하고, "
-                            f"다른 앱이면 이름을 같이 말씀해 주세요: haejo launch {closed} --helper")
+                            f"다른 앱이면 이름을 같이 말씀해 주세요: haejo launch {closed} --helper",
+                            error="application_not_running")
             if not _asks_for_terminal(intent, target):
                 if re.search("터미널|terminal", intent, re.I):
                     return Turn("unknown_task",
                                 "터미널에서 할 일인지 알 수 없어요. 터미널에서 할 일이면 "
-                                "“터미널에서 …”라고, 아니면 앱 이름을 같이 말씀해 주시겠어요?")
+                                "“터미널에서 …”라고, 아니면 앱 이름을 같이 말씀해 주시겠어요?",
+                                error="app_not_named")
                 target = ""
         if not target:
             return Turn("unknown_task",
                         "어느 앱에서 할 일인지 알 수 없어요. 앱 이름을 같이 "
-                        "말씀해 주시겠어요?")
+                        "말씀해 주시겠어요?", error="app_not_named")
         self.narrate(f"처음 하는 일이라 화면을 보면서 해볼게요: {goal}")
         # What the request authorizes, from the user's own words. Without a
         # reading there is none, and the loop falls back to looking and typing
@@ -618,7 +643,7 @@ class Agent:
                 receipt = replace_state(receipt, RECOVERED)
         did = ("여기까지 했어요: " + ", ".join(r.did[:8])
                + (" …" if len(r.did) > 8 else "")) if r.did else ""
-        detail = {"screens": r.path, "asked": r.asked, "did": r.did,
+        detail = {"stop_reason": getattr(r, "stop_reason", ""), "screens": r.path, "asked": r.asked, "did": r.did,
                   "state": receipt.state, "checked": receipt.checked,
                   "unchecked": receipt.unchecked,
                   "undone": undone.__dict__ if undone else None}
@@ -938,7 +963,7 @@ class Agent:
         hooks = self.commit_adapter_hooks(receipt)
         problem = self.pin_window(flow)
         if problem is not None:
-            return Turn("failed", f"이 절차가 쓰는 창을 찾지 못했어요: {problem.get('error')}", flow.name)
+            return Turn("failed", f"이 절차가 쓰는 창을 찾지 못했어요: {problem.get('error')}", flow.name, problem)
         walk = None
         if self.general is not None:
             def walk(goal, question, choice):

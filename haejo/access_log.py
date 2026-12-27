@@ -391,7 +391,7 @@ class AccessLog:
                 pass
 
 
-def record_failure(error, stage=None):
+def record_failure(error, stage=None, target=None):
     """Name why a run failed, so the history shows a reason and not only an exit code.
 
     Only closed codes reach the receipt; free text (selectors, typed values,
@@ -401,7 +401,7 @@ def record_failure(error, stage=None):
     if log is not None:
         if not (isinstance(error, str) and _CODE.fullmatch(error)):
             error = 'unknown_failure'
-        log.task_result({'status': 'failed', 'error': error, 'stage': stage})
+        log.task_result({'status': 'failed', 'error': error, 'stage': stage, 'target': target})
 
 
 class AccessLoggingDriver:
