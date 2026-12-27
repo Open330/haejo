@@ -78,6 +78,18 @@ class FirstRunVMTests(unittest.TestCase):
         self.assertIsNone(check.settings_button(card, 0))
         self.assertEqual(741, check.settings_button(card, 1)['cy'])
 
+    def test_a_new_27_3_vm_is_read_as_it_was_on_2026_12_28(self):
+        card = [line('ㅇ 확면 캡처 (선택)', 654, 713, 300, 44), line('설정 열기', 1589, 740, 101)]
+        self.assertIsNone(check.settings_button(card, 0))
+        self.assertEqual(755, check.settings_button(card, 1)['cy'])
+        # Three apps are listed and the thin + under them was not read.
+        apps = [line('System & App Protection Override', 884, 264, 414), line('Apps that override system and app', 884, 298, 815),
+                *(line(name, 868, y) for name, y in (('osascript', 414), ('sshd-keygen-wrapper', 512), ('tart-guest-agent', 610))),
+                *(line('Control your entire Mac and all apps', 903, y, 380) for y in (446, 544, 642))]
+        self.near(('click', 405, 357), self.next_step(*apps))
+        picker = [line('Cancel', 1571, 999, 84), line('Add', 1756, 996, 53)]
+        self.near(('click', 891, 505), self.next_step(*apps, *picker, line('_ TextEdit', 497, 907, 140), line('TextEdit', 970, 761, 123)))
+
     def test_only_the_first_screen_capture_list_is_used(self):
         # 27.3 with three apps allowed; the audio-only list below is empty.
         pane = [line('osascript', 580, 383, 122, 27), line('tart-guest-agent', 580, 544, 211, 24),

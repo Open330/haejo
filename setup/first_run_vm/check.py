@@ -46,7 +46,7 @@ def settings_button(lines, which):
     """The settings button of the app-control card (0) or the screen-capture card (1)."""
     hits = sorted(VM.find(lines, r'^설정 (다시 )?열기$', exact=True), key=lambda l: l['cy'])
     if which == 0:   # never the other card's, even when this one is covered
-        other = VM.find(lines, r'화면 캡.*선택')   # its circle can be read as an O in front
+        other = VM.find(lines, r'면 캡.*선택')   # read as 확면 or 캡치 too, with the circle as an O in front
         hits = [l for l in hits if not other or l['cy'] < other[0]['cy'] - 30]
         return hits[0] if hits else None
     return hits[-1] if hits else None
@@ -87,7 +87,8 @@ def app_list_step(lines, app_name='Haejo Helper', target='TextEdit'):
 
     picker = find(lines, r'^Add$', exact=True)
     if picker and find(lines, r'^Cancel$', exact=True):
-        if len(find(lines, rf'^{target}$', exact=True)) > 1:   # the row and its preview
+        # The row and its preview; OCR can read the row's icon as a letter.
+        if len(find(lines, rf'^(?:\S{{1,2}} )?{target}$', exact=True)) > 1:
             return at('click', picker[0])
         first = find(lines, r'^App Store$', exact=True)
         return at('choose', first[0]) if first else ('wait', 0, 0)
@@ -97,7 +98,7 @@ def app_list_step(lines, app_name='Haejo Helper', target='TextEdit'):
         return at('click', choose[0]) if choose else ('wait', 0, 0)
     sheet = find(lines, r'^Choose when this app can')
     if sheet:
-        row = find(lines, rf'^{target}$', exact=True)
+        row = find(lines, rf'^(?:\S{{1,2}} )?{target}$', exact=True)
         empty = find(lines, r'^No Items$', exact=True)
         if row:
             always = find(lines, r'^Always$', exact=True)
@@ -124,6 +125,11 @@ def app_list_step(lines, app_name='Haejo Helper', target='TextEdit'):
         description = find(lines, r'^Apps that override')
         if empty and description:
             return 'click', description[0]['x'] - 74, empty[0]['cy'] + 71
+        if description:   # apps are listed and the + was not read: it follows the last row
+            rows = [l['cy'] for l in lines if -40 < l['x'] - description[0]['x'] < 60
+                    and l['cy'] > description[0]['cy'] + 60]
+            if rows:
+                return 'click', description[0]['x'] - 74, max(rows) + 58
     return 'wait', 0, 0
 
 
@@ -402,7 +408,7 @@ expect eof
             while True:
                 lines, path = self.screen(f'dmg-window-{attempt}')
                 pairs = [(a, h) for a in self.find(lines, r'^Applications$', exact=True)
-                         for h in self.find(lines, r'^Haejo$', exact=True)
+                         for h in self.find(lines, r'^[Hh]aejo$', exact=True)
                          if abs(a['cy'] - h['cy']) < 30 and h['cx'] > a['cx']]
                 if pairs:
                     apps, haejo = pairs[0][0], [pairs[0][1]]
@@ -448,12 +454,13 @@ expect eof
         return {'installed_kb': int(previous)}
 
     def first_open(self):
-        self.sh('open /Applications/Haejo.app')
+        # On 27.3 `open` returns only once the prompt is answered.
+        self.sh('open /Applications/Haejo.app >/dev/null 2>&1 &')
         hits, lines, _ = self.wait_for(r'app downloaded|want to open it', 'gatekeeper-prompt', timeout=60)
         button = [l for l in self.find(lines, r'^Open$', exact=True) if l['cy'] > hits[0]['cy']]
         self.click(button[0]['cx'], button[0]['cy'])
         _, lines, path = self.wait_for(r'앱 조작 권한', 'haejo-window', timeout=60)
-        connected = bool(self.find(lines, r'연결 완료|연결했어요'))
+        connected = bool(self.find(lines, r'연결 완료|연결했어요|스킬을 준비했어요'))
         return {'agents_connected': connected, 'screenshot': path.name}
 
     def layout(self, lines, path, pane_title):
@@ -503,24 +510,25 @@ expect eof
         # Settings after a grant; an earlier build stayed behind it).
         self.sh('osascript -e \'quit app "System Settings"\'', check=False)
         time.sleep(2)
-        heading = r'앱 조작 권한 켜기' if which == 0 else r'화면 캡.*권한 켜기'
+        heading = r'앱 조작 권한 켜기' if which == 0 else r'면 캡.*권한 켜기'
         pane_title = r'Device Control and Data Access|Accessibility$' if which == 0 else r'Screen & System Audio Recording'
         self.close_notices(label)
         for attempt in range(3):   # a first click may only bring the window forward
             lines, path = self.screen(f'{label}-uncover')
-            if not self.find(lines, r'^설정 (다시 )?열기$', exact=True):
-                # Another window covers the button: click what shows of setup, as a person would.
-                visible = self.find(lines, r'에이전트 연결|첫 작업|앱 조작 권한|연결 완료')
+            if settings_button(lines, which) is None:
+                # Another window covers this card's button: click what shows of setup, as a person would.
+                visible = self.find(lines, r'에이전트 연결|첫 작업|앱 조작 권한|연결 완료|작업 준비 완료')
                 if visible:
                     self.click(visible[0]['cx'], visible[0]['cy'])
                     time.sleep(1.5)
-            if which == 1 and not self.find(lines, r'화면 캡.*선택'):
+                    lines, _ = self.screen(f'{label}-uncovered')
+            if which == 1 and not self.find(lines, r'면 캡.*선택'):
                 # The optional card follows the first task and may sit below the viewport.
                 content = self.find(lines, r'첫 작업|기본 작업 준비 완료|에이전트 연결')
                 if content:
                     self._vncdo('move', content[-1]['cx'], content[-1]['cy'],
                                 'click', 5, 'click', 5, 'click', 5, 'click', 5)
-                    self.wait_for(r'화면 캡.*선택', f'{label}-card', timeout=12)
+                    self.wait_for(r'면 캡.*선택', f'{label}-card', timeout=12)
             _, lines, shown = self.wait_for(r'^설정 (다시 )?열기$', f'{label}-before', exact=True)
             target = settings_button(lines, which)   # a granted card has no button
             if target is None:
