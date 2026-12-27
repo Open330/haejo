@@ -17,6 +17,7 @@ from haejo.agent import Agent
 from haejo.ask import Q, ask
 from haejo.general import GeneralResult, run as run_general
 from haejo.helper import InheritedHelperDriver
+from haejo.judge import model_decider
 from haejo.provider_observation import capture_provider_calls, provider_failure_reason
 from haejo.provider_result import UNAVAILABLE_REASONS, ModelNotInstalled, ProviderUnavailable
 
@@ -113,6 +114,18 @@ class NoModelTests(unittest.TestCase):
                     self.assertIsNone(ask(Q("kind", "q", lambda raw: raw), narrate=said.append))
                 self.assertIn("AI에 로그인되어 있지 않아요", said[-1])
                 self.assertNotIn("no_answer", said[-1])
+
+    def test_writing_and_compile_say_the_reason_too(self):
+        self.refused("not_logged_in")
+        said = []
+        self.assertIsNone(model_decider(narrate=said.append).compose("인사말", {}))
+        self.assertIn("(글을 받지 못했습니다: AI에 로그인되어 있지 않아요", said[-1])
+        out = io.StringIO()
+        with mock.patch.object(cli, "_make_driver"), \
+                mock.patch.object(authoring, "author", side_effect=ProviderUnavailable("not_logged_in")), \
+                contextlib.redirect_stdout(out):
+            self.assertEqual(1, cli.main(["compile", "메모에 인사말 적기"]))
+        self.assertIn("compile_failed: AI에 로그인되어 있지 않아요", out.getvalue())
 
     def test_only_a_caller_that_asked_is_stopped(self):
         question = Q("kind", "q", lambda raw: raw)
