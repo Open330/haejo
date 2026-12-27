@@ -1003,9 +1003,8 @@ def _author(intent: str, driver: Driver, target: str | None,
             # The provider fell over mid-loop. Losing the attempt that already
             # succeeded because a LATER call could not be made would throw away
             # work the person paid for; stop here and hand back what we have.
+            # The reason is said once: below with the recipe, or by the caller.
             last_error = e
-            if narrate:
-                narrate(f"  ⚠ 더 고치지 못했습니다 — {unavailable_words(str(e)) or e}")
             break
         if not verify:
             return flow
@@ -1096,7 +1095,14 @@ def _attempt(prompt: str, intent: str, target: str, provider: str, obs: dict,
     if spec.get('target') != target:
         raise ValueError('authored target differs from observed target')
     spec["_intent"] = intent          # provenance for the authorization scope
-    flow = _to_flow(spec, target_identity=target_identity)
+    try:
+        flow = _to_flow(spec, target_identity=target_identity)
+    except KeyError as e:
+        raise ValueError(f"recipe is missing {e}") from e
+    except (TypeError, AttributeError) as e:
+        # An invented selector field or a list where an object belongs is the
+        # model's mistake like any other: say so and let it correct itself.
+        raise ValueError(f"malformed recipe: {e}") from e
     _check_authored_literal_ambiguity(flow, obs['tree'])
     # A recipe that cannot verify its own typing would be refused at run time,
     # which is a confusing way to learn the model forgot something. Give such a
