@@ -270,7 +270,7 @@ enum Permission: CaseIterable {
         case .control: return perApp
             ? "개인정보 보호 및 보안 › 시스템 및 앱 보호 기능 오버라이드 (System & App Protection Override)"
             : "개인정보 보호 및 보안 › 손쉬운 사용 (macOS 27: Device Control and Data Access)"
-        case .screen: return "개인정보 보호 및 보안 › 화면 기록 (Screen & System Audio Recording)"
+        case .screen: return "개인정보 보호 및 보안 › 화면 및 시스템 오디오 녹음 (Screen & System Audio Recording)"
         }
     }
     var settingsURL: URL {

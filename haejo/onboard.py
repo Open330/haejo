@@ -52,7 +52,7 @@ def check_all() -> list[Check]:
         Check("accessibility", ax, "앱 조작 권한(손쉬운 사용 / Device Control and Data Access / System & App Protection Override)",
               "목록에서 이 앱을 켜주세요(macOS 27.3부터는 + 로 추가하고 조작할 앱을 고릅니다). 그러면 버튼을 대신 눌러드릴 수 있어요.",
               "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"),
-        Check("screen_recording", sr, "화면 읽기 권한(화면 기록)",
+        Check("screen_recording", sr, "화면 읽기 권한(화면 및 시스템 오디오 녹음)",
               "목록에서 이 앱을 켜주세요. 스크린샷이 필요한 앱에서만 씁니다.",
               "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"),
     ]
@@ -70,7 +70,7 @@ def _screen_recording_for(c: "Check", helper: dict) -> "Check":
     if helper.get("built"):
         name = helper.get("screen_name") or helper.get("name") or "Haejo Helper"
         return replace(c, ok=helper.get("screen_capture") is True,
-                       title=f"화면 읽기 권한(화면 기록) — '{name}'",
+                       title=f"화면 읽기 권한(화면 및 시스템 오디오 녹음) — '{name}'",
                        fix_hint=f"목록에서 '{name}' 를 켜주세요. 창 이미지가 필요한 기능에서만 씁니다.")
     import os, sys
     name = os.path.basename(os.path.realpath(sys.executable))

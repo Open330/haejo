@@ -1357,7 +1357,7 @@ class Driver:
             return {"available": False, "reason": f"unavailable: {exc}"}
         if allowed is not True:
             return {"available": False, "reason": "screen_capture_permission_missing",
-                    "detail": "시스템 설정 > 개인정보 보호 및 보안 > 화면 기록 에서 켜주세요"}
+                    "detail": "시스템 설정 > 개인정보 보호 및 보안 > 화면 및 시스템 오디오 녹음 에서 켜주세요"}
         # Even when it is available, a picture is something to READ. It does
         # not authorize an action and it does not witness a commit — the same
         # rule `visual.py` states for the browser, kept here so one transport
