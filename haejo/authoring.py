@@ -865,9 +865,20 @@ def said_as(name: str, said: str) -> str:
     return use
 
 
-def _named_app(intent: str, driver: Driver, only_as_place: bool = False) -> tuple[str | None, bool]:
+def places_named(intent: str, driver: Driver) -> dict[str, str]:
+    """Every app the request names as a place, with the name that was said.
+
+    "사파리에서 본 주소를 메모에 적어줘" has two, so neither is the one app.
+    """
+    uses, _ = _app_uses(intent, driver)
+    places = {bundle: said["place"] for bundle, said in uses.items() if "place" in said}
+    return dict(sorted(places.items(), key=lambda item: intent.lower().find(item[1].lower())))
+
+
+def _app_uses(intent: str, driver: Driver) -> tuple[dict[str, dict[str, str]], list]:
+    """How each app is named (see `said_as`), with the first name used so."""
     said = intent.lower()
-    uses: dict[str, set[str]] = {}
+    uses: dict[str, dict[str, str]] = {}
     # The system names its apps in its own language while people name them in
     # theirs, so an English-locale Mac never matches "계산기" on its own.
     names = list((_WINDOWS_APP_ALIASES if sys.platform == "win32" else _APP_ALIASES).items())
@@ -876,13 +887,18 @@ def _named_app(intent: str, driver: Driver, only_as_place: bool = False) -> tupl
     for name, bundle in names:
         use = said_as(name, said)
         if use:
-            uses.setdefault(bundle, set()).add(use)
+            uses.setdefault(bundle, {}).setdefault(use, name)
     if sys.platform != "win32":
         for name, bundle in _PLACE_ONLY_ALIASES.items():
             if said_as(name, said) == "place":
-                uses.setdefault(bundle, set()).add("place")
+                uses.setdefault(bundle, {}).setdefault("place", name)
     if not uses and sys.platform != "win32" and _REMINDERS_AS_A_PLACE.search(said):
-        uses["com.apple.reminders"] = {"place"}
+        uses["com.apple.reminders"] = {"place": "미리 알림"}
+    return uses, apps
+
+
+def _named_app(intent: str, driver: Driver, only_as_place: bool = False) -> tuple[str | None, bool]:
+    uses, apps = _app_uses(intent, driver)
     named = sorted(uses)
     if len(named) > 1 or only_as_place:
         # Two names, one of them only the subject: the place is the app.
