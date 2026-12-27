@@ -351,41 +351,56 @@ final class AccessoryPanel: NSPanel {
     }
     func show(for permission: Permission, app: URL, perApp: Bool) {
         let choosing = permission == .control && perApp
+        // 27.3's screen list takes no dropped app either, not even from Finder.
+        let adding = permission == .screen && perApp
         self.app = app
         icon.helperURL = app
         icon.image = NSWorkspace.shared.icon(forFile: app.path)
-        icon.draggable = !choosing
+        icon.draggable = !perApp
         icon.setAccessibilityLabel(choosing
             ? "\(permissionAppName(app)). 시스템 설정의 + 메뉴에서 이 이름을 고르세요."
+            : adding ? "\(permissionAppName(app)). 시스템 설정의 +를 누르고 이 앱을 고르세요."
             : "\(permissionAppName(app)). 이 아이콘을 옆 시스템 설정 창의 앱 목록으로 끌어다 놓으세요.")
-        icon.toolTip = choosing ? nil : "이 아이콘을 누른 채 설정 창의 앱 목록으로 옮긴 뒤 놓으세요."
-        source.stringValue = choosing ? "1. 목록 아래 +를 누르고 이 앱을 고르세요" : "1. 이 앱 아이콘을 끌어오세요"
+        icon.toolTip = perApp ? nil : "이 아이콘을 누른 채 설정 창의 앱 목록으로 옮긴 뒤 놓으세요."
+        source.stringValue = choosing ? "1. 목록 아래 +를 누르고 이 앱을 고르세요"
+            : adding ? "1. 위쪽 목록 바로 아래의 +를 누르세요" : "1. 이 앱 아이콘을 끌어오세요"
         name.stringValue = permissionAppName(app)
         identity.stringValue = choosing
             ? "+ 메뉴의 ‘최근 요청(Recently Requested)’ 아래에 있어요."
+            : adding
+            ? "목록에 이 앱이 이미 있으면 옆 스위치만 켜세요."
             : permission == .control
             ? "Haejo의 앱 조작 도우미입니다. 아래 앱 이름을 설정 목록에서 찾아 허용하세요."
             : "이 Haejo 앱에 화면 기록을 허용합니다. 같은 앱이 있으면 스위치만 켜세요."
         dropWhere.stringValue = choosing
             ? "2. ‘앱 선택(Choose Apps)’을 누르고, 새 창의 +로 Haejo가 조작할 앱을 추가하세요."
+            : adding
+            ? "2. Mac 암호를 입력한 뒤, 열리는 창에서 ‘\(permissionAppName(app))’를 고르고 ‘추가(Add)’를 누르세요."
             : permission == .screen
             ? "2. 옆의 ‘시스템 설정’ 창\n위쪽 ‘화면 및 시스템 오디오 기록’의 앱 목록 안에 놓으세요."
             : "2. 옆의 ‘시스템 설정’ 창\n‘손쉬운 사용 / Device Control and Data Access’의 앱 목록 안에 놓으세요."
         dropHint.stringValue = choosing
             ? "첫 작업에는 텍스트 편집기(TextEdit)가 필요해요. 앱을 하나도 추가하지 않고 닫으면 권한이 켜지지 않아요."
+            : adding
+            ? "아래쪽 ‘시스템 오디오만 녹음(System Audio Recording Only)’의 +가 아니에요. 이 목록에는 앱을 끌어다 놓을 수 없어요."
             : "앱 이름과 스위치가 줄지어 있는 목록의 빈 곳이나 행 사이에 놓으세요."
         dropWhere.invalidateIntrinsicContentSize(); dropHint.invalidateIntrinsicContentSize()
         dropHeight.constant = dropWhere.fittingSize.height + dropHint.fittingSize.height + 30
         steps.stringValue = choosing
             ? "3. 앱 옆 ‘먼저 물어보기(Ask First)’를 ‘항상(Always)’으로 바꾸고 ‘완료(Done)’를 누르세요. 그대로 두면 macOS가 다시 물을 때 작업이 멈춰요."
+            : adding
+            ? "3. ‘\(permissionAppName(app))’ 옆 스위치가 꺼져 있으면 켜세요."
             : "3. ‘\(permissionAppName(app))’ 옆 스위치를 켜세요."
         fallback.stringValue = (choosing
             ? "+ 메뉴에서 ‘앱 선택…(Choose App…)’을 누르세요. 먼저 ‘이 앱 위치 복사’를 누르고, "
+            : adding
+            ? "‘이 앱 위치 복사’를 누르고, "
             : "Finder에서 선택된 앱을 끌어다 놓아도 됩니다.\n+ 버튼을 쓸 때는 ‘이 앱 위치 복사’를 누르고, ")
-            + "파일 선택 창에서 Shift + Command + G를 누른 다음 Command + V → Return으로 이동해 ‘\(choosing ? "추가" : "열기")’를 누르세요."
-        helpTitle = choosing ? "메뉴에 없나요? 다른 방법 보기" : "드래그가 안 되나요? 다른 방법 보기"
+            + "파일 선택 창에서 Shift + Command + G를 누른 다음 Command + V → Return으로 이동해 ‘\(perApp ? "추가" : "열기")’를 누르세요."
+        helpTitle = choosing ? "메뉴에 없나요? 다른 방법 보기"
+            : adding ? "창에 이 앱이 없나요? 다른 방법 보기" : "드래그가 안 되나요? 다른 방법 보기"
         heading.stringValue = "\(permission.title) 권한 켜기"
-        state.stringValue = choosing ? "앱을 추가하면 자동으로 확인합니다." : "스위치가 켜지면 자동으로 확인합니다."
+        state.stringValue = perApp ? "앱을 추가하면 자동으로 확인합니다." : "스위치가 켜지면 자동으로 확인합니다."
         alternative.isHidden = true
         helpButton.title = helpTitle
         fitContent()
