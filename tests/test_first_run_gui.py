@@ -75,7 +75,21 @@ class FirstRunGUIStateTests(unittest.TestCase):
         state.firstTaskAppRefused = true
         message.stringValue = Self.connectedBeforeGrant
         render(); contentStack.layoutSubtreeIfNeeded()
-        assert(!allowFirstTaskAppButton.isHidden && startFirstRunButton.isEnabled)
+        assert(badge.stringValue == "TextEdit 권한 확인 필요")
+        assert(!allowFirstTaskAppButton.isHidden && allowFirstTaskAppButton.isEnabled)
+        assert(startFirstRunButton.isHidden && !startFirstRunButton.isEnabled)
+        assert(!askFirstButton.isHidden && askFirstButton.isEnabled)
+        assert(firstRunHint.stringValue.contains(askFirstButton.title))
+        assert(askFirstButton.frame.width + 1 >= askFirstButton.fittingSize.width)
+        startFirstRun() // stale action from before the per-app receipt
+        assert(testTerminalOpenCount == 0)
+        allowFirstTaskAppButton.performClick(nil)
+        assert(testSettingsOpens == 1 && testTerminalOpenCount == 0)
+        checkInFlight = true
+        render()
+        assert(!askFirstButton.isEnabled && !allowFirstTaskAppButton.isEnabled)
+        checkInFlight = false
+        render(); contentStack.layoutSubtreeIfNeeded()
         assert(message.isHidden, "Still says to turn on a permission that is on")
         assert(firstRunHint.stringValue.contains(allowFirstTaskAppButton.title))
         assert(allowFirstTaskAppButton.frame.width + 1 >= allowFirstTaskAppButton.fittingSize.width)
@@ -85,7 +99,19 @@ class FirstRunGUIStateTests(unittest.TestCase):
             contentStack.cacheDisplay(in:contentStack.bounds, to:rep)
             try! rep.representation(using:.png, properties:[:])!.write(to:URL(fileURLWithPath:CommandLine.arguments[i+1] + ".refused.png"))
         }
+        askFirstButton.performClick(nil)
+        assert(testTerminalOpenCount == 1 && testSettingsOpens == 1)
+        startWithAskFirst()
+        assert(testTerminalOpenCount == 1, "Starting twice opened two sessions")
+        startingFirstRun = false
+        testTerminalOpenCount = 0
         state.firstTaskAppRefused = false
+        render()
+        assert(askFirstButton.isHidden && !askFirstButton.isEnabled)
+        assert(!startFirstRunButton.isHidden && startFirstRunButton.isEnabled)
+        assert(badge.stringValue == "기본 작업 준비 완료")
+        startWithAskFirst()
+        assert(testTerminalOpenCount == 0)
         // A connection failure stays while it is true and goes once it is not.
         connection = .missing
         message.stringValue = "failed"; shownConnectionFailure = ("failed", .missing)
@@ -128,6 +154,8 @@ class FirstRunGUIStateTests(unittest.TestCase):
             external='NSWorkspace.shared.open([command],'
             self.assertEqual(1,source.count(external))
             stub=r'''var testTerminalOpenCount = 0
+var testSettingsOpens = 0
+func testOpenSettings() -> Bool { testSettingsOpens += 1; return true }
 var testAgentGuideOpens = true
 func testTerminalOpen(_ urls:[URL], withApplicationAt app:URL,
                       configuration:NSWorkspace.OpenConfiguration,
@@ -138,6 +166,16 @@ func testTerminalOpen(_ urls:[URL], withApplicationAt app:URL,
 }
 '''
             instrumented=source.replace(external,'testTerminalOpen([command],')
+            # Even a regression in the launch guards must use the test folder.
+            home='fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Haejo/First Run", isDirectory: true)'
+            self.assertEqual(1,instrumented.count(home))
+            instrumented=instrumented.replace(home,'URL(fileURLWithPath:CommandLine.arguments[2]).appendingPathComponent("fixture")')
+            discovery=instrumented.split('        detectedAgents = firstRunAgents(',1)[1].split('        agentPicker.removeAllItems()',1)[0]
+            instrumented=instrumented.replace('        detectedAgents = firstRunAgents('+discovery,
+                '        detectedAgents = [FirstRunAgent(name:"Codex", executable:URL(fileURLWithPath:"/usr/bin/false"))]\n')
+            settings='NSWorkspace.shared.open(Permission.control.settingsURL)'
+            self.assertEqual(1,instrumented.count(settings))
+            instrumented=instrumented.replace(settings,'testOpenSettings()')
             opener='NSWorkspace.shared.open(agentGuideURL)'
             self.assertEqual(1,instrumented.count(opener))
             instrumented=instrumented.replace(opener,'testAgentGuideOpens')
