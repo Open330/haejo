@@ -392,3 +392,9 @@ uv run --no-project --python 3.14 --with vncdotool==1.4.2 --with pillow==12.0.0 
 It needs [tart](https://github.com/cirruslabs/tart) and about 50 GB of free disk,
 takes about five minutes, and writes `first-run-vm.json` with a screenshot per
 step. `--keep` leaves the VM running for inspection.
+
+The default image is macOS 27.2. `--image` takes another tart image or local VM
+to clone; run it on macOS 27.3 before every public release, previews included
+(`first_run_vm_27_3` in [release readiness](release-readiness.md)). On 27.3 the
+check allows Haejo Helper to control TextEdit only, and the first task is
+`haejo first-run`.
