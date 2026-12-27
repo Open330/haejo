@@ -58,6 +58,9 @@ _WORDS = {
     "observation_unavailable": ("앱 화면을 읽지 못했어요.", "앱 창이 열려 있는지 확인하세요."),
     "contract_invalidated": ("Flow에 적힌 내용이 지금 화면과 맞지 않아 멈췄어요.", "Flow를 고쳐야 할 수 있어요."),
     "commit_unverified": ("변경이 끝났는지 확인하지 못했어요.", ""),
+    "decision_unavailable": ("AI에게 물어보는 단계인데 물어볼 AI가 연결되지 않았어요.", ""),
+    "decision_failed": ("AI에게 물어보는 단계에서 답을 받지 못했어요.", ""),
+    "decision_invalid": ("AI에게 물어보는 단계에서 쓸 수 있는 답을 받지 못했어요.", ""),
 }
 
 # Refused while the Flow was checked, usually before its first step. A decide
@@ -136,11 +139,11 @@ def explain(row):
 
 
 def _only_read(result):
-    """Every step reached was a read or a wait, and no other action was tried.
+    """Every step reached was a read, a wait or a question to the AI, and no other action was tried.
 
     Any other row or event (a recovery, a walked branch) leaves this False."""
     steps = [row for row in result.log if row.get("step") is not None]
-    return (bool(steps) and all(row.get("action") in _READS and not row.get("target_terminated")
+    return (bool(steps) and all(row.get("action") in (*_READS, "decide") and not row.get("target_terminated")
                                 and row.get("walked") is None for row in steps)
             and all(event.get("action", {}).get("name") == "read" for event in result.events))
 

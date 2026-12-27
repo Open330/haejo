@@ -204,6 +204,24 @@ class FailureGuidanceTests(unittest.TestCase):
                         self.assertIn(SAFE, said)
                         self.assertNotIn('동작은 했는데', said)
 
+    def test_a_question_the_ai_did_not_answer_sent_nothing(self):
+        click = calculator_example()['steps'][2]
+        ask = {'action': 'decide', 'params': {'question': '한 줄 인사말', 'compose': True, 'into': 'line'}}
+
+        def silent(*_):
+            return None
+        silent.compose = silent
+        with patch('haejo.judge.model_decider', return_value=silent):
+            for said in self.stop(Calculator(), steps=[ask]):
+                self.assertIn(SAFE, said)
+                self.assertNotIn('오류 코드', said)
+            self.assertIn('쓸 수 있는 답을 받지 못했어요', self.stop(Calculator(), steps=[ask])[0])
+            for said in self.stop(Calculator(), steps=[click, ask]):   # the click before it still counts
+                self.assertIn(SENT, said)
+                self.assertNotIn(SAFE, said)
+        for code in ('decision_unavailable', 'decision_failed', 'decision_invalid'):
+            self.assertTrue(failure_guidance.explain({'action': 'decide', 'error': code})[0])
+
     def test_a_disabled_control_was_not_pressed(self):
         class Disabled(Calculator):
             @property
