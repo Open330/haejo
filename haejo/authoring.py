@@ -44,9 +44,9 @@ Output ONLY JSON of this shape, no prose:
  "steps": [ ... ]}
 
 A step is one of two shapes. A MENU step carries a title path and NO selector:
-   {"action": "menu", "params": {"path": ["Format", ["Font"], ["Bold"]]},
+   {"action": "menu", "params": {"path": [["Format", "포맷"], ["Font", "서체"], ["Bold", "볼드체"]]},
     "intent_text": "굵게 만듭니다",
-    "postcondition": {"field": {"role": "CheckBox", "desc": "bold",
+    "postcondition": {"field": {"role": "CheckBox", "desc": ["bold", "볼드체"],
                                 "in_focused_window": true},
                       "equals": "1", "attribute": "Value"},
     "safety": { ... }}
@@ -88,11 +88,19 @@ advertises click.window_bound_element; it too needs a postcondition.
 
 `menu` is usually the right answer. Save, copy, close, quit, new window, "go to
 that folder" live in the MENU BAR and nowhere else, and the window often exposes
-no button for them at all. A menu step takes a title path instead of a selector,
-and each level may list alternatives, because menu titles are localized AND
-change with state (an unsaved document shows "Save\u2026", a saved one shows
-"Save" plus a separate "Save As\u2026"):
-  {"action": "menu", "params": {"path": ["File", ["Save As\u2026", "Save\u2026"]]}}
+no button for them at all. A menu step takes a title path instead of a selector.
+Menu titles are localized, so each level lists the names of the SAME command in
+different languages, English and Korean:
+  {"action": "menu", "params": {"path": [["File", "파일"], ["Save As\u2026", "별도 저장\u2026"]]}}
+Exactly one item on screen may match a level; two make the step fail as
+ambiguous. Never put two different commands in one list, not even as a fallback:
+an unsaved document shows "Save\u2026" and "Save As\u2026" side by side, and a saved
+one shows "Save" beside "Save As\u2026". Name only the command the request needs.
+Korean titles as macOS shows them: File 파일, Edit 편집, View 보기, Go 이동,
+Format 포맷, Font 서체, Bold 볼드체, New 신규, Save 저장, Save\u2026 저장\u2026,
+Save As\u2026 별도 저장\u2026, Select All 모두 선택, Go to Today 오늘로 이동.
+For any other command add a translation only when you know it is the title macOS
+shows; do not guess one.
 Menu items are NOT in the tree you were given \u2014 an app's menu bar runs to
 thousands of items. Address them by the title a person reads.
 
