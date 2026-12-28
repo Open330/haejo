@@ -5,6 +5,7 @@ try testTreeDiagnostics()
 try await testTreeApproval()
 testDirectSession()
 testDirectFocusAndReadback()
+testCorrectionAndDelayedRollback()
 testDirectClickOutcomes()
 await testApprovalOrder()
 for text in ["전송 버튼 누르지 마", "전송하지마 버튼 눌러", "안눌러 버튼 눌러",

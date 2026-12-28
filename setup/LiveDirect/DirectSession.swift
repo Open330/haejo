@@ -135,9 +135,14 @@ enum DirectStep: Equatable {
 
 struct DirectReadback {
     private var matches = 0
+    // In recovery mode keep observing until the end of the sampling
+    // window. A late rollback invalidates an early pair of exact reads.
+    let requireStableTail: Bool
+    init(requireStableTail: Bool = false) { self.requireStableTail = requireStableTail }
+    var confirmedAtEnd: Bool { matches >= 2 }
     mutating func observe(_ exact: Bool) -> Bool {
         matches = exact ? matches + 1 : 0
-        return matches >= 2
+        return !requireStableTail && confirmedAtEnd
     }
 }
 

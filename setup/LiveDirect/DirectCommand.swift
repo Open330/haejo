@@ -25,6 +25,20 @@ enum DirectCommand: Equatable, Sendable {
     ]
     private static let sensitiveWords: Set<String> = ["pin", "핀", "otp", "cvc", "cvv", "ssn", "pwd", "pw"]
 
+    // A correction is a complete new request. Never execute a suffix of
+    // a compound instruction or inherit the previous target/approval.
+    static func request(_ input: String, enabled: Bool) -> DirectCommand? {
+        guard enabled, input.hasPrefix("아니, ") else { return parse(input) }
+        let replacement = String(input.dropFirst("아니, ".count))
+        guard !replacement.hasPrefix("아니") else { return nil }
+        if let command = parse(replacement) { return command }
+        // Narrow shorthand for one unquoted label only.
+        let words = replacement.split(separator: " ", omittingEmptySubsequences: false)
+        guard words.count == 2, words[1] == "눌러", isPlain(String(words[0])),
+              words[0].allSatisfy({ $0.isLetter || $0.isNumber }) else { return nil }
+        return parse(String(words[0]) + " 버튼 눌러")
+    }
+
     static func parse(_ input: String) -> DirectCommand? {
         guard input.utf8.count <= 512, input.unicodeScalars.allSatisfy(isSafe), let (outer, quoted) = split(input) else { return nil }
         switch quoted.count {

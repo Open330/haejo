@@ -122,3 +122,34 @@ func testDirectFocusAndReadback() {
         precondition(DirectCommand.parse(text) == nil)
     }
 }
+
+func testCorrectionAndDelayedRollback() {
+    let text = "아니, Next 눌러"
+    precondition(DirectCommand.request(text, enabled: false) == nil)
+    precondition(DirectCommand.request(text, enabled: true) == .press("Next"))
+    precondition(DirectCommand.request("아니, 멈춰", enabled: true) == .stop)
+    for rejected in ["아니, Next 누르지 마", "Top 눌러 아니, Next 눌러", "아니, 아니, Next 눌러",
+                     "아니, 멈춰 눌러", "아니, Next 눌러 그리고 멈춰", "아니, PIN에 “123” 써"] {
+        precondition(DirectCommand.request(rejected, enabled: true) == nil)
+    }
+    var s = DirectSession<String>()
+    let old = s.begin(.press("Top"))!
+    precondition(s.stage("Top", id: old, now: 0))
+    let next = s.begin(DirectCommand.request(text, enabled: true)!)!
+    precondition(s.approve("Top", id: old, now: 1) == nil)
+    precondition(s.stage("Next", id: next, now: 1))
+    precondition(s.approve("Next", id: next, now: 2) == .press("Next"))
+    precondition(s.approve("Next", id: next, now: 3) == nil)
+    precondition(!s.stage("Top", id: old, now: 8))
+    s.beginVerification()
+    precondition(s.interruptionNotice != nil)
+    s.stop()
+    precondition(!s.checkingResult && s.releasedForExecution)
+
+    for (samples, expected) in [([true,true,true,false], false), ([true,true,false,true], false),
+                                ([false,false,true,true], true), ([true,true,true,true], true)] {
+        var check = DirectReadback(requireStableTail: true)
+        for sample in samples { precondition(!check.observe(sample)) }
+        precondition(check.confirmedAtEnd == expected)
+    }
+}

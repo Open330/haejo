@@ -112,17 +112,24 @@ final class CommandPanel: NSPanel {
             case .preparing: break
             case .listening: self.tell("듣고 있습니다.")
             case .partial(let text):
-                if DirectCommand.parse(text) == .stop { self.stop() }
-            case .final(let text): self.field.stringValue = text; self.search()
+                if DirectCommand.request(text, enabled: DirectOptions.current.enabled) == .stop { self.stop() }
+            case .final(let text):
+                self.field.stringValue = text
+                // The active field editor may still contain the previous command.
+                if DirectOptions.current.enabled { self.startSearch(text) }
+                else { self.search() }
             case .unavailable: self.reset("음성 인식을 사용할 수 없습니다. 명령을 입력하세요.")
             }
         }
     }
 
     func startSearch() {
-        let text = field.currentEditor()?.string ?? field.stringValue
+        startSearch(field.currentEditor()?.string ?? field.stringValue)
+    }
+
+    private func startSearch(_ text: String) {
         reset("대상을 찾고 있습니다.")
-        guard let command = DirectCommand.parse(text) else {
+        guard let command = DirectCommand.request(text, enabled: DirectOptions.current.enabled) else {
             DirectTrace(id: session.generation, phase: "intent").log("rejected")
             tell("명령을 확인하세요. 입력할 내용은 따옴표로 감싸세요."); return
         }
@@ -289,7 +296,7 @@ final class CommandPanel: NSPanel {
         }
         let version = revision
         session.beginVerification()
-        tell(unknown)
+        tell("클릭 요청을 보냈습니다. 버튼이 펼쳐졌는지 확인 중입니다.")
         worker = Task {
             var samples = [Bool?]()
             for _ in 0..<2 {
@@ -308,23 +315,24 @@ final class CommandPanel: NSPanel {
 
     private func verify(_ target: DirectAX, value: String, trace: DirectTrace) {
         let version = revision
+        let enabled = DirectOptions.current.enabled
         session.beginVerification()
         tell("입력한 값을 확인하고 있습니다.")
         worker = Task {
             let check = Task.detached {
-                var readback = DirectReadback()
+                var readback = DirectReadback(requireStableTail: enabled)
                 for delay in [80, 160, 320, 500] {
                     try await Task.sleep(for: .milliseconds(delay))
                     let exact = try target.verifyValue(value)
                     trace.log("readback=\(exact)")
                     if readback.observe(exact) { return true }
                 }
-                return false
+                return readback.confirmedAtEnd
             }
             let verified = await withTaskCancellationHandler {
                 (try? await check.value) == true
             } onCancel: { check.cancel() }
-            guard revision == version else { return }
+            guard revision == version, !Task.isCancelled else { return }
             let ok = verified && NSWorkspace.shared.frontmostApplication?.processIdentifier == target.pid
             trace.log("verified=\(ok)")
             reset(ok ? "입력란에서 요청한 값을 확인했습니다." :
