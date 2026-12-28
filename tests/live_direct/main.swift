@@ -82,4 +82,42 @@ for phrase in ["중단", "멈춰", "stop"] {
 }
 precondition(delivered.begin(.fill("Note", "서울")) != nil)
 precondition(!delivered.releasedForExecution)
+// Shorthand and spoken corrections exist only in the opt-in candidate.
+for (text, label) in [
+    ("아니 Next 눌러", "Next"), ("아니, Next 눌러", "Next"), ("아니,Next 눌러", "Next"), ("아니. Next 눌러.", "Next"),
+    ("아니，Next 눌러", "Next"), ("  아니,  Next   눌러 ", "Next"), ("Next 눌러", "Next"), ("Next 눌러!", "Next"),
+    ("Next 눌러 줘", "Next"), ("Next 좀 눌러주세요", "Next"), ("Next 클릭해 줘", "Next"), ("Next를 눌러", "Next"),
+    ("다음 눌러줘", "다음"), ("아니 저장을 눌러", "저장"), ("메모를 눌러", "메모"), ("바다마을 눌러", "바다마을"),
+] {
+    precondition(DirectCommand.request(text, enabled: true) == .press(label), text)
+    precondition(DirectCommand.request(text, enabled: false) == nil, text)
+    precondition(DirectCommand.request(text.decomposedStringWithCanonicalMapping, enabled: true) == .press(label), text)
+}
+precondition(DirectCommand.request("아니 다음 버튼 눌러", enabled: true) == .press("다음"))
+precondition(DirectCommand.request("아니 “Next” 눌러", enabled: true) == .press("Next"))
+precondition(DirectCommand.request("아니 메모에 “서울” 써 줘", enabled: true) == .fill("메모", "서울"))
+for stop in ["멈춰", "아니 멈춰", "아니, 그만해", "아니. 중단해 줘"] {
+    precondition(DirectCommand.request(stop, enabled: true) == .stop, stop)
+}
+for text in [
+    // Negation
+    "Next 누르지 마", "Next 안 눌러", "안 눌러", "못 눌러", "안눌러", "아니 안 눌러", "아니 Next 누르지 마", "절대 눌러", "하지마 눌러", "아니 눌러", "아니야 눌러",
+    // Stops and compounds
+    "멈춰 눌러", "아니 그만 눌러", "Next 눌러 그리고 멈춰", "Next 눌러 저장 눌러", "Next 누르고 저장 눌러", "저장하고 눌러", "Top 말고 Next 눌러", "Top 아니 Next 눌러",
+    "Top 눌러 아니 Next 눌러", "아니 아니 Next 눌러", "아니면 Next 눌러", "Next, 저장 눌러", "Next/저장 눌러", "Next 눌러줘 말고", "Next 눌러\n저장 눌러",
+    // Vague
+    "눌러", "좀 눌러", "이거 눌러", "그걸 눌러", "다시 눌러", "꾹 눌러", "네 눌러", "한번 눌러", "두번째 눌러", "오른쪽 눌러", "천천히 눌러", "버튼 눌러", "확인 눌러", "OK 눌러", "Next 눌러?", "꾹눌러", "큰 Next 눌러",
+    // Risky or sensitive
+    "전송 눌러", "아니 전송 눌러", "아니, 결제를 눌러", "삭제 눌러 줘", "Send 눌러", "ＳＥＮＤ 눌러", "탈퇴 눌러", "초기화 눌러", "구독취소 눌러", "Reset 눌러", "비밀번호 눌러", "PIN 눌러",
+    // Reported speech
+    "“Next 눌러”", "아니 “Next 눌러”", "“Next 눌러”라고 말했어", "‘Next 눌러’", "'Next 눌러'", "「Next 눌러」", "Next 눌러라고 했어", "친구가 Next 눌러", "“아니 Next 눌러” 읽어 줘",
+] {
+    precondition(DirectCommand.request(text, enabled: true) == nil, text)
+}
+// Risky labels keep the explicit grammar, on or off. Approval still follows.
+for enabled in [true, false] {
+    for (text, label) in [("전송 버튼 눌러", "전송"), ("“삭제” 눌러 줘", "삭제"), ("click “Send”", "Send"), ("확인 버튼 눌러", "확인")] {
+        precondition(DirectCommand.request(text, enabled: enabled) == .press(label), text)
+    }
+}
 print("Direct command and approval tests passed")

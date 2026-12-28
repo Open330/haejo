@@ -25,18 +25,60 @@ enum DirectCommand: Equatable, Sendable {
     ]
     private static let sensitiveWords: Set<String> = ["pin", "핀", "otp", "cvc", "cvv", "ssn", "pwd", "pw"]
 
+    /// Spoken without "버튼" or quotes, these words may be fillers, adverbs, positions, or consent
+    /// whose effect the word does not name. The explicit forms still accept them as labels.
+    private static let vagueWords: Set<String> = [
+        "다시", "빨리", "얼른", "어서", "당장", "지금", "이제", "바로", "먼저", "계속", "그냥", "일단", "제발", "혹시", "직접", "같이", "살짝", "세게", "길게", "짧게", "빠르게", "가볍게",
+        "그럼", "그러면", "그래", "그래서", "근데", "그런데", "그러니까", "아까", "방금", "나중", "나중에", "이것", "그것", "저것", "요거", "이걸", "그걸", "저걸", "요걸", "이건", "그건", "저건",
+        "누가", "언제", "어떻게", "얼마나", "무엇", "내가", "네가", "니가", "제가", "하나", "모두", "전부", "둘다", "위", "아래", "위에", "아래에", "옆에", "가운데", "맨위", "맨아래", "마지막",
+        "단추", "링크", "메뉴", "항목", "화면", "마우스", "it", "this", "that", "here", "there", "button", "link",
+        "확인", "동의", "수락", "허용", "완료", "아니", "아니오", "아니요", "ok", "okay", "yes", "no", "confirm", "agree", "accept", "allow", "done",
+    ]
+    private static let vagueEndings = ["번", "번째", "쪽", "거", "것", "히", "하고", "말고", "면서", "하면", "되면", "니까", "해서", "러서", "에서", "지만", "는데", "지마", "으로", "라고", "부터", "까지", "거나", "든지"]
+    /// Consequences beyond `requiresDocument`; "누르"/"눌러"/"클릭" mean a second instruction.
+    private static let refusedShorthandParts = [
+        "취소", "탈퇴", "해지", "초기화", "포맷", "지우", "지워", "제거", "로그아웃", "종료", "설치", "입금", "출금", "충전", "환불", "구독", "신청", "발송", "발행", "공유", "올리", "올려", "등록", "휴지통", "덮어",
+        "cancel", "reset", "erase", "format", "clear", "logout", "signout", "uninstall", "install", "unsubscribe", "subscribe", "share", "post", "upload", "order", "trash", "discard", "overwrite", "deactivate", "누르", "눌러", "클릭",
+    ]
+
     // A correction is a complete new request. Never execute a suffix of
     // a compound instruction or inherit the previous target/approval.
     static func request(_ input: String, enabled: Bool) -> DirectCommand? {
-        guard enabled, input.hasPrefix("아니, ") else { return parse(input) }
-        let replacement = String(input.dropFirst("아니, ".count))
-        guard !replacement.hasPrefix("아니") else { return nil }
-        if let command = parse(replacement) { return command }
-        // Narrow shorthand for one unquoted label only.
-        let words = replacement.split(separator: " ", omittingEmptySubsequences: false)
-        guard words.count == 2, words[1] == "눌러", isPlain(String(words[0])),
-              words[0].allSatisfy({ $0.isLetter || $0.isNumber }) else { return nil }
-        return parse(String(words[0]) + " 버튼 눌러")
+        guard enabled, input.utf8.count <= 512, input.unicodeScalars.allSatisfy(isSafe) else { return parse(input) }
+        var text = trim(input)
+        if text.hasPrefix("아니") {
+            // Speech recognition may write the pause as a comma, a period, or only a space.
+            let rest = text.dropFirst("아니".count)
+            guard let mark = rest.first, mark.isWhitespace || ",，、.。".contains(mark) else { return parse(input) }
+            text = trim(String(rest.dropFirst()))
+            guard !text.hasPrefix("아니") else { return nil }
+        }
+        return parse(text) ?? shorthandPress(text)
+    }
+
+    /// "Next 눌러": exactly one unquoted word, then a press verb. Everything else needs "버튼" or quotes.
+    private static func shorthandPress(_ text: String) -> DirectCommand? {
+        guard let (outer, quoted) = split(text), quoted.isEmpty,
+              let verb = pressVerbs.first(where: { outer[0].hasSuffix(" " + $0) }) else { return nil }
+        let word = dropObjectParticle(dropSoftener(trim(String(outer[0].dropLast(verb.count)))))
+        guard !word.isEmpty, word.allSatisfy({ $0.isLetter || $0.isNumber }), isPlain(word) else { return nil }
+        let key = word.precomposedStringWithCompatibilityMapping.lowercased()
+        // One Hangul syllable is more often an adverb or filler ("꾹", "또", "네") than a label.
+        guard key.count > 1 || !isHangul(key), !vagueWords.contains(key),
+              !vagueEndings.contains(where: { key.hasSuffix($0) }),
+              !refusedShorthandParts.contains(where: { key.contains($0) }),
+              !isSensitive(word), !requiresDocument(word) else { return nil }
+        return .press(word)
+    }
+    private static func isHangul(_ text: String) -> Bool {
+        text.precomposedStringWithCanonicalMapping.unicodeScalars.last.map { (0xAC00...0xD7A3).contains($0.value) } ?? false
+    }
+    /// Drops 을/를 only where it agrees with the syllable before it, so "바다마을" stays whole.
+    private static func dropObjectParticle(_ word: String) -> String {
+        guard let particle = word.last, particle == "을" || particle == "를" else { return word }
+        let stem = String(word.dropLast())
+        guard isHangul(stem), let last = stem.precomposedStringWithCanonicalMapping.unicodeScalars.last else { return stem }
+        return ((last.value - 0xAC00) % 28 != 0) == (particle == "을") ? stem : word
     }
 
     static func parse(_ input: String) -> DirectCommand? {
