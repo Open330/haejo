@@ -361,7 +361,9 @@ final class NativeSavePanelReader {
             formatValue = try text(popup, "AXValue")
             guard let value = formatValue, !value.isEmpty else { throw NativeSavePanelError.unavailable("invalid format") }
         }
-        let format = formatValue == "Rich Text Document" ? "rtf" : nil
+        // The popup says its format in the app's language. Exact names only:
+        // the kind with attachments is another format.
+        let format = formatValue.map(["Rich Text Document", "리치 텍스트 문서"].contains) == true ? "rtf" : nil
         if requireFormat && format == nil { throw NativeSavePanelError.unavailable("explicit RTF format unavailable") }
         var keepChanges: Int?
         if let checkbox = try control("KeepChangesButton", optional: true) {
