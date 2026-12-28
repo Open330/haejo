@@ -191,9 +191,9 @@ class WiringTests(unittest.TestCase):
         self.assertNotIn('if name=="scroll" { return web ? nil : "window_scope_requires_app" }', self.problem)
         branch = self.problem[self.problem.index('    if name=="scroll" {'):self.problem.index('    if name=="select_option"')]
         self.assertIn('if web { return nil }', branch)
-        self.assertIn('guard WindowScopedNativeScroll.parametersAllowed(action),\n'
-                      '              windowScopeNativeScrollBar(element,window:window,pid:scope.pid) != nil '
-                      'else { return "window_scope_requires_app" }', branch)
+        self.assertIn('guard WindowScopedNativeScroll.parametersAllowed(action) else { return "window_scope_requires_app" }\n'
+                      '        guard windowScopeNativeScrollBar(element,window:window,pid:scope.pid) != nil else {\n'
+                      '            return windowScopeScrollStop() ?? "window_scope_requires_app"', branch)
         # After identity, the window listing, the sheet/modal refusal and the element's own window check.
         order = ['nativeProcessStartIdentity(scope.pid)==scope.start', 'realWindows(of:',
                  'nativeWindowID($0)==scope.id && CFEqual($0,scope.window)', 'kAXModalAttribute',
@@ -226,7 +226,7 @@ class WiringTests(unittest.TestCase):
                  'diagnostic.status=="ok",matches.count==1,CFEqual(matches[0],scope.window)',
                  'kAXModalAttribute', '"AXSheets"', 'documentValidateElement(element,window:scope.window)',
                  'guard let bar=windowScopeNativeScrollBar(element,window:scope.window,pid:scope.pid) '
-                 'else { return "window_scope_requires_app" }',
+                 'else {\n        return windowScopeScrollStop() ?? "window_scope_requires_app"',
                  'proved=bar\n    return nil']
         positions = [self.recheck.index(marker) for marker in order]
         self.assertEqual(sorted(positions), positions)
@@ -243,31 +243,28 @@ class WiringTests(unittest.TestCase):
                  '(try? documentValidateElement(element,window:scope.window)) != nil',
                  'WindowScopedNativeScroll.sameBar(proved:bar,\n',
                  'again:windowScopeNativeScrollBar(element,window:scope.window,pid:scope.pid),',
-                 'same:{ CFEqual($0,$1) }) else { return parallelRefusal(scrollStop() ?? "window_scope_changed") }',
+                 'same:{ CFEqual($0,$1) }) else { return parallelRefusal(windowScopeScrollStop() ?? "window_scope_changed") }',
                  'attr(bar,kAXValueAttribute as String)', 'current.isFinite,current>=0,current<=1',
                  'let wanted=min(1.0,max(0.0,current+step))',
-                 'if let stop=scrollStop() { return parallelRefusal(stop) }',
+                 'if let stop=windowScopeScrollStop() { return parallelRefusal(stop) }',
                  'AXUIElementSetAttributeValue(bar,kAXValueAttribute as CFString,wanted as CFTypeRef)',
                  '"effect":"unknown"', '["type":"acted","action":"scroll","obs_id":obsID']
         positions = [write.index(marker) for marker in order]
         self.assertEqual(sorted(positions), positions)
-        # Stop or a gone caller: the helper is defined before any AX read and
-        # reports the stop code over "window_scope_changed".
-        stop = write.index('    func scrollStop() -> String? {\n')
+        # Stop or a gone caller reports the stop code over "window_scope_changed".
         self.assertIn('abortState.isStopped ? "aborted_by_user" : NativeApproval.callerGone() ? "client_disconnected" : nil',
-                      write)
-        self.assertLess(stop, write.index('nativeProcessStartIdentity(scope.pid)==scope.start'))
-        # The last scrollStop() guard sits after every AX read and directly
+                      _function(self.parallel, 'func windowScopeScrollStop('))
+        # The last windowScopeScrollStop() guard sits after every AX read and directly
         # before the sole setter: nothing reads AX between it and the write.
         setter = write.index('AXUIElementSetAttributeValue(')
-        last_guard = write.rindex('if let stop=scrollStop() { return parallelRefusal(stop) }', 0, setter)
-        self.assertEqual(last_guard, write.rindex('scrollStop()', 0, setter) - len('if let stop='))
+        last_guard = write.rindex('if let stop=windowScopeScrollStop() { return parallelRefusal(stop) }', 0, setter)
+        self.assertEqual(last_guard, write.rindex('windowScopeScrollStop()', 0, setter) - len('if let stop='))
         for read in ('attr(', 'AXUIElementCopy', 'windowScopeNativeScrollBar(', 'documentValidateElement(',
                      'nativeProcessStartIdentity(', 'AXUIElementGetPid(', 'AXUIElementIsAttributeSettable('):
             if read in write[:setter]:
                 self.assertLess(write[:setter].rindex(read), last_guard, read)
-        self.assertNotIn('return', write[last_guard + len('if let stop=scrollStop() { return parallelRefusal(stop) }'):setter])
-        self.assertEqual(1, write.count('if let stop=scrollStop() { return parallelRefusal(stop) }'))
+        self.assertNotIn('return', write[last_guard + len('if let stop=windowScopeScrollStop() { return parallelRefusal(stop) }'):setter])
+        self.assertEqual(1, write.count('if let stop=windowScopeScrollStop() { return parallelRefusal(stop) }'))
         # One write, of the parameter `bar`; no other bar search or lookup feeds it.
         self.assertEqual(1, write.count('AXUIElementSetAttributeValue('))
         self.assertEqual(1, write.count('windowScopeNativeScrollBar('))

@@ -20,7 +20,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / 'helper' / 'ParallelWindows.swift'
-FINAL_GUARD = 'if let stop=scrollStop() { return parallelRefusal(stop) }'
+FINAL_GUARD = 'if let stop=windowScopeScrollStop() { return parallelRefusal(stop) }'
 
 
 def _section(text, begin, end):
@@ -81,6 +81,9 @@ func attr(_ el: AXUIElement, _ name: String) -> CFTypeRef? {
 func documentValidateElement(_ element: AXUIElement, window: AXUIElement) throws {}
 func comboBoxChildren(_ node: AXUIElement, _ limit: Int) -> [AXUIElement]? { CFEqual(node, area) ? [bar] : nil }
 func nativeProcessStartIdentity(_ pid: pid_t) -> Double? { 1.0 }
+struct WindowListingDiagnostic { var status = "ok" }
+func realWindows(of app: AXUIElement, diagnostic: inout WindowListingDiagnostic) -> [AXUIElement] { [window] }
+func nativeWindowID(_ el: AXUIElement) -> CGWindowID? { 7 }
 func AXUIElementGetPid(_ el: AXUIElement, _ pid: UnsafeMutablePointer<pid_t>) -> AXError { pid.pointee = scopePid; return .success }
 func AXUIElementIsAttributeSettable(_ el: AXUIElement, _ a: CFString, _ s: UnsafeMutablePointer<DarwinBoolean>) -> AXError {
     s.pointee = true; return .success
@@ -113,6 +116,19 @@ for kind in ["stop", "gone"] {
     }
 }
 out["cases"] = cases
+// act()'s recheck: a stop during the bar proof is a stop, not a scope limit.
+var proved: AXUIElement?
+reset(-1, "")
+out["recheck_base"] = windowScopeNativeScrollRecheck(element, action, scope, proved: &proved) ?? ""
+var rechecks: [[String: Any]] = []
+for kind in ["stop", "gone"] {
+    for at in 1...reads {
+        reset(at, kind)
+        let code = windowScopeNativeScrollRecheck(element, action, scope, proved: &proved)
+        rechecks.append(["kind": kind, "at": at, "error": code ?? "", "proved": proved != nil])
+    }
+}
+out["rechecks"] = rechecks
 // The bar lookup alone: stop mid-scan reads no further roles and proves nothing.
 reset(1, "stop")
 out["bar_after_stop"] = windowScopeNativeScrollBar(element, window: window, pid: scopePid) == nil
@@ -131,12 +147,14 @@ class NativeScrollStopTest(unittest.TestCase):
         cls.text = SOURCE.read_text()
         cls.section = _section(cls.text, '// BEGIN WindowScopedNativeScroll', '// END WindowScopedNativeScroll')
         cls.bar_fn = _function(cls.text, 'func windowScopeNativeScrollBar(')
+        cls.stop_fn = _function(cls.text, 'func windowScopeScrollStop(')
+        cls.recheck_fn = _function(cls.text, 'func windowScopeNativeScrollRecheck(')
         cls.write_fn = _function(cls.text, 'func windowScopeNativeScrollWrite(')
 
     def run_probe(self, write_fn):
         with tempfile.TemporaryDirectory() as tmp:
             main = Path(tmp) / 'main.swift'
-            main.write_text(STUBS + self.section + '\n' + self.bar_fn + '\n' + write_fn + '\n' + PROBE)
+            main.write_text(STUBS + self.section + '\n' + self.stop_fn + '\n' + self.recheck_fn + '\n' + self.bar_fn + '\n' + write_fn + '\n' + PROBE)
             binary = Path(tmp) / 'probe'
             built = subprocess.run(['swiftc', '-O', str(main), '-o', str(binary)],
                                    capture_output=True, text=True, timeout=300)
@@ -158,6 +176,17 @@ class NativeScrollStopTest(unittest.TestCase):
             self.assertEqual(case['effect'], 'not_started', case)
             # Once stopped or disconnected, the scan reads no more roles.
             self.assertEqual(case['role_after'], 0, case)
+
+    def test_stop_during_the_recheck_is_not_a_scope_limit(self):
+        out = self.run_probe(self.write_fn)
+        self.assertEqual('', out['recheck_base'])
+        self.assertTrue(out['rechecks'])
+        for case in out['rechecks']:
+            want = 'aborted_by_user' if case['kind'] == 'stop' else 'client_disconnected'
+            # A flip on the last read still proves the bar; the write step then refuses.
+            self.assertIn(case['error'], (want, ''), case)
+            self.assertEqual(case['proved'], case['error'] == '', case)
+        self.assertTrue(any(case['error'] for case in out['rechecks']))
 
     def test_role_scan_is_bounded_by_stop(self):
         out = self.run_probe(self.write_fn)
@@ -183,8 +212,7 @@ class NativeScrollStopTest(unittest.TestCase):
             self.assertNotIn(read, between)
             self.assertLess(fn.rindex(read), guard)
         self.assertEqual(fn.count('AXUIElementSetAttributeValue('), 1)
-        stop = fn[fn.index('func scrollStop()'):]
-        stop = stop[:stop.index('\n    }\n')]
+        stop = self.stop_fn
         # Stop wins over a gone caller (callerGone includes stop).
         self.assertLess(stop.index('abortState.isStopped'), stop.index('NativeApproval.callerGone()'))
         self.assertLess(stop.index('"aborted_by_user"'), stop.index('"client_disconnected"'))

@@ -92,8 +92,10 @@ func windowScopeActionProblem(_ msg:[String:Any], _ scope:ParallelWindowScope) -
     // right before the write).
     if name=="scroll" {
         if web { return nil }
-        guard WindowScopedNativeScroll.parametersAllowed(action),
-              windowScopeNativeScrollBar(element,window:window,pid:scope.pid) != nil else { return "window_scope_requires_app" }
+        guard WindowScopedNativeScroll.parametersAllowed(action) else { return "window_scope_requires_app" }
+        guard windowScopeNativeScrollBar(element,window:window,pid:scope.pid) != nil else {
+            return windowScopeScrollStop() ?? "window_scope_requires_app"
+        }
         return nil
     }
     if name=="select_option" {
@@ -239,6 +241,12 @@ enum WindowScopedNativeScroll {
 }
 // END WindowScopedNativeScroll
 
+/// Why a bar proof ended early, so a stop is never reported as a scope limit.
+/// Stop first: callerGone is the session's cancelled(), which includes it.
+func windowScopeScrollStop() -> String? {
+    abortState.isStopped ? "aborted_by_user" : NativeApproval.callerGone() ? "client_disconnected" : nil
+}
+
 /// The vertical bar a window-scoped native scroll may write, or nil.
 func windowScopeNativeScrollBar(_ element:AXUIElement,window:AXUIElement,pid:pid_t) -> AXUIElement? {
     guard pid>0 else { return nil }
@@ -303,7 +311,9 @@ func windowScopeNativeScrollRecheck(_ element:AXUIElement,_ action:[String:Any],
         !(attr($0,"AXSheets") as? [AXUIElement] ?? []).isEmpty
     }) { return "window_scope_requires_app" }
     guard (try? documentValidateElement(element,window:scope.window)) != nil else { return "window_scope_changed" }
-    guard let bar=windowScopeNativeScrollBar(element,window:scope.window,pid:scope.pid) else { return "window_scope_requires_app" }
+    guard let bar=windowScopeNativeScrollBar(element,window:scope.window,pid:scope.pid) else {
+        return windowScopeScrollStop() ?? "window_scope_requires_app"
+    }
     proved=bar
     return nil
 }
@@ -321,25 +331,21 @@ func windowScopeNativeScrollWrite(_ obsID:String,_ element:AXUIElement,_ action:
     if abortState.isStopped {
         return ["type":"error","error":"aborted_by_user","effect":"not_started","detail":"사용자가 중단했습니다"]
     }
-    // Stop first: callerGone is the session's cancelled(), which includes it.
-    func scrollStop() -> String? {
-        abortState.isStopped ? "aborted_by_user" : NativeApproval.callerGone() ? "client_disconnected" : nil
-    }
     guard nativeProcessStartIdentity(scope.pid)==scope.start,
           (try? documentValidateElement(element,window:scope.window)) != nil,
           WindowScopedNativeScroll.sameBar(proved:bar,
                                            again:windowScopeNativeScrollBar(element,window:scope.window,pid:scope.pid),
-                                           same:{ CFEqual($0,$1) }) else { return parallelRefusal(scrollStop() ?? "window_scope_changed") }
+                                           same:{ CFEqual($0,$1) }) else { return parallelRefusal(windowScopeScrollStop() ?? "window_scope_changed") }
     guard let raw=attr(bar,kAXValueAttribute as String),CFGetTypeID(raw)==CFNumberGetTypeID(),
           let current=(raw as? NSNumber)?.doubleValue,current.isFinite,current>=0,current<=1 else {
-        return parallelRefusal(scrollStop() ?? "window_scope_changed")
+        return parallelRefusal(windowScopeScrollStop() ?? "window_scope_changed")
     }
     let step=0.1*pages.doubleValue*(direction=="up" ? -1:1)
     let wanted=min(1.0,max(0.0,current+step))
     // Last guard, after every AX read and right before the only write: stop
     // or a gone caller (the bar proof above may have ended on either) sends
     // nothing.
-    if let stop=scrollStop() { return parallelRefusal(stop) }
+    if let stop=windowScopeScrollStop() { return parallelRefusal(stop) }
     let scrolled=AXUIElementSetAttributeValue(bar,kAXValueAttribute as CFString,wanted as CFTypeRef)
     guard scrolled == .success else {
         // A setter can take effect before its reply times out.
