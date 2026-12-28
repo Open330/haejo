@@ -2,8 +2,10 @@
 import importlib.util
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('first_run_vm', ROOT / 'setup/first_run_vm/check.py')
@@ -118,6 +120,14 @@ class FirstRunVMTests(unittest.TestCase):
             with self.subTest(expected=expected):
                 self.near(expected, self.next_step(*lines))
 
+    def test_app_list_ignores_the_dock_when_the_plus_was_not_read(self):
+        listed = [line('System & App Protection Override', 884, 267, 416, 28),
+                  line('Apps that override system and app protections can fully', 884, 303, 818, 28),
+                  line('osascript', 863, 418, 119, 28), line('tart-guest-agent', 866, 615, 208, 28),
+                  line('Control your entire Mac and all apps', 871, 645, 414, 28)]
+        dock = [line('Mon', 848, 1446, 29, 15), line('28', 836, 1461, 50, 35), line('Stv', 1166, 1458, 50, 26)]
+        self.near(('click', 405, 356), self.next_step(*listed, *dock))   # the + of 27.3's saved screen
+
     def test_app_list_never_allows_every_app_and_waits_on_other_screens(self):
         self.assertEqual('wait', self.next_step(*self.PANE, line('Override System Protections', 258, 1002, 354))[0])
         self.assertEqual('wait', self.next_step(line('권한·에이전트 연결', 634, 200), line('Haejo Helper', 740, 460))[0])
@@ -127,6 +137,51 @@ class FirstRunVMTests(unittest.TestCase):
         result = subprocess.run(['swiftc', '-typecheck', str(ROOT / 'setup/first_run_vm/ocr.swift')],
                                 capture_output=True, text=True, timeout=120)
         self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_every_command_is_refused_outside_a_vm(self):
+        self.vm.ssh_base = ['/bin/sh', '-c']   # this machine in place of the VM
+        real = check.run
+        for present, expected in (('0', 'REFUSED: not a VM\n'), ('1', 'ran\n')):
+            def fake(args, **kw):
+                self.assertIn('/usr/sbin/sysctl -n kern.hv_vmm_present', args[-1])
+                return real([*args[:-1], args[-1].replace('/usr/sbin/sysctl -n kern.hv_vmm_present', f'echo {present}')], **kw)
+            with mock.patch.object(check, 'run', fake):
+                result = self.vm.sh('echo ran', check=False)
+            self.assertEqual(expected, result.stdout)
+            self.assertEqual(present == '0', result.returncode != 0)
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'expect')
+    def test_the_ssh_key_is_not_added_outside_a_vm(self):
+        real = check.run
+        for present in ('0', '1'):
+            with self.subTest(present=present), tempfile.TemporaryDirectory() as tmp:
+                work = Path(tmp)
+                fake_ssh = work / 'ssh'   # runs the remote command here, with a home of its own
+                fake_ssh.write_text(f'''#!/bin/bash
+printf 'Password:'; read -r _
+command="${{@: -1}}"
+HOME={tmp} exec /bin/sh -c "${{command//\\/usr\\/sbin\\/sysctl -n kern.hv_vmm_present/echo {present}}}"
+''')
+                fake_ssh.chmod(0o755)
+                self.vm.work, self.vm.ip = work, '192.0.2.1'
+                self.vm.sh = lambda *a, **kw: mock.Mock(returncode=0)
+                with mock.patch.dict('os.environ', PATH=f'{tmp}:/usr/bin:/bin'), \
+                        mock.patch.object(check, 'run', real):
+                    self.vm.install_key()
+                keys = work / '.ssh/authorized_keys'
+                self.assertEqual(present == '1', keys.exists() and 'ssh-ed25519' in keys.read_text())
+
+    def test_security_section_is_scrolled_to_when_the_pane_opens_at_its_top(self):
+        top = [line('Privacy & Security', 560, 700), line('Privacy & Security', 940, 150)]
+        there = top + [line('Allow applications from', 940, 800)]
+        screens, sent = [top, top, there], []
+        self.vm.screen = lambda label: (screens.pop(0), Path('shot.png'))
+        self.vm._vncdo = lambda *c, **kw: sent.append(c)
+        with mock.patch.object(check.time, 'sleep'):
+            hits, _, _ = self.vm.security_section('privacy-security')
+        self.assertEqual('Allow applications from', hits[0]['text'])
+        self.assertEqual(2, len(sent))
+        self.assertEqual(('move', 1240, 665), sent[0][:3])   # over the pane, not the sidebar
 
 
 if __name__ == '__main__':

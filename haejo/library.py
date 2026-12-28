@@ -146,10 +146,10 @@ def finder_count_items() -> Flow:
 def finder_list_items() -> Flow:
     """Name what is in a folder, rather than counting it.
 
-    Finder renders filenames as editable text fields (that is how rename-in-place
-    works), so a role plus the front window is the whole description — no
-    guessing at row identifiers, and no switching the window to list view to
-    reach them. What it reads is what the window currently shows, so a long
+    Outside the icon view, Finder renders filenames as editable text fields (that
+    is how rename-in-place works), so a role plus the front window is the whole
+    description — no guessing at row identifiers, and no switching the window to
+    list view to reach them. What it reads is what the window currently shows, so a long
     folder is reported up to `limit` and the count recipe remains the way to
     ask how many there really are.
 
@@ -175,6 +175,13 @@ def finder_list_items() -> Flow:
                              field=Selector(role="TextField",
                                             in_focused_window=True),
                              attribute="Value"),
+                     # The icon view, which a new folder window opens in, has
+                     # no such field: a name is its icon's title. One folder
+                     # only, so the first names rather than the last.
+                     Capture(name="목록", many=True, limit=15, optional=True,
+                             field=Selector(role="Image", ancestor="IconView",
+                                            in_focused_window=True),
+                             attribute="Title"),
                      Capture(name="요약",
                              field=Selector(role="StaticText",
                                             identifier="statusBarText",

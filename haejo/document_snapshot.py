@@ -26,8 +26,11 @@ PUBLIC_CODES = frozenset({
     'snapshot_document_changed', 'snapshot_edited_state_invalid',
     'snapshot_save_panel_unavailable', 'snapshot_scoped_observation_unavailable',
     'snapshot_window_unavailable', 'snapshot_observation_incomplete',
-    'snapshot_editing_mode_unavailable',
+    'snapshot_editing_mode_unavailable', 'snapshot_save_folder_empty',
 })
+# The helper's own fixed words (SavePanelObservation.swift). A lone empty column
+# has no entry whose URL could name the folder, so Save is not pressed.
+EMPTY_SAVE_FOLDER = 'single folder column has no entries to witness its folder'
 
 
 class SnapshotUnavailable(ValueError):
@@ -153,6 +156,8 @@ class SnapshotDriver:
 
     @staticmethod
     def _panel_mode(panel, token):
+        if isinstance(panel, dict) and panel.get('type') == 'error' and panel.get('detail') == EMPTY_SAVE_FOLDER:
+            raise SnapshotUnavailable('snapshot_save_folder_empty')
         if (not isinstance(panel, dict) or panel.get('type') != 'save_panel'
                 or panel.get('document_token') != token or panel.get('format') != 'rtf'
                 or panel.get('authorizes_save') is not False):

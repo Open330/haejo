@@ -122,6 +122,11 @@ def require_release_environment(root=ROOT,run=subprocess.run):
     return packages
 
 
+# The first 3.14 with OpenSSL 3.5.10 and expat 2.11.0. A Mac's shared Python can be
+# older, so the version is checked here instead of trusting whichever one uv found.
+RELEASE_PYTHON_MINIMUM='3.14.11'
+
+
 def require_release_python(root,run=subprocess.run):
     """The bundled runtime is the release venv, so its Python is the product's.
 
@@ -132,11 +137,16 @@ def require_release_python(root,run=subprocess.run):
     if not pin.is_file():
         return None
     want=pin.read_text().split()[0]
-    have=run([str(Path(root)/'.venv/bin/python'),'-c','import sys;print("%d.%d"%sys.version_info[:2])'],
+    have=run([str(Path(root)/'.venv/bin/python'),'-c','import sys;print("%d.%d.%d"%sys.version_info[:3])'],
              capture_output=True,text=True,check=True).stdout.strip()
-    if have!='.'.join(want.split('.')[:2]):
+    minor=have.rpartition('.')[0]
+    if minor!='.'.join(want.split('.')[:2]):
         raise RuntimeError(f'release environment uses Python {have}; this release is built with Python {want} '
                            f'(.python-version); run uv sync --frozen --extra native-visual --extra web-bridge --no-dev')
+    number=lambda version: tuple(map(int,version.split('.')))
+    if number(have)<number(RELEASE_PYTHON_MINIMUM):
+        raise RuntimeError(f'release environment uses Python {have}; security fixes need {RELEASE_PYTHON_MINIMUM} or later; '
+                           f'install it with uv python install and run uv sync again with --python')
     return have
 
 

@@ -72,6 +72,8 @@ _DETAIL_WORDS = {
                               "조작할 앱을 맨 앞으로 가져오거나, 시스템 설정의 Haejo Helper 앱 목록에 지금 맨 앞에 있는 앱도 추가하세요."),
     "save_panel_unreadable": (SAVE_PANEL_UNREADABLE + ".",
                               "열려 있는 저장 창에서 직접 저장하거나 취소하세요. 앱을 하나씩 허용한 Mac에서는 macOS가 저장 창을 따로 막을 수 있어요."),
+    "save_folder_empty": ("고른 폴더에 보이는 파일이 없어 어느 폴더에 저장되는지 확인하지 못해서, 저장 버튼을 누르지 않았어요.",
+                          "열려 있는 저장 창에서 직접 저장하거나 취소하세요. 다음에는 파일이 하나라도 있는 폴더를 고르세요."),
 }
 
 # Refused while the Flow was checked, usually before its first step. A decide
@@ -133,6 +135,8 @@ def _code_and_detail(row):
         code = "front_app_not_allowed"
     elif code == "target_missing" and isinstance(detail, str) and SAVE_PANEL_UNREADABLE in detail:
         code = "save_panel_unreadable"
+    elif code == "host_evidence_preparation_failed" and detail == "SnapshotUnavailable: snapshot_save_folder_empty":
+        code = "save_folder_empty"
     return code if isinstance(code, str) else None, detail if isinstance(detail, str) else ""
 
 

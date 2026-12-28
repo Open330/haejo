@@ -25,6 +25,15 @@ class PermissionDisplayNameTests(unittest.TestCase):
                     self.assertIn(name, check.fix_hint)
                     self.assertFalse(check.ok)
 
+    def test_capture_that_could_not_be_asked_is_not_called_off(self):
+        base = Check('screen_recording', False, '', '', '')
+        for helper, unknown in (({'trusted': False}, True), ({'trusted': True, 'screen_capture': False}, False)):
+            with self.subTest(helper=helper):
+                check = _screen_recording_for(base, {'built': True, 'name': 'Haejo Helper', **helper})
+                self.assertFalse(check.ok)
+                self.assertEqual(unknown, '확인하지 못했어요' in check.fix_hint)
+                self.assertEqual(not unknown, '켜주세요' in check.fix_hint)
+
     def test_localized_product_name_and_outer_screen_holder(self):
         with tempfile.TemporaryDirectory() as directory:
             binary = Path(directory) / 'Haejo Helper.app/Contents/MacOS/HaejoHelper'

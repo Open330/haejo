@@ -30,6 +30,18 @@ class ClaudeStreamDiagnosticTests(unittest.TestCase):
         self.assertFalse(result['headers'][3]['commands_empty'])
         self.assertFalse(result['headers'][3]['canonical_uuid'])
 
+    def test_exact_notice_facts_match_the_parser_for_written_at(self):
+        base = {'type': 'system', 'session_id': 's', 'uuid': '12345678-1234-1234-1234-123456789abc'}
+        for notice, fact in (
+                ({**base, 'subtype': 'commands_changed', 'commands': []}, 'exact_notice_fields'),
+                ({**base, 'subtype': 'ui_invalidate', 'event': 'ui.render'}, 'exact_render_notice_fields')):
+            for change, expected in (({}, True), ({'written_at': '2026-12-28T13:45:29.101Z'}, True),
+                                     ({'written_at': 'PRIVATE'}, False), ({'PRIVATE_FIELD': 1}, False)):
+                with self.subTest(fact=fact, change=change):
+                    result = probe.stream_headers(json.dumps({**notice, **change}), 's')
+                    self.assertIs(expected, result['headers'][0][fact])
+                    self.assertNotIn('PRIVATE', json.dumps(result))
+
     def test_malformed_and_oversized_streams_have_bounded_closed_output(self):
         self.assertEqual({'bounded': False, 'headers': []}, probe.stream_headers('x' * 2097153, 's'))
         result = probe.stream_headers('\n'.join(['PRIVATE', '[]', '{}'] * 30), 's')

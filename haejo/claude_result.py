@@ -6,6 +6,7 @@ reported aggregate estimate, not an invoice. No default routing is modified.
 from __future__ import annotations
 
 import base64
+from datetime import datetime
 import json
 import math
 import os
@@ -58,6 +59,23 @@ def _count(mapping, key):
     if value is not None and (type(value) is not int or value < 0):
         raise ClaudeProtocolError('invalid usage counter')
     return value
+
+
+def exact_startup_notice_fields(event, payload_key):
+    """Exact pre-init notice fields, plus the optional written_at of CLI 2.1.358.
+
+    Only its observed form (UTC, milliseconds, trailing Z) of a real time counts.
+    """
+    fields = {'type', 'subtype', 'session_id', 'uuid', payload_key}
+    if 'written_at' not in event:
+        return set(event) == fields
+    value = event['written_at']
+    if set(event) != fields | {'written_at'} or not isinstance(value, str) or len(value) != 24:
+        return False
+    try:
+        return datetime.fromisoformat(value[:-1]).isoformat(timespec='milliseconds') + 'Z' == value
+    except ValueError:
+        return False
 
 
 def _observed_refusal_fallback(stdout, session_id):
@@ -116,9 +134,9 @@ def _observed_refusal_no_fallback(stdout, session_id):
             if e.get('type') != 'system' or not isinstance(subtype, str) or subtype in seen:
                 return False
             if subtype == 'commands_changed':
-                valid = set(e) == {'type', 'subtype', 'session_id', 'uuid', 'commands'} and e.get('commands') == []
+                valid = exact_startup_notice_fields(e, 'commands') and e.get('commands') == []
             elif subtype == 'ui_invalidate':
-                valid = set(e) == {'type', 'subtype', 'session_id', 'uuid', 'event'} and e.get('event') == 'ui.render'
+                valid = exact_startup_notice_fields(e, 'event') and e.get('event') == 'ui.render'
             else:
                 return False
             value = e.get('uuid')
@@ -221,7 +239,7 @@ def parse_claude_events(stdout: str, session_id: str) -> dict:
             # observed shape once; initialization and terminal checks remain.
             if (not pre_init_notice and kind == 'system'
                     and event.get('subtype') == 'commands_changed'
-                    and set(event) == {'type', 'subtype', 'session_id', 'uuid', 'commands'}
+                    and exact_startup_notice_fields(event, 'commands')
                     and event.get('commands') == []
                     and isinstance(event.get('uuid'), str) and len(event['uuid']) == 36):
                 try:
@@ -236,7 +254,7 @@ def parse_claude_events(stdout: str, session_id: str) -> dict:
             # before init. It is neither a UI instruction nor answer evidence.
             if (not pre_init_render_notice and kind == 'system'
                     and event.get('subtype') == 'ui_invalidate'
-                    and set(event) == {'type', 'subtype', 'event', 'session_id', 'uuid'}
+                    and exact_startup_notice_fields(event, 'event')
                     and event.get('event') == 'ui.render'
                     and isinstance(event.get('uuid'), str) and len(event['uuid']) == 36):
                 try:

@@ -262,10 +262,12 @@ class DistributionInventoryTests(unittest.TestCase):
             root=Path(folder);(root/'.python-version').write_text('3.14\n')
             answer=lambda version: mock.Mock(return_value=subprocess.CompletedProcess([],0,version+'\n',''))
             with self.assertRaisesRegex(RuntimeError,'Python 3.13.*Python 3.14'):
-                distribution.require_release_python(root,answer('3.13'))
-            self.assertEqual('3.14',distribution.require_release_python(root,answer('3.14')))
+                distribution.require_release_python(root,answer('3.13.9'))
+            self.assertEqual('3.14.11',distribution.require_release_python(root,answer('3.14.11')))
+            with self.assertRaisesRegex(RuntimeError,'3.14.10; security fixes need 3.14.11'):
+                distribution.require_release_python(root,answer('3.14.10'))
             (root/'.python-version').unlink()
-            self.assertIsNone(distribution.require_release_python(root,answer('3.11')))
+            self.assertIsNone(distribution.require_release_python(root,answer('3.11.0')))
 
     def test_stale_allowlist_and_wildcards_do_not_silently_accumulate(self):
         previous=self.inventory()

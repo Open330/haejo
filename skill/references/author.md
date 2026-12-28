@@ -168,12 +168,13 @@ is refused by the helper.
 folder, new window. It takes a title path and **no selector at all** — a menu
 step that carries one is refused. Write the selector fields you know; a selector that carries just a
 role — "click a Button" — matches nothing specific. Each level
-may list alternatives, because menu titles are localized *and* state-dependent
-(an unsaved document shows `Save…`, a saved one shows `Save`):
+may list the names of the same command in different languages. Never list two
+different commands: an unsaved document shows `Save…` and `Save As…` together,
+and a level that matches both is refused as ambiguous.
 
 ```jsonc
 { "action": "menu",
-  "params": { "path": [["File", "파일"], ["Save As…", "Save…", "별도 저장…"]] },
+  "params": { "path": [["File", "파일"], ["Save As…", "별도 저장…"]] },
   "postcondition": { "contains": "save-panel" } }
 ```
 

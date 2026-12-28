@@ -11,6 +11,7 @@ import zlib
 
 def stream_headers(stdout, session_id):
     """Closed shape facts only, never arbitrary keys, strings or event bodies."""
+    from haejo.claude_result import exact_startup_notice_fields
     if not isinstance(stdout, str) or len(stdout.encode('utf8')) > 2 * 1024 * 1024:
         return {'bounded': False, 'headers': []}
     headers = []
@@ -57,8 +58,7 @@ def stream_headers(stdout, session_id):
                 'ui_focus', 'ui_invalidate', 'ui_log', 'ui_panes', 'ui_scroll',
                 'ui_status', 'ui_toast', 'vcs_state_changed'} else 'unknown'
             if subtype == 'commands_changed':
-                header['exact_notice_fields'] = set(event) == {
-                    'type', 'subtype', 'session_id', 'uuid', 'commands'}
+                header['exact_notice_fields'] = exact_startup_notice_fields(event, 'commands')
                 header['commands_empty'] = event.get('commands') == []
                 value = event.get('uuid')
                 try:
@@ -69,8 +69,7 @@ def stream_headers(stdout, session_id):
                 header['tools_empty'] = event.get('tools') == []
                 header['mcp_empty'] = event.get('mcp_servers') == []
             elif subtype == 'ui_invalidate':
-                header['exact_render_notice_fields'] = set(event) == {
-                    'type', 'subtype', 'event', 'session_id', 'uuid'}
+                header['exact_render_notice_fields'] = exact_startup_notice_fields(event, 'event')
                 header['event_is_render'] = event.get('event') == 'ui.render'
                 header['instances_absent'] = 'instances' not in event
                 value = event.get('uuid')

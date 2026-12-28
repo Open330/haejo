@@ -131,6 +131,25 @@ class DocumentSnapshotTests(unittest.TestCase):
                 SnapshotDriver(inner).document_snapshot(TARGET)
             inner.act.assert_not_called()
 
+    def test_an_empty_save_folder_has_its_own_code_and_other_refusals_do_not(self):
+        from pathlib import Path
+        from haejo.document_snapshot import EMPTY_SAVE_FOLDER
+        swift = Path(__file__).resolve().parents[1] / 'helper/SavePanelObservation.swift'
+        self.assertIn(f'unavailable("{EMPTY_SAVE_FOLDER}")', swift.read_text(encoding='utf-8'))
+        for detail, code in ((EMPTY_SAVE_FOLDER, 'snapshot_save_folder_empty'),
+                             (EMPTY_SAVE_FOLDER + ' PRIVATE', 'snapshot_save_panel_unavailable'),
+                             ('save settings or native identity changed', 'snapshot_save_panel_unavailable'),
+                             (None, 'snapshot_save_panel_unavailable')):
+            with self.subTest(detail=detail):
+                inner = Native()
+                inner.sheets = True
+                inner.panel = {'type': 'error', 'error': 'save_panel_unavailable', 'effect': 'not_started',
+                               'detail': detail}
+                with self.assertRaises(SnapshotUnavailable) as raised:
+                    SnapshotDriver(inner).document_snapshot(TARGET)
+                self.assertEqual(code, str(raised.exception))
+                inner.act.assert_not_called()
+
     def test_document_change_during_mode_read_is_rejected_without_echoing_private_values(self):
         for change in ('text', 'path'):
             inner = Native()
