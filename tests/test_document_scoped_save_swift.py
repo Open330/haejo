@@ -15,13 +15,14 @@ class ScopedSaveSwiftTests(unittest.TestCase):
         source=(ROOT/'helper/HaejoHelper.swift').read_text()
         start=source.index('func documentScopedSaveAction(')
         function=source[start:source.index('\n}\n',start)+3]
-        good={'name':'menu','path':['File',['Save','저장']],'focused_document':'/owned/노트.txt'}
+        good={'name':'menu','path':[['File','파일'],['Save','저장']],'focused_document':'/owned/노트.txt'}
         cases=[(good,'/owned/노트.txt',True),(good,'/owned/노트.txt',True),
             (good,None,False),(good,'/other/노트.txt',False),
             ({**good,'focused_document':'/owned/노\u200b트.txt'},'/owned/노트.txt',False),
             ({**good,'element_index':0},'/owned/노트.txt',False),
-            ({**good,'path':['File',['Save As…','Save']]},'/owned/노트.txt',False),
-            ({**good,'path':['File',['Save','저장'],'Close']},'/owned/노트.txt',False),
+            ({**good,'path':[['File','파일'],['Save As…','Save']]},'/owned/노트.txt',False),
+            ({**good,'path':[['Edit','편집'],['Save','저장']]},'/owned/노트.txt',False),
+            ({**good,'path':[['File','파일'],['Save','저장'],'Close']},'/owned/노트.txt',False),
             ({**good,'name':'click'},'/owned/노트.txt',False),
             ({**good,'focused_document':True},'/owned/노트.txt',False),
             ({'name':'menu','path':good['path']},'/owned/노트.txt',False)]

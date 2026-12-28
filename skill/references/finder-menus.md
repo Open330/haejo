@@ -27,7 +27,7 @@ may list alternatives, because menu titles are localized *and* state-dependent
 
 ```jsonc
 { "action": "menu",
-  "params": { "path": ["File", ["Save As…", "Save…", "다른 이름으로 저장…"]] },
+  "params": { "path": [["File", "파일"], ["Save As…", "Save…", "별도 저장…"]] },
   "postcondition": { "contains": "save-panel" } }
 ```
 
@@ -45,7 +45,7 @@ already closed. Verify the name on disk, not the reply:
 
 ```jsonc
 { "action": "menu",
-  "params": { "path": ["File", ["New Folder", "새로운 폴더"]], "text": "Reports" } }
+  "params": { "path": [["File", "파일"], ["New Folder", "새로운 폴더"]], "text": "Reports" } }
 ```
 
 `text` is refused unless that preparation ran; a failure after the press is

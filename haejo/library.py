@@ -199,7 +199,7 @@ def mail_inbox() -> Flow:
     screen a moment ago.
     """
     CELL = "Mail.messageList"
-    inbox = ["Mailbox", ["Go to Favorite Mailbox", "즐겨찾는 메일함으로 이동"],
+    inbox = [["Mailbox", "메일상자"], ["Go to Favorite Mailbox", "즐겨찾기 메일상자로 이동"],
              ["All Inboxes", "모든 받은 편지함"]]
 
     def column(name: str, identifier: str) -> Capture:
@@ -247,7 +247,7 @@ def calendar_today() -> Flow:
     being empty.
     """
     today = ["{{weekday_en}}", "{{weekday_ko}}"]
-    go_today = ["View", ["Go to Today", "오늘로 이동"]]
+    go_today = [["View", "보기"], ["Go to Today", "오늘로 이동"]]
     return Flow(
         name="calendar_today", target="com.apple.iCal",
         params={"weekday_en": "Monday", "weekday_ko": "월요일"},
@@ -320,8 +320,8 @@ def textedit_emphasize() -> Flow:
     the document is already bold — otherwise running "make it bold" twice would
     leave it plain, which is how this recipe failed the first time it ran.
     """
-    bold_box = Selector(role="CheckBox", desc="bold", in_focused_window=True)
-    bold_path = ["Format", ["Font", "폰트"], ["Bold", "볼드"]]
+    bold_box = Selector(role="CheckBox", desc=["bold", "볼드체"], in_focused_window=True)
+    bold_path = [["Format", "포맷"], ["Font", "서체"], ["Bold", "볼드체"]]
     return Flow(
         name="textedit_emphasize", target="com.apple.TextEdit",
         steps=[
@@ -329,7 +329,7 @@ def textedit_emphasize() -> Flow:
             # genuinely cannot verify itself. It is safe to leave unverified: it
             # changes no content, it is idempotent, and the next step's
             # postcondition fails loudly if the selection did not happen.
-            Step("menu", params={"path": ["Edit", ["Select All", "전체 선택"]]},
+            Step("menu", params={"path": [["Edit", "편집"], ["Select All", "모두 선택", "전체 선택"]]},
                  intent_text="글 전체를 선택합니다", safety=_scratch("선택 영역"),
                  unverified_ok=True),
             Step("menu", params={"path": bold_path},
@@ -354,7 +354,8 @@ def textedit_new_document() -> Flow:
     launched with nothing open shows a file picker, not a document — so the
     recipe has to reach the menu bar before there is anything on screen.
     """
-    path = ["File", ["New", "새로 만들기"]]
+    # Korean titles are the ones macOS 27.3 shows (read 2026-12-28).
+    path = [["File", "파일"], ["New", "신규"]]
     return Flow(
         name="textedit_new_document", target="com.apple.TextEdit",
         steps=[
@@ -444,7 +445,7 @@ def textedit_save_as() -> Flow:
     # — correctly, because two items answering one list of equivalents is not a
     # choice to make on the caller's behalf — and five save scenarios failed
     # with it. The guard was right; the list was wrong.
-    save_as = ["File", ["Save As…", "다른 이름으로 저장…"]]
+    save_as = [["File", "파일"], ["Save As…", "별도 저장…"]]
     name_field = Selector(role="TextField", identifier="saveAsNameTextField",
                           in_focused_window=True)
     # The popup's own value is the folder it will save into, so it doubles as
