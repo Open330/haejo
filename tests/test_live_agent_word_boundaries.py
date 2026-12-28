@@ -230,6 +230,14 @@ class OverrefusalReviewTests(base.SessionHarness):
                 self.assertEqual(reply, {'epoch': base.EPOCH, 'state': 'held', 'reason': 'needs_clarification'})
                 self.assert_quiet(text, reply, driver)
 
+    def test_a_control_named_with_a_caption_word_is_still_found_locally(self):
+        for text in ('구독 버튼 찾아줘', '구독 어디야?', '알림 설정 찾아줘'):
+            with self.subTest(text=text):
+                self.setUp()
+                reply, _ = self.final(text)
+                self.assertEqual('locate', reply.get('kind'))
+                self.assertNotEqual('agent_review', reply['reason'])
+
     def test_real_negations_combined_commands_stops_and_money_are_never_review(self):
         for text in WHY_NOT_HELD:
             with self.subTest(text=text):

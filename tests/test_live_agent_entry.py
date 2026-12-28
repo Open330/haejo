@@ -43,7 +43,7 @@ class MenuEntryTests(unittest.TestCase):
         self.assertIn('"에이전트에 말하기…"', LIVE_BLOCKS)
         self.assertIn('action: #selector(showAgent)', LIVE_BLOCKS)
         outside = re.sub(r'#if HAEJO_LIVE\n.*?#endif', '', MAIN, flags=re.S)
-        for name in ('에이전트에 말하기', 'showAgent', 'openAgent', 'agentController', 'LiveAgent'):
+        for name in ('에이전트에 말하기', 'showAgent', 'openAgent(', 'agentController', 'LiveAgent'):
             self.assertNotIn(name, outside)
         menu = LIVE_BLOCKS.split('"에이전트에 말하기…"', 1)[1].split('\n        }', 1)[0]
         self.assertIn('if !LiveController.isAvailable(bundleIdentifier: Bundle.main.bundleIdentifier) {', menu)

@@ -80,7 +80,7 @@ class LiveControllerSourceTests(unittest.TestCase):
     def test_menu_stop_follows_live_work(self):
         # The menu's stop is usable from preparing on, and its stop-all reaches the session.
         self.assertIn('MainActor.assumeIsolated { live.isBusy }', live_blocks(self.main)[0])
-        self.assertIn('var isBusy: Bool { session?.isBusy == true }',
+        self.assertIn('var isBusy: Bool { session?.isBusy == true || keyTalking || holdControl.isPressed }',
                       self.source.split('final class LiveController', 1)[1])
         stop = self.main.split('@objc func stopRuntime() {', 1)[1].split('\n    }\n', 1)[0]
         self.assertIn('HaejoRuntimeStatus.stopAll', stop)

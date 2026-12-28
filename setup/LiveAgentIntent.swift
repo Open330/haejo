@@ -441,6 +441,37 @@ enum LiveAgentIntent: Equatable, Sendable {
         return false
     }
 
+    /// Whole spoken words that end in 안 but are nouns ("초안 읽어 줘"); "문제안" is not one of them.
+    private static let nounsEndingInAnKo: Set<String> = [
+        "초안", "제안", "대안", "방안", "시안", "도안", "답안", "법안", "원안", "보안", "동안", "기획안", "수정안",
+        "개선안", "계획안", "예산안", "회의안", "디자인안",
+    ]
+
+    /// 안 or 못 right before the final verb, however dictation spaced it: "이 페이지 안 읽어 줘", "제목안바꿔줘",
+    /// "이 페이지 요약안해줘". Only the final verb counts, so "안 되는 이유 알려 줘" is still a question.
+    private static func finalVerbNegatedKo(_ words: [String], _ compact: String) -> Bool {
+        guard compact.contains("안") || compact.contains("못") else { return false }
+        var ends: [Int: String] = [:]
+        var offset = 0
+        for word in words { offset += word.count; ends[offset] = word }
+        let forms = readOnlyFormsKo + actionFormsKo + sensitiveFormsKo + ["넣어", "해"]
+        // Every ending is tried: "읽어 봐 줘" ends in both 줘 and 봐줘.
+        for ending in [""] + askingEndingsKo + requestEndingsKo where compact.hasSuffix(ending) {
+            let stem = compact.dropLast(ending.count)
+            for form in forms where stem.hasSuffix(form) {
+                var object = stem.dropLast(form.count)
+                if object.hasSuffix("좀") { object = object.dropLast() }
+                guard object.hasSuffix("안") || object.hasSuffix("못") else { continue }
+                // "제안해 줘" is the verb 제안하다, but "회의안 해 줘" may be a joined negative.
+                if form == "해" {
+                    if words.contains(where: { $0.hasPrefix("제안해") }) { continue }
+                } else if let word = ends[object.count], nounsEndingInAnKo.contains(word) { continue }
+                return true
+            }
+        }
+        return false
+    }
+
     /// "안 눌러 줘", "안눌러 줘", "버튼안눌러줘": a negated action. "폴더 안 사진" and "안내" are not.
     private static func negatedKo(_ words: [String], _ compact: String) -> Bool {
         // A negative can be joined to the preceding noun by dictation, even
@@ -484,9 +515,10 @@ enum LiveAgentIntent: Equatable, Sendable {
         let mixed = chained || linksVerbs(ko: words)
         func decide(_ kind: Kind) -> LiveAgentIntent? {
             switch kind {
-            case .readOnly: return chained ? .review : .question
+            case .readOnly: return chained || finalVerbNegatedKo(words, compact) ? .review : .question
             case .action:
-                return touchesSensitive || mixed || negatedKo(words, compact) ? .review : .task
+                return touchesSensitive || mixed || negatedKo(words, compact) || finalVerbNegatedKo(words, compact)
+                    ? .review : .task
             case .sensitive: return .review
             case .unknown: return nil
             }

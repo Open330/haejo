@@ -143,7 +143,7 @@ assert(legacy.status=="완료" && legacy.records[0].errorMessage==nil && !legacy
 assert(other.status=="완료" && other.records[0].steps[0].outcome=="다시 확인" && !other.settledWithoutAction)
 assert(broke.status=="실패" && broke.failed && broke.records[0].errorMessage==activityLiveFailures["dispatch_unknown"])
 assert(upper.status=="완료" && listed.status=="완료" && listed.records[0].resultStatus=="")
-assert(plain.status=="실패" && plain.records[0].errorMessage=="오류 코드: target_changed")
+assert(plain.status=="실패" && plain.records[0].errorMessage=="누르려던 항목이 도중에 바뀌어 멈췄어요.")
 let center=ActivityCenter(store:store,refreshAutomatically:false)
 try! center.snapshot(to:root.appendingPathComponent("snapshot"))
 assert(center.filtered.count==9)

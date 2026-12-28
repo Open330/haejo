@@ -891,10 +891,14 @@ _REVIEW_REGEXES = (_NUMBER_SPAN, _ID_DASH, _CURRENCY_WORD, _MONEY_MOVE, _MONEY_N
 
 
 def _caption_review(intent, text, classify) -> bool:
-    """An unguarded 'caption_artifact' hold that is one direct request about a plain noun."""
+    """One direct request about a plain noun: an unguarded 'caption_artifact' hold, or the
+    plain spoken-name locate the classifier gives "구독 목록 보여줘". Other finds stay local."""
     try:
-        from .live_intent import _CAPTION, _compact
-        spaced = _hold_words(intent, 'caption_artifact', text)
+        from .live_intent import _CAPTION, _compact, _normalize
+        if _plain_locate(intent) and _unguarded(intent) and type(text) is str:
+            spaced = _normalize(text)[0]
+        else:
+            spaced = _hold_words(intent, 'caption_artifact', text)
         if spaced is None or not _CAPTION_ASK.fullmatch(spaced) or _CAPTION_OUTRO.search(_compact(spaced)):
             return False
         neutral, found = spaced, 0
@@ -906,6 +910,15 @@ def _caption_review(intent, text, classify) -> bool:
     except Exception:
         return False
     return _second_look(classify, spaced, neutral, negation=spaced, locate=True)
+
+
+def _flow_phrase(text) -> bool:
+    """A saved-Flow phrase the classifier could not read ("식비-수정 플로우 실행해 줘")."""
+    from .live_intent import _FLOW, _compact, _normalize
+    try:
+        return bool(_FLOW.fullmatch(_compact(_normalize(text)[0])))
+    except Exception:
+        return False
 
 
 def _general_review(intent) -> bool:
@@ -1460,6 +1473,10 @@ class LiveSession:
         elif _general_review(intent) and _agent_cancel(text):
             # A bare "취소" the agent panel would refuse anyway: Live stops here, nothing seen or sent.
             self._end('stopped', 'user_stop')
+            return True
+        elif _general_review(intent) and _flow_phrase(text):
+            # A Flow name that cannot be said ("-") stays a Flow question, never the agent's.
+            self._end('held', 'needs_clarification')
             return True
         elif _general_review(intent) or _form_review(intent, text, self._classifier()) \
                 or _number_review(intent, text, self._classifier()) \
