@@ -1,6 +1,7 @@
 """The menu paths the authoring prompt teaches: one command per level, named in each language."""
 import json
 import re
+from pathlib import Path
 import unittest
 
 from haejo import library
@@ -53,6 +54,19 @@ class TaughtMenuTitles(unittest.TestCase):
         self.assertIn('the SAME command in different languages', said)
         self.assertIn('Never put two different commands in one list', said)
         self.assertNotIn('["Save As…", "Save…"]', said)
+
+    def test_the_skill_pages_do_not_list_two_commands_as_one(self):
+        seen = 0
+        for page in sorted((Path(__file__).resolve().parents[1] / 'skill').rglob('*.md')):
+            text = page.read_text(encoding='utf8')
+            for found in re.finditer(r'"path":\s*(?=\[\[?"File")', text):
+                path = json.JSONDecoder().raw_decode(text, found.end())[0]
+                seen += 1
+                for shown in (ENGLISH, SAVED_ENGLISH, TEXTEDIT, SAVED):
+                    with self.subTest(page=page.name, path=path, shown=shown):
+                        titles = [title for items in shown.values() for title in items]
+                        self.assertLessEqual(len([t for t in titles if t in path[-1]]), 1)
+        self.assertGreaterEqual(seen, 2)
 
 
 if __name__ == '__main__':

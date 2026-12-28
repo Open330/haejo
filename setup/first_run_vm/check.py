@@ -220,8 +220,10 @@ class VM:
         run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(key)])
         self.ssh_base = ['ssh', '-i', str(key), '-o', f'UserKnownHostsFile={self.work}/known',
                          '-o', 'StrictHostKeyChecking=accept-new', '-o', 'BatchMode=yes', f'{USER}@{self.ip}']
+        remote = VM_ONLY + ('mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys '
+                            '&& chmod 600 ~/.ssh/authorized_keys')   # Tcl braces below keep $ and [ as they are
         script = f'''set timeout 20
-spawn ssh -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile={self.work}/known -o PubkeyAuthentication=no {USER}@{self.ip} "mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"
+spawn ssh -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile={self.work}/known -o PubkeyAuthentication=no {USER}@{self.ip} {{{remote}}}
 expect "assword:" {{ send "{PASSWORD}\\r" }}
 send "{(key.with_suffix('.pub')).read_text().strip()}\\r"
 send "\\004"

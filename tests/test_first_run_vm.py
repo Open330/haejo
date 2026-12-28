@@ -2,6 +2,7 @@
 import importlib.util
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -140,6 +141,27 @@ class FirstRunVMTests(unittest.TestCase):
                 result = self.vm.sh('echo ran', check=False)
             self.assertEqual(expected, result.stdout)
             self.assertEqual(present == '0', result.returncode != 0)
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'expect')
+    def test_the_ssh_key_is_not_added_outside_a_vm(self):
+        real = check.run
+        for present in ('0', '1'):
+            with self.subTest(present=present), tempfile.TemporaryDirectory() as tmp:
+                work = Path(tmp)
+                fake_ssh = work / 'ssh'   # runs the remote command here, with a home of its own
+                fake_ssh.write_text(f'''#!/bin/bash
+printf 'Password:'; read -r _
+command="${{@: -1}}"
+HOME={tmp} exec /bin/sh -c "${{command//\\/usr\\/sbin\\/sysctl -n kern.hv_vmm_present/echo {present}}}"
+''')
+                fake_ssh.chmod(0o755)
+                self.vm.work, self.vm.ip = work, '192.0.2.1'
+                self.vm.sh = lambda *a, **kw: mock.Mock(returncode=0)
+                with mock.patch.dict('os.environ', PATH=f'{tmp}:/usr/bin:/bin'), \
+                        mock.patch.object(check, 'run', real):
+                    self.vm.install_key()
+                keys = work / '.ssh/authorized_keys'
+                self.assertEqual(present == '1', keys.exists() and 'ssh-ed25519' in keys.read_text())
 
     def test_security_section_is_scrolled_to_when_the_pane_opens_at_its_top(self):
         top = [line('Privacy & Security', 560, 700), line('Privacy & Security', 940, 150)]
