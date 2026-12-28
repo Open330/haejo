@@ -290,7 +290,7 @@ struct SetupState {
     /// so the text covers both.
     var firstTaskHint: String {
         firstTaskAppRefused
-            ? "TextEdit 조작이 아직 허용되지 않았어요. ‘TextEdit 허용’을 누르고 Haejo Helper 옆의 ⓘ에서 추가하세요. 이미 추가했다면 시작한 뒤 묻는 창에서 허용하면 돼요."
+            ? "‘TextEdit 허용’을 눌러 Haejo Helper 옆 ⓘ에서 +로 텍스트 편집기(TextEdit)를 추가하세요. 이미 ‘먼저 물어보기’로 등록했다면 ‘먼저 물어보기로 시작’을 누르고 macOS 창에서 허용하세요."
             : "TextEdit에서 예제 문서를 만들고 입력 결과를 확인해요."
     }
     var ready: Bool { accessibility }

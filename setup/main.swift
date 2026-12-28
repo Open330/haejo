@@ -467,6 +467,7 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var shownConnectionFailure: (text: String, connection: AgentConnection)?
     var agentPicker: NSPopUpButton!
     var startFirstRunButton: NSButton!
+    var askFirstButton: NSButton!
     var startingFirstRun = false
     // A launched session holds the button briefly (firstRunStartState); the
     // hold always ends, so the button never stays disabled.
@@ -698,11 +699,10 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
         agentGuideButton.bezelStyle = .rounded
         agentGuideButton.setAccessibilityIdentifier("haejo.agent-install-guide")
         agentGuideButton.setAccessibilityLabel("Claude Code·Codex 설치 안내 열기")
-        allowFirstTaskAppButton = NSButton(title: "TextEdit 허용", target: self, action: #selector(openControlSettings))
-        allowFirstTaskAppButton.bezelStyle = .rounded
+        allowFirstTaskAppButton = CoralButton(title: "TextEdit 허용", target: self, action: #selector(openControlSettings))
         allowFirstTaskAppButton.setAccessibilityIdentifier("haejo.allow-first-task-app")
         allowFirstTaskAppButton.setAccessibilityLabel("TextEdit를 허용할 시스템 설정 열기")
-        let firstRunHeader = NSStackView(views: [firstRunTitle, NSView(), agentGuideButton, allowFirstTaskAppButton, exampleButton])
+        let firstRunHeader = NSStackView(views: [firstRunTitle, NSView(), agentGuideButton, exampleButton])
         firstRunHeader.orientation = .horizontal; firstRunHeader.alignment = .centerY
         firstRunHeader.widthAnchor.constraint(equalToConstant: contentWidth - 32).isActive = true
         agentPicker = NSPopUpButton(frame: .zero, pullsDown: false)
@@ -710,7 +710,10 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
         agentPicker.setAccessibilityLabel("첫 작업을 실행할 에이전트")
         startFirstRunButton = CoralButton(title: "첫 작업 시작", target: self, action: #selector(startFirstRun))
         startFirstRunButton.setAccessibilityIdentifier("haejo.start-first-run")
-        let startRow = NSStackView(views: [agentPicker, startFirstRunButton, NSView()])
+        askFirstButton = NSButton(title: "먼저 물어보기로 시작", target: self, action: #selector(startWithAskFirst))
+        askFirstButton.bezelStyle = .rounded
+        askFirstButton.setAccessibilityIdentifier("haejo.start-ask-first")
+        let startRow = NSStackView(views: [allowFirstTaskAppButton, agentPicker, startFirstRunButton, askFirstButton, NSView()])
         startRow.orientation = .horizontal; startRow.alignment = .centerY; startRow.spacing = 10
         startRow.widthAnchor.constraint(equalToConstant: contentWidth - 32).isActive = true
         let launchControls = NSStackView(views: [startRow,
@@ -781,8 +784,12 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
         firstRunLaunchControls.isHidden = detectedAgents.isEmpty
         // Haejo does nothing without an agent, so say so before the permissions too.
         agentGuideButton?.isHidden = !detectedAgents.isEmpty
-        // One next step at a time: the agent comes first.
-        allowFirstTaskAppButton?.isHidden = !(firstRunReady && state.firstTaskAppRefused && !detectedAgents.isEmpty)
+        // A grant for a different app is not readiness for the first task.
+        // Ask First and a missing TextEdit entry share the same receipt.
+        let needsTextEdit = basicReady && state.firstTaskAppRefused && !detectedAgents.isEmpty
+        allowFirstTaskAppButton?.isHidden = !needsTextEdit
+        askFirstButton?.isHidden = !needsTextEdit
+        startFirstRunButton?.isHidden = needsTextEdit
         if checkInFlight {
             firstRunHint.stringValue = "Mac 권한을 확인하는 중이에요."
         } else if installing {
@@ -808,7 +815,10 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
             case .idle: break
             }
         }
-        startFirstRunButton?.isEnabled = firstRunReady && !detectedAgents.isEmpty && !startingFirstRun && launch == .idle
+        let canStart = firstRunReady && !detectedAgents.isEmpty && !startingFirstRun && launch == .idle
+        startFirstRunButton?.isEnabled = canStart && !needsTextEdit
+        askFirstButton?.isEnabled = canStart && needsTextEdit
+        allowFirstTaskAppButton?.isEnabled = firstRunReady && needsTextEdit && !startingFirstRun
         let compactControl = controlReady && !permissionDetails && watch?.permission != .control
         permissionTitle.stringValue = controlReady ? "앱 조작 권한 · 허용됨" : "앱 조작 권한"
         permissionDetailsButton?.isHidden = !controlReady
@@ -832,6 +842,8 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
         refreshButton.isEnabled = !checkInFlight && !installing
         if !known {
             badge.stringValue = !checkInFlight && notice != nil ? "권한 확인 실패" : "권한 확인 중"
+        } else if needsTextEdit {
+            badge.stringValue = "TextEdit 권한 확인 필요"
         } else if basicReady {
             badge.stringValue = "기본 작업 준비 완료"
         } else if setupComplete {
@@ -839,8 +851,9 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
         } else {
             badge.stringValue = controlReady ? "에이전트 연결 필요" : "앱 조작 권한 필요"
         }
-        badgeIcon.image = symbol(basicReady ? "checkmark.circle.fill" : "circle", basicReady ? .systemGreen : mutedText, size: 13)
-        badge.textColor = basicReady ? successText : mutedText
+        let showReady = basicReady && !needsTextEdit
+        badgeIcon.image = symbol(showReady ? "checkmark.circle.fill" : "circle", showReady ? .systemGreen : mutedText, size: 13)
+        badge.textColor = showReady ? successText : mutedText
         let scope = ProcessInfo.processInfo.environment
         let custom = ["HAEJO_BIN_DIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME"].contains { !(scope[$0] ?? "").isEmpty }
         scopeInfo.isHidden = !(custom && (connection == .missing || connection == .other))
@@ -901,6 +914,14 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
         startFirstRunButton.title = detectedAgents.count == 1 ? "\(detectedAgents[0].name)로 시작" : "첫 작업 시작"
     }
     @objc func startFirstRun() {
+        guard !state.firstTaskAppRefused else { return }
+        launchFirstRun()
+    }
+    @objc func startWithAskFirst() {
+        guard state.firstTaskAppRefused, !detectedAgents.isEmpty else { return }
+        launchFirstRun()
+    }
+    private func launchFirstRun() {
         guard known && state.ready && connection == .current && !checkInFlight && !installing && !startingFirstRun
               && firstRunLaunch == .idle else { return }
         guard readDesktopSession() == .available else { render(); return }
