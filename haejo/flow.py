@@ -944,7 +944,10 @@ class Flow:
             raise ValueError('literal data names conflict with authored inputs')
         if set(values) & set(self.literal_params):
             raise ValueError('observed literal data cannot be overridden; choose a task parameter')
-        ctx = {**self.params, **self.literal_params, **{k: v for k, v in values.items() if v is not None}}
+        from . import calendar_today
+        today = calendar_today.names() if (self.name, self.target) == calendar_today.RECIPE else {}
+        ctx = {**self.params, **{k: v for k, v in today.items() if k in self.params}, **self.literal_params,
+               **{k: v for k, v in values.items() if v is not None}}
         missing = [k for k, v in ctx.items() if v is None]
         if missing:
             raise ValueError(f"파라미터가 필요합니다: {', '.join(missing)}")

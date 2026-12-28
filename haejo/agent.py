@@ -165,21 +165,6 @@ def _frontmost() -> str:
     return str(app.bundleIdentifier() or app.localizedName()) if app else ""
 
 
-_WEEKDAY_KO = ["월요일", "화요일", "수요일", "목요일", "금요일", "토요일", "일요일"]
-
-
-def _today(_m: re.Match) -> dict:
-    """Today's weekday, in both the app's language and the user's.
-
-    Calendar labels its day columns in the system's language while this process
-    computes in its own, so the recipe is given both spellings and matches
-    whichever the screen actually shows.
-    """
-    import datetime
-    t = datetime.date.today()
-    return {"weekday_en": t.strftime("%A"), "weekday_ko": _WEEKDAY_KO[t.weekday()]}
-
-
 # Intent resolution: map a natural-language request to a stored recipe AND the
 # values it needs. Deterministic and tokenless. A real deployment extends this
 # with the model only when nothing matches (the `author` path below).
@@ -288,7 +273,7 @@ _INTENT_RULES: list[tuple[re.Pattern, str, object, set]] = [
     (re.compile(r"(메일|이메일|mail|inbox|받은\s*편지)"), "mail_inbox",
      lambda m: {}, set()),
     (re.compile(r"(오늘|today).{0,6}(일정|스케줄|약속|schedule)"
-                r"|(일정|스케줄).{0,4}(뭐|뭔가|있어|알려)"), "calendar_today", _today,
+                r"|(일정|스케줄).{0,4}(뭐|뭔가|있어|알려)"), "calendar_today", lambda _m: {},
      # This one really is about today, so saying so is not extra meaning.
      {"time:today"}),
     # A question about a folder is answered, not acted on; it is checked first

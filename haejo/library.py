@@ -234,39 +234,45 @@ def mail_inbox() -> Flow:
 def calendar_today() -> Flow:
     """What is on today — the request a calendar exists to answer.
 
-    Calendar lays the week out as one list per day, labelled with the weekday in
-    the SYSTEM's language, and each event carries its whole summary (title, time,
-    place) in its description. So the recipe scopes to today's column and reads
-    the descriptions out; it never switches the window to day view, because the
-    week the person is looking at is a view they chose.
+    Calendar draws the week as one list per day, labelled with the weekday, and
+    the month as one list per day, titled with the date. Each event carries its
+    whole summary (title, time, place) in its description. So the recipe scopes
+    to today's list in whichever of the two is open and reads the descriptions
+    out; it never switches the view, because that is one the person chose.
 
-    The weekday arrives as both spellings, since the app writes it in the
-    system's language while the caller computes it in its own. An empty column
-    is a real answer here — a free day — which is why the postcondition proves
-    the column is on screen before the capture concludes anything from its
-    being empty.
+    The names arrive in both languages, since the app writes them in the
+    system's while the caller computes them in its own. `Flow.bind` fills them
+    in for the day it runs. An empty list is a real answer here — a free day —
+    which is why each read first finds today's list on screen before it
+    concludes anything from its being empty. In any other view neither list is
+    there and the run stops.
     """
-    today = ["{{weekday_en}}", "{{weekday_ko}}"]
+    weekday = ["{{weekday_en}}", "{{weekday_ko}}"]
+    date = ["{{today_en}}", "{{today_ko}}"]
     go_today = [["View", "보기"], ["Go to Today", "오늘로 이동"]]
+    MONTH = "Identifier: month-container"
+
+    def read(today: Selector, names: list, role: str, intent: str, skip: Postcondition) -> Step:
+        return Step("read", today, intent_text=intent, safety=LOOK, skip_if=skip,
+                    postcondition=Postcondition(field=today, contains="List"),
+                    captures=[Capture(name="오늘 일정", many=True, limit=12, empty_ok=True,
+                                      field=Selector(role=role, ancestor=names, in_focused_window=True),
+                                      attribute="Description")])
+
     return Flow(
         name="calendar_today", target="com.apple.iCal",
-        params={"weekday_en": "Monday", "weekday_ko": "월요일"},
+        params={"weekday_en": None, "weekday_ko": None, "today_en": None, "today_ko": None},
         steps=[
+            # Proved by the read that follows, which needs today on screen.
             Step("menu", params={"path": go_today},
-                 intent_text="오늘 날짜를 봅니다", safety=LOOK,
+                 intent_text="오늘 날짜를 봅니다", safety=LOOK, unverified_ok=True,
                  binding=ContextBinding(bundle_id="com.apple.iCal",
                                         operation="menu",
-                                        params_digest=pin_params({"path": go_today})),
-                 postcondition=Postcondition(
-                     field=Selector(role="List", desc=today,
-                                    in_focused_window=True),
-                     contains="List"),
-                 captures=[Capture(name="오늘 일정", many=True, limit=12,
-                                   empty_ok=True,
-                                   field=Selector(role="StaticText",
-                                                  ancestor=today,
-                                                  in_focused_window=True),
-                                   attribute="Description")]),
+                                        params_digest=pin_params({"path": go_today}))),
+            read(Selector(role="List", title=date, in_focused_window=True), date, "Button",
+                 "월 보기에서 오늘 일정을 읽습니다", Postcondition(absent=MONTH)),
+            read(Selector(role="List", desc=weekday, in_focused_window=True), weekday, "StaticText",
+                 "주 보기에서 오늘 일정을 읽습니다", Postcondition(contains=MONTH)),
         ])
 
 

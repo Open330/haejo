@@ -21,6 +21,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import calendar_today
 from .flow import Flow, every_step
 from .storage import write_private
 from .store import FlowStore
@@ -594,7 +595,8 @@ def _print_entry(entry: dict) -> None:
         bits.append('bundled')
     print('    ' + ' · '.join(bits))
     if entry['params']:
-        print('    params: ' + ', '.join(f"{k}={'(asked)' if v is None else v}" for k, v in entry['params'].items()))
+        unset = '(today)' if (entry['name'], entry['target']) == calendar_today.RECIPE else '(asked)'
+        print('    params: ' + ', '.join(f"{k}={unset if v is None else v}" for k, v in entry['params'].items()))
 
 
 def main(argv: list[str]) -> int:
