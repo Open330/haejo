@@ -454,9 +454,14 @@ enum LiveAgentIntent: Equatable, Sendable {
 
     /// "안 읽어 줘도 돼", "알려 주지는 마", "설명할 필요 없어": asks for nothing, even with a question word in it.
     private static func waivedKo(_ words: [String], _ compact: String) -> Bool {
-        for tail in ["지는마", "지도마", "진마", "지는마요", "지도마요", "진마요", "할필요없어", "할필요없어요",
-                     "할필요는없어", "할필요는없어요", "줄필요없어", "줄필요없어요", "줄필요는없어", "줄필요는없어요"]
+        for tail in ["지는마", "지도마", "진마", "지는마요", "지도마요", "진마요"]
         where compact.hasSuffix(tail) { return true }
+        // The waiver belongs to 필요, regardless of the preceding verb (읽을, 볼, 할…).
+        // Only match the end so "필요 없는 파일이 뭐야" stays a question.
+        for ending in ["없어", "없어요", "없습니다", "없다", "없음"] where compact.hasSuffix(ending) {
+            let stem = compact.dropLast(ending.count)
+            if ["필요", "필요가", "필요는", "필요도"].contains(where: { stem.hasSuffix($0) }) { return true }
+        }
         for tail in ["도돼", "도돼요", "도됩니다", "도되", "도괜찮아", "도괜찮아요"] where compact.hasSuffix(tail) {
             if finalVerbNegatedKo(words, String(compact.dropLast(tail.count))) { return true }
         }
