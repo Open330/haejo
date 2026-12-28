@@ -69,9 +69,12 @@ def _screen_recording_for(c: "Check", helper: dict) -> "Check":
     from dataclasses import replace
     if helper.get("built"):
         name = helper.get("screen_name") or helper.get("name") or "Haejo Helper"
+        hint = f"목록에서 '{name}' 를 켜주세요. 창 이미지가 필요한 기능에서만 씁니다."
+        if helper.get("trusted") is False and "screen_capture" not in helper:
+            # The helper never answered, so the grant may well be on already.
+            hint = "켜져 있는지 아직 확인하지 못했어요. 위 항목을 먼저 해결한 뒤 다시 확인하세요."
         return replace(c, ok=helper.get("screen_capture") is True,
-                       title=f"화면 읽기 권한(화면 및 시스템 오디오 녹음) — '{name}'",
-                       fix_hint=f"목록에서 '{name}' 를 켜주세요. 창 이미지가 필요한 기능에서만 씁니다.")
+                       title=f"화면 읽기 권한(화면 및 시스템 오디오 녹음) — '{name}'", fix_hint=hint)
     import os, sys
     name = os.path.basename(os.path.realpath(sys.executable))
     return replace(c, fix_hint=f"목록에서 '{name}' 을(를) 켜주세요. 창 이미지가 필요한 기능에서만 씁니다.")

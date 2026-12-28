@@ -45,6 +45,17 @@ class Unreadable(Calculator):
 
 
 class FailureGuidanceTests(unittest.TestCase):
+    def test_saving_into_an_empty_folder_says_why_and_what_to_do(self):
+        def row(code):
+            return {"status": "error", "step": 4, "action": "click", "detail": {
+                "type": "error", "error": "host_evidence_preparation_failed", "effect": "not_started",
+                "detail": f"SnapshotUnavailable: {code}"}}
+        cause, todo = failure_guidance.explain(row("snapshot_save_folder_empty"))
+        self.assertIn("보이는 파일이 없어", cause)
+        self.assertIn("저장 창에서 직접 저장하거나 취소", todo)
+        self.assertIn("파일이 하나라도 있는 폴더", todo)
+        self.assertEqual(("", ""), failure_guidance.explain(row("snapshot_save_panel_unavailable")))
+
     def advice(self, output):
         """The one line of advice a whole command printed."""
         lines = [line for line in output.splitlines() if line.startswith('다음에 할 일: ')]
