@@ -49,13 +49,20 @@ extension DirectViewport {
     }
 }
 
-enum DirectClick {
-    static func expanded(before: Bool?, samples: [Bool?]) -> Bool {
-        before == false && samples == [true, true]
+enum DirectClick: String {
+    case expanded, collapsed, unverified
+
+    static func outcome(before: Bool?, samples: [Bool?]) -> Self {
+        guard let before, samples == [!before, !before] else { return .unverified }
+        return before ? .collapsed : .expanded
     }
-    static func message(enabled: Bool, expanded: Bool) -> String {
+
+    func message(enabled: Bool) -> String {
         if !enabled { return "클릭 요청을 보냈습니다. 다시 누르기 전에 대상 화면에서 결과를 확인하세요." }
-        return expanded ? "같은 버튼이 펼쳐진 것을 확인했습니다." :
-            "눌렀으나 결과 미확인 · 다시 누르기 전에 대상 화면을 확인하세요."
+        switch self {
+        case .expanded: return "같은 버튼이 펼쳐진 것을 확인했습니다."
+        case .collapsed: return "같은 버튼이 접힌 것을 확인했습니다."
+        case .unverified: return "눌렀으나 결과 미확인 · 다시 누르기 전에 대상 화면을 확인하세요."
+        }
     }
 }

@@ -149,11 +149,22 @@ import Foundation
         try await approve(next, 2)
         precondition(effects == 1 && focus == (isField ? shown.hash : 0))
     }
-    precondition(DirectClick.message(enabled: true, expanded: false).contains("눌렀으나 결과 미확인"))
-    precondition(DirectClick.message(enabled: false, expanded: false) == "클릭 요청을 보냈습니다. 다시 누르기 전에 대상 화면에서 결과를 확인하세요.")
-    precondition(DirectClick.expanded(before: false, samples: [true, true]))
-    for states: [Bool?] in [[true], [true,false], [true,nil], [nil,nil]] {
-        precondition(!DirectClick.expanded(before: false, samples: states))
+    precondition(DirectClick.unverified.message(enabled: true).contains("눌렀으나 결과 미확인"))
+    precondition(DirectClick.collapsed.message(enabled: true).contains("접힌"))
+    precondition(DirectClick.unverified.message(enabled: false) == "클릭 요청을 보냈습니다. 다시 누르기 전에 대상 화면에서 결과를 확인하세요.")
+    let states: [Bool?] = [nil, false, true]
+    for before in states {
+        precondition(DirectClick.outcome(before: before, samples: []) == .unverified)
+        for a in states {
+            precondition(DirectClick.outcome(before: before, samples: [a]) == .unverified)
+            for b in states {
+                let actual = DirectClick.outcome(before: before, samples: [a, b])
+                switch (before, a, b) {
+                case (false, true, true): precondition(actual == .expanded)
+                case (true, false, false): precondition(actual == .collapsed)
+                default: precondition(actual == .unverified)
+                }
+            }
+        }
     }
-    precondition(!DirectClick.expanded(before: true, samples: [true,true]))
 }

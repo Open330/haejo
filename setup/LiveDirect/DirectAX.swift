@@ -37,8 +37,9 @@ struct DirectAX: @unchecked Sendable, DirectViewport {
 
     func expansionSample(_ fresh: DirectAX) -> Bool? {
         var expected = self
-        expected.expanded = true
-        guard role == "AXButton", expanded == false, expected == fresh else { return nil }
+        guard role == "AXButton", let expanded else { return nil }
+        expected.expanded = !expanded
+        guard expected == fresh else { return nil }
         return fresh.expanded
     }
 

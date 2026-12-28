@@ -288,15 +288,15 @@ final class CommandPanel: NSPanel {
 
     private func verifyClick(_ target: DirectAX, command: DirectCommand, trace: DirectTrace) {
         let enabled = DirectOptions.current.enabled
-        let unknown = DirectClick.message(enabled: enabled, expanded: false)
-        guard enabled, target.role == "AXButton", target.expanded == false else {
+        let unknown = DirectClick.unverified.message(enabled: enabled)
+        guard enabled, target.role == "AXButton", target.expanded != nil else {
             trace.log("click_result=unverified")
             reset(unknown)
             return
         }
         let version = revision
         session.beginVerification()
-        tell("클릭 요청을 보냈습니다. 버튼이 펼쳐졌는지 확인 중입니다.")
+        tell("클릭 요청을 보냈습니다. 버튼 상태를 확인 중입니다.")
         worker = Task {
             var samples = [Bool?]()
             for _ in 0..<2 {
@@ -307,9 +307,9 @@ final class CommandPanel: NSPanel {
                 samples.append(target.expansionSample(fresh))
             }
             guard revision == version, !Task.isCancelled else { return }
-            let expanded = DirectClick.expanded(before: target.expanded, samples: samples)
-            trace.log(expanded ? "click_result=expanded" : "click_result=unverified")
-            reset(DirectClick.message(enabled: enabled, expanded: expanded))
+            let outcome = DirectClick.outcome(before: target.expanded, samples: samples)
+            trace.log("click_result=\(outcome.rawValue)")
+            reset(outcome.message(enabled: enabled))
         }
     }
 
