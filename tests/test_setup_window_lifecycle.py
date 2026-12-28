@@ -304,7 +304,18 @@ class SetupWindowLifecycleTests(unittest.TestCase):
         # Keep this regression independent of the person's current windows.
         source = source.replace('let center = ActivityCenter(flowPage:',
                                 'let center = ActivityCenter(store: ActivityStore(root: root), refreshAutomatically: false, flowPage:')
-        source = source.replace('            workspace().presentCurrent()', '            testOpenCount += 1')
+        # This build has no HAEJO_LIVE, so reopen reaches the Live-off
+        # presentHome. Replace only that one call (the leading newline keeps
+        # the indented Live copy inside #if HAEJO_LIVE from matching too), so
+        # the fixture counts the open instead of building and showing the
+        # real workspace window.
+        live_off = source.split('#else\n    // Without Live the workspace keeps', 1)[1].split('#endif', 1)[0]
+        home = '\n        if current { workspace().presentCurrent() } else { workspace().present() }'
+        self.assertEqual(1, source.count(home))
+        self.assertEqual(1, live_off.count(home))
+        self.assertIn('presentHome(current: true)', source.split('@objc func reopen() {', 1)[1].split('\n    }\n', 1)[0])
+        source = source.replace(home, '\n        if current { testOpenCount += 1 } else { workspace().present() }')
+        self.assertNotIn('workspace().presentCurrent()', source.split('#else\n    // Without Live the workspace keeps', 1)[1].split('#endif', 1)[0])
         source = source.replace('        workspace().presentSettings(.permissions)', '        testOpenCount += 1')
         instrumented = source.replace('        window.makeKeyAndOrderFront(nil)', '        testOpenCount += 1')
         instrumented = instrumented.replace('        NSApp.activate(ignoringOtherApps: true)', '        // Activation disabled in offscreen fixture.')

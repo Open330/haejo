@@ -85,14 +85,36 @@ struct ActivityRecord: Equatable {
     // Macs in November 2026 were sends and saves that had worked).
     var delivered: Bool { (exitCode.map { $0 != 0 } ?? false) && ["commit_unverified", "postcondition_timeout"].contains(error) }
     var failed: Bool { (exitCode.map { $0 != 0 } ?? false) && !delivered }
-    var status: String { !complete ? "완료 확인 없음" : delivered ? "실행함 · 결과 미확인" : failed ? "실패" : "완료" }
+    /// The task_result status, kept only as "held", "stopped" or a Live "review"
+    /// (stage "live", no error); any other value is dropped.
+    var resultStatus = ""
+    /// A Live request it declined to act on (held), that ended before acting
+    /// (stopped), or that it handed to the agent panel for review (review):
+    /// exit 0, yet neither a success, a send nor a failure. Only `live` runs.
+    var liveOutcome: String? {
+        complete && exitCode == 0 && command == "live" && ["held", "stopped", "review"].contains(resultStatus) ? resultStatus : nil
+    }
+    var status: String {
+        !complete ? "완료 확인 없음" : delivered ? "실행함 · 결과 미확인" : failed ? "실패"
+            : liveOutcome == "held" ? "보류" : liveOutcome == "stopped" ? "중단"
+            : liveOutcome == "review" ? activityLiveReviewStatus : "완료"
+    }
+    /// What the person reads about this run's code: a Live hold or stop never shows a raw code.
+    var errorMessage: String? {
+        if liveOutcome == "review" { return activityLiveReviewMessage }
+        if let outcome = liveOutcome { return activityLiveMessage(error, outcome:outcome) }
+        if error.isEmpty { return nil }
+        if command == "live", let live = activityLiveFailures[error] { return live }
+        return activityErrorMessage(error)
+    }
     var title: String {
         ["first-run":"첫 작업", "observe":"앱 관찰", "run":"워크플로 실행", "replay":"워크플로 재사용",
          "do":"에이전트 작업", "session":"연속 작업", "batch":"반복 실행", "doctor":"상태 확인",
          "apps":"앱 목록 확인", "launch":"앱 열기", "capture":"화면 확인", "drag":"드래그",
          "web-upload":"파일 첨부", "auth":"Vault 위임 로그인", "windows":"창 목록 확인",
          "open-url":"웹 페이지 열기", "activate":"앱 앞으로 가져오기", "type":"텍스트 입력", "click":"클릭",
-         "press":"키 입력", "read":"내용 읽기", "flows":"워크플로 관리", "show":"워크플로 보기"][command] ?? "Haejo 실행"
+         "press":"키 입력", "read":"내용 읽기", "flows":"워크플로 관리", "show":"워크플로 보기",
+         "live":"Haejo Live 요청"][command] ?? "Haejo 실행"
     }
     var appName: String {
         ["com.apple.TextEdit":"TextEdit", "com.apple.finder":"Finder", "com.apple.calculator":"계산기",
@@ -133,6 +155,8 @@ struct ActivityGroup: Equatable {
         if let task { return !task.open }
         return records.allSatisfy { $0.complete }
     }
+    /// A lone Live hold or stop: shown in neutral colour, neither green nor red.
+    var settledWithoutAction: Bool { !isTask && records.first?.liveOutcome != nil }
     var title: String {
         guard let taskID else { return records.first?.title ?? "Haejo 실행" }
         if let goal = task?.goal, !goal.isEmpty { return goal }
@@ -284,6 +308,10 @@ final class ActivityStore {
                 record.foreground = row["foreground_verified"] as? Bool
                 record.presentationSkipped = row["presentation_skipped"] as? Bool ?? false
                 record.modelCalls = activityInteger(row["model_calls"])
+                let result = row["status"] as? String
+                // "review" counts only as Live's own hand-off: stage "live", no error code.
+                let review = result == "review" && row["stage"] as? String == "live" && row["error"] == nil
+                record.resultStatus = result == "held" || result == "stopped" || review ? result! : ""
             case "access_start":
                 record.steps.append(ActivityStep(operation:row["operation"] as? String ?? "", action:row["action"] as? String ?? "",
                                                  target:row["target"] as? String ?? "", elapsed:record.elapsed))
@@ -298,7 +326,8 @@ final class ActivityStore {
         }
         // activate and other waits re-read a window that is still opening; in a
         // run that succeeded those reads are retries, not failures to show in red.
-        if record.complete && !record.failed {
+        // A Live hold or stop did not succeed by retrying: its reads stay as read.
+        if record.complete && !record.failed && record.liveOutcome == nil {
             for i in record.steps.indices where record.steps[i].outcome == "실패" && record.steps[i].operation != "act" {
                 record.steps[i].outcome = "다시 확인"
             }
@@ -460,6 +489,67 @@ private func activityErrorMessage(_ code: String) -> String {
      "unknown_failure":"작업이 실패했어요. 원인 코드는 기록되지 않았어요."][code] ?? ("오류 코드: " + String(code.prefix(120)))
 }
 
+/// Why Haejo Live held a spoken request: fixed sentences only, never the code or anything said.
+let activityLiveHolds: [String: String] = [
+    "needs_clarification":"요청을 정확히 알아듣지 못해 보류했어요. 다시 말씀해 주세요.",
+    "unsupported_intent":"Live에서 아직 지원하지 않는 요청이라 보류했어요.",
+    "unknown_flow":"말씀하신 이름의 저장된 Flow를 찾지 못해 보류했어요.",
+    "flow_unavailable":"저장된 Flow를 불러오지 못해 보류했어요.",
+    "negated":"하지 말라는 말이 함께 들려 보류했어요.",
+    "incomplete_correction":"고쳐 말씀하신 내용을 끝까지 알아듣지 못해 보류했어요.",
+    "malformed_amount":"금액을 정확히 알아듣지 못해 보류했어요.",
+    "amount_missing":"입력할 금액을 알아듣지 못해 보류했어요.",
+    "row_required":"금액을 넣을 줄을 함께 말씀해 주셔야 해요.",
+    "number_without_role":"번호가 버튼·링크 등 어떤 항목의 번호인지 함께 말씀해 주세요.",
+    "scroll_unit_required":"스크롤할 만큼을 함께 말씀해 주세요.",
+    "no_reference":"‘그 옆’처럼 기준이 되는 항목이 아직 없어 보류했어요.",
+    "target_not_found":"말씀하신 항목을 화면에서 찾지 못했어요.",
+    "target_ambiguous":"말씀하신 항목이 여러 개라 하나로 정하지 못했어요.",
+    "target_not_eligible":"이 항목에는 Live로 입력할 수 없어 보류했어요.",
+    "row_out_of_range":"말씀하신 줄을 화면에서 찾지 못했어요.",
+    "rows_ambiguous":"말씀하신 줄을 하나로 정하지 못했어요.",
+    "snapshot_incomplete":"화면 정보를 모두 읽지 못해 보류했어요.",
+    "label_unavailable":"항목 이름을 확인하지 못해 보류했어요.",
+    "already_set":"이미 같은 금액이 들어 있어요.",
+    "amount_mismatch":"화면의 금액이 확인한 금액과 달라 제출을 보류했어요.",
+    "submit_forbidden":"이 요청에서는 제출하지 않도록 되어 있어 보류했어요.",
+    "submit_not_supported":"이 화면에서는 Live로 제출하지 않아요.",
+    "undo_unsupported":"Live에서는 되돌리기를 지원하지 않아요.",
+    "sensitive_target":"민감한 항목이라 Live로 다루지 않아요.",
+    "policy_refused":"안전 규칙에 따라 보류했어요.",
+    "survey_none":"말씀하신 종류의 항목이 화면에 없어요.",
+    "survey_order_unclear":"항목 순서를 확실히 정할 수 없어 번호를 붙이지 않았어요.",
+    "scroll_not_supported":"이 화면에서는 Live로 스크롤하지 않아요.",
+    "scroll_incomplete":"스크롤할 영역을 확실히 찾지 못해 보류했어요.",
+    "already_at_top":"이미 맨 위예요.", "already_at_bottom":"이미 맨 아래예요.",
+]
+/// Why a Live request stopped before acting, if the run names it.
+let activityLiveStops: [String: String] = [
+    "user_stop":"말씀하신 대로 멈췄어요.",
+    "confirmation_expired":"확인을 기다리다 시간이 지나 멈췄어요.",
+    "deadline":"시간이 지나 멈췄어요.",
+    "superseded":"새 요청이 들어와 이전 요청을 멈췄어요.",
+    "input_closed":"Live가 닫혀 멈췄어요.",
+]
+/// Live failures whose generic wording would mislead (another command uses the same code differently).
+let activityLiveFailures: [String: String] = [
+    "dispatch_unknown":"입력이 들어갔는지 확인하지 못했어요. 화면을 확인한 뒤 필요하면 다시 요청하세요.",
+    "live_internal_error":"Live 처리 중 문제가 생겨 멈췄어요.",
+    "window_scope_unavailable":"작업할 창을 하나로 정하지 못해 시작하지 않았어요.",
+    "session_locked":"화면이 잠겨 있어 시작하지 않았어요.",
+    "session_unknown":"화면 잠금 상태를 확인하지 못해 시작하지 않았어요.",
+]
+/// A Live request handed to the agent panel: waiting for the person's review,
+/// never "완료", sent or refused. Nothing ran on screen for it.
+let activityLiveReviewStatus = "에이전트 검토"
+let activityLiveReviewMessage = "에이전트 패널로 넘겨 검토를 기다려요. 화면에서 실행한 동작은 없어요."
+func activityLiveMessage(_ code: String, outcome: String) -> String {
+    if outcome == "stopped" { return activityLiveStops[code] ?? "요청을 멈췄어요." }
+    if let known = activityLiveHolds[code] { return known }
+    if code.hasPrefix("scroll_area_") { return activityLiveHolds["scroll_incomplete"]! }
+    return "요청을 보류했어요. 다시 말씀해 주세요."
+}
+
 private func activityLabel(_ text: String, _ size: CGFloat = 13, _ weight: NSFont.Weight = .regular, secondary: Bool = false) -> NSTextField {
     let field = NSTextField(wrappingLabelWithString:text)
     field.font = .systemFont(ofSize:size, weight:weight)
@@ -511,8 +601,46 @@ final class ActivityCenter: NSWindowController, NSWindowDelegate, NSTableViewDat
     let flowPage: FlowLibraryPage
     let memoryPage: MemoryPage
     private let memoryButton = ActivityNavigationButton()
-    private enum Page { case history, flows, memory, general, permissions, vault }
+    private enum Page {
+        case history, flows, memory, general, permissions, vault
+        #if HAEJO_LIVE
+        case live
+        #endif
+    }
     private var page = Page.history
+    #if HAEJO_LIVE
+    /// Live page hooks, wired by the app. This page only calls them on a click
+    /// (or Return in the request field); visiting it never runs anything.
+    /// Wiring or unwiring a hook updates the buttons at once (from the last
+    /// read settings; nothing is re-read or run).
+    /// Every hook is main-actor isolated: the app's Live entries are, and this
+    /// page calls them only from its own (main-actor) clicks, Return and redraws.
+    var onStartLive: (@MainActor () -> Void)? { didSet { updateLiveControls() } }
+    var onOpenAgent: (@MainActor () -> Void)? { didSet { updateLiveControls() } }
+    /// Hands the person's typed, editable (untrusted) text to the agent panel
+    /// as a draft only; true when the panel took it. Never sends.
+    var onRequestAgentDraft: (@MainActor (String) -> Bool)? { didSet { updateLiveControls() } }
+    /// The person's current Live settings, read on each visit, activation and
+    /// before each action. Nil reads as unavailable with every flag off.
+    var liveSummary: (@MainActor () -> (available: Bool, pinned: Bool, questions: Bool, save: Bool, tasks: Bool))?
+    var showingLivePage: Bool { page == .live }
+    static let liveDraftLimit = 2000
+    private let liveButton = ActivityNavigationButton()
+    private let livePane = NSView()
+    private let liveStart = NSButton(title: "라이브 시작", target: nil, action: nil)
+    private let liveAgent = NSButton(title: "에이전트에 말하기", target: nil, action: nil)
+    private let liveInput = NSTextField(string: "")
+    private let liveDraft = NSButton(title: "초안 열기", target: nil, action: nil)
+    /// Opens the agent panel, where these settings live; changes nothing itself.
+    private let liveSettings = NSButton(title: "에이전트 패널에서 바꾸기", target: nil, action: nil)
+    /// The result of the last draft click, shown until the text is edited.
+    private var liveDraftNote: (text: String, warn: Bool)?
+    private var liveExamples: [NSButton] = []
+    private let liveDraftStatus = activityLabel("", 12, secondary: true)
+    private let liveNotice = activityLabel("", 12, secondary: true)
+    private var livePills: [(NSBox, NSTextField)] = []
+    private var liveAvailable = false
+    #endif
     private var credentialCenter: CredentialCenter?
     private var allRecords: [ActivityGroup] = []
     private var filtered: [ActivityGroup] = []
@@ -538,6 +666,19 @@ final class ActivityCenter: NSWindowController, NSWindowDelegate, NSTableViewDat
         let background = ActivityBackground(frame:window.contentView!.bounds); background.wantsLayer = true; window.contentView = background
         if let visible = NSScreen.main?.visibleFrame { window.setContentSize(NSSize(width:max(900,min(1060,visible.width-32)),height:max(600,min(700,visible.height-48)))) }
         build(); window.contentView?.layoutSubtreeIfNeeded(); split.setPosition(300,ofDividerAt:0); window.center()
+        #if HAEJO_LIVE
+        // Typed requests stay in memory only; a locked screen, sleep or a
+        // switched-away session clears them like closing the window does.
+        DistributedNotificationCenter.default().addObserver(self, selector: #selector(clearLiveInput),
+                                                            name: NSNotification.Name("com.apple.screenIsLocked"), object: nil)
+        for name in [NSWorkspace.willSleepNotification, NSWorkspace.sessionDidResignActiveNotification] {
+            NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(clearLiveInput), name: name, object: nil)
+        }
+        // Every edit of the request field (typing, paste, input-method
+        // composition) re-checks the draft button and examples.
+        NotificationCenter.default.addObserver(self, selector: #selector(liveTextDidChange(_:)),
+                                               name: NSControl.textDidChangeNotification, object: liveInput)
+        #endif
     }
     required init?(coder:NSCoder) { nil }
     private func column(_ views: [NSView], spacing: CGFloat = 12) -> NSStackView {
@@ -556,7 +697,12 @@ final class ActivityCenter: NSWindowController, NSWindowDelegate, NSTableViewDat
         let logo = NSImageView(); logo.image = NSImage(contentsOf:Bundle.main.url(forResource:"haejo-app", withExtension:"icns") ?? URL(fileURLWithPath:"/nonexistent"))
         logo.imageScaling = .scaleProportionallyUpOrDown; logo.widthAnchor.constraint(equalToConstant:32).isActive = true; logo.heightAnchor.constraint(equalToConstant:32).isActive = true
         let brandRow = NSStackView(views:[logo,brand]); brandRow.spacing = 8
-        let links: [(ActivityNavigationButton, String, String, String)] = [
+        #if HAEJO_LIVE
+        let liveLinks: [(ActivityNavigationButton, String, String, String)] = [(liveButton, "라이브", "waveform", "haejo.activity.live")]
+        #else
+        let liveLinks: [(ActivityNavigationButton, String, String, String)] = []
+        #endif
+        let links: [(ActivityNavigationButton, String, String, String)] = liveLinks + [
             (historyButton, "실행 기록", "clock.arrow.circlepath", "haejo.activity.history"),
             (flowsButton, "저장된 Flow", "square.stack.3d.up", "haejo.activity.flows"),
             (memoryButton, "메모리", "book", "haejo.activity.memory"),
@@ -585,7 +731,12 @@ final class ActivityCenter: NSWindowController, NSWindowDelegate, NSTableViewDat
         let settingsLabel = activityLabel("설정", 11, .semibold, secondary: true)
         let spacer = NSView()
         spacer.setContentHuggingPriority(.init(1), for: .vertical)
-        let side = column([brandRow, tagline, historyButton, flowsButton, memoryButton,
+        #if HAEJO_LIVE
+        let pageLinks: [NSView] = [liveButton, historyButton, flowsButton, memoryButton]
+        #else
+        let pageLinks: [NSView] = [historyButton, flowsButton, memoryButton]
+        #endif
+        let side = column([brandRow, tagline] + pageLinks + [
                            settingsLabel, generalButton, permissionsButton, vaultButton, spacer, status], spacing: 4)
         side.setCustomSpacing(20, after: tagline)
         side.setCustomSpacing(18, after: memoryButton)
@@ -601,6 +752,9 @@ final class ActivityCenter: NSWindowController, NSWindowDelegate, NSTableViewDat
         for pane in [generalPane, permissionsPane, vaultPane] { pin(pane, into: content) }
         flowPage.window = window; pin(flowPage.view,into:content); flowPage.view.isHidden = true
         memoryPage.window = window; pin(memoryPage.view,into:content); memoryPage.view.isHidden = true
+        #if HAEJO_LIVE
+        buildLive(); livePane.isHidden = true
+        #endif
         navigate(historyButton)
     }
     private func pin(_ view: NSView, into container: NSView, inset: CGFloat = 24) {
@@ -811,7 +965,12 @@ final class ActivityCenter: NSWindowController, NSWindowDelegate, NSTableViewDat
     }
 
     @objc private func navigate(_ sender: NSButton) {
-        let pages: [(ActivityNavigationButton, Page, NSView)] = [
+        #if HAEJO_LIVE
+        let livePages: [(ActivityNavigationButton, Page, NSView)] = [(liveButton, .live, livePane)]
+        #else
+        let livePages: [(ActivityNavigationButton, Page, NSView)] = []
+        #endif
+        let pages: [(ActivityNavigationButton, Page, NSView)] = livePages + [
             (historyButton, .history, history), (flowsButton, .flows, flowPage.view),
             (memoryButton, .memory, memoryPage.view), (generalButton, .general, generalPane),
             (permissionsButton, .permissions, permissionsPane), (vaultButton, .vault, vaultPane)
@@ -846,6 +1005,10 @@ final class ActivityCenter: NSWindowController, NSWindowDelegate, NSTableViewDat
             if refreshAutomatically { flowPage.reload() }
         case .history:
             if refreshAutomatically { refresh() }
+        #if HAEJO_LIVE
+        case .live:
+            refreshLivePage()
+        #endif
         }
     }
     func presentFlows() {
@@ -876,6 +1039,9 @@ final class ActivityCenter: NSWindowController, NSWindowDelegate, NSTableViewDat
         case .general: presentSettings(.general)
         case .permissions: presentSettings(.permissions)
         case .vault: presentSettings(.vault)
+        #if HAEJO_LIVE
+        case .live: presentLive()
+        #endif
         }
     }
     func updateStatus(_ text: String) { status.stringValue = text }
@@ -908,7 +1074,12 @@ final class ActivityCenter: NSWindowController, NSWindowDelegate, NSTableViewDat
         else if let first = filtered.first { selected = first.key; table.selectRowIndexes(IndexSet(integer:0),byExtendingSelection:false); showDetail(first) }
         else { selected = nil; showDetail(nil) }
     }
-    func controlTextDidChange(_ obj: Notification) { applyFilter() }
+    func controlTextDidChange(_ obj: Notification) {
+        #if HAEJO_LIVE
+        if obj.object as AnyObject? === liveInput { liveInputChanged(); return }
+        #endif
+        applyFilter()
+    }
     func numberOfRows(in tableView: NSTableView) -> Int { filtered.count }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard filtered.indices.contains(row) else { return nil }
@@ -917,7 +1088,7 @@ final class ActivityCenter: NSWindowController, NSWindowDelegate, NSTableViewDat
         let title = activityLabel(r.title,13,.semibold)
         let subtitle = activityLabel(r.isTask ? "작업 · 호출 \(r.records.count)회 · \(r.appNames) · \(dateFormatter.string(from:r.latest))" : "\(r.appNames) · \(dateFormatter.string(from:r.latest))",11,secondary:true)
         let mark = activityLabel(r.status,11,.semibold)
-        mark.textColor = r.failed ? .systemRed : r.status == "실행함 · 결과 미확인" ? .systemOrange : r.status == "진행 중" ? .controlAccentColor : r.status == "기록만 있음" ? .secondaryLabelColor : r.complete ? .systemGreen : .secondaryLabelColor
+        mark.textColor = r.failed ? .systemRed : r.settledWithoutAction ? .secondaryLabelColor : r.status == "실행함 · 결과 미확인" ? .systemOrange : r.status == "진행 중" ? .controlAccentColor : r.status == "기록만 있음" ? .secondaryLabelColor : r.complete ? .systemGreen : .secondaryLabelColor
         title.maximumNumberOfLines = 1; subtitle.maximumNumberOfLines = 1
         title.lineBreakMode = .byTruncatingTail; subtitle.lineBreakMode = .byTruncatingTail
         for v in [title,subtitle,mark] { cell.addSubview(v); v.translatesAutoresizingMaskIntoConstraints = false }
@@ -948,7 +1119,7 @@ final class ActivityCenter: NSWindowController, NSWindowDelegate, NSTableViewDat
         detail.addArrangedSubview(activityLabel(metrics,12,secondary:true))
         if r.foreground == true { detail.addArrangedSubview(activityLabel("결과 문서를 앞으로 표시했어요.",12,.medium)) }
         if r.foreground == false { detail.addArrangedSubview(activityLabel(r.presentationSkipped ? "설정에 따라 백그라운드로 완료했어요." : "결과 화면 표시를 확인하지 못했어요.",12,secondary:true)) }
-        if !r.error.isEmpty { detail.addArrangedSubview(activityLabel(activityErrorMessage(r.error),12)) }
+        if let message = r.errorMessage { detail.addArrangedSubview(activityLabel(message,12,secondary:r.liveOutcome != nil)) }
         if r.truncated || r.damaged { detail.addArrangedSubview(activityLabel(r.truncated ? "용량 제한으로 일부 접근 기록이 생략됐습니다." : "일부 기록이 손상되어 읽을 수 없습니다.",12,secondary:true)) }
         let divider = NSBox(); divider.boxType = .separator; detail.addArrangedSubview(divider)
         if r.steps.isEmpty { detail.addArrangedSubview(activityLabel("세부 접근 내역이 없는 실행입니다.",12,secondary:true)) }
@@ -997,7 +1168,7 @@ final class ActivityCenter: NSWindowController, NSWindowDelegate, NSTableViewDat
             var metrics = dateFormatter.string(from:r.started) + String(format:" · %.2f초 · 동작 %d회",r.elapsed/1000,r.steps.filter { $0.operation == "act" }.count)
             if let calls = r.modelCalls { metrics += " · 모델 호출 \(calls)회" }
             detail.addArrangedSubview(activityLabel(metrics,11,secondary:true))
-            if !r.error.isEmpty { detail.addArrangedSubview(activityLabel(activityErrorMessage(r.error),12)) }
+            if let message = r.errorMessage { detail.addArrangedSubview(activityLabel(message,12,secondary:r.liveOutcome != nil)) }
             if r.truncated || r.damaged { detail.addArrangedSubview(activityLabel(r.truncated ? "용량 제한으로 일부 접근 기록이 생략됐습니다." : "일부 기록이 손상되어 읽을 수 없습니다.",12,secondary:true)) }
             addSteps(r, limit:ActivityCenter.taskStepLimit)
         }
@@ -1146,12 +1317,354 @@ final class ActivityCenter: NSWindowController, NSWindowDelegate, NSTableViewDat
     func splitView(_ splitView: NSSplitView, constrainMaxCoordinate proposedMaximumPosition: CGFloat, ofSubviewAt dividerIndex: Int) -> CGFloat { min(380,splitView.bounds.width-300) }
     func windowDidResize(_ notification: Notification) { let record = rendered; rendered = nil; showDetail(record); if page == .flows { flowPage.layoutDetail() } }
     func windowWillClose(_ notification: Notification) {
+        #if HAEJO_LIVE
+        clearLiveInput()
+        #endif
         credentialCenter?.leavePage()
         timer?.invalidate()
         timer = nil
         onClose?()
     }
 }
+
+#if HAEJO_LIVE
+private func activityLiveColor(_ light: NSColor, _ dark: NSColor) -> NSColor {
+    NSColor(name: nil) { $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light }
+}
+/// Haejo's warm coral: a filled button (white title at 4.5:1 or better), tinted cards and accent text.
+private let activityLiveButton = activityLiveColor(NSColor(srgbRed: 0.72, green: 0.25, blue: 0.08, alpha: 1),
+                                                   NSColor(srgbRed: 0.80, green: 0.31, blue: 0.13, alpha: 1))
+private let activityLiveWarmCard = activityLiveColor(NSColor(srgbRed: 1, green: 0.94, blue: 0.89, alpha: 1),
+                                                     NSColor(srgbRed: 0.25, green: 0.17, blue: 0.12, alpha: 1))
+private let activityLiveAccentText = activityLiveColor(NSColor(srgbRed: 168/255, green: 58/255, blue: 16/255, alpha: 1),
+                                                       NSColor(srgbRed: 1, green: 150/255, blue: 110/255, alpha: 1))
+private let activityLiveOn = activityLiveColor(NSColor(srgbRed: 0.98, green: 0.42, blue: 0.23, alpha: 0.16),
+                                               NSColor(srgbRed: 0.98, green: 0.42, blue: 0.23, alpha: 0.24))
+private let activityLiveOff = activityLiveColor(NSColor(white: 0, alpha: 0.06), NSColor(white: 1, alpha: 0.08))
+
+/// The Live page: a passive host. It reads `liveSummary` and calls the hooks
+/// only when the person clicks; nothing it shows is stored.
+extension ActivityCenter {
+    /// Typed drafts carry only the typed words (no window or screen), so the
+    /// examples never point at "this" document or screen.
+    private static let liveExampleTexts = ["회의 안건 세 줄로 정리해 줘", "이번 주 할 일 목록 만들어 줘", "감사 메일 초안 써 줘"]
+
+    private func liveBox(_ fill: NSColor, radius: CGFloat = 14, padding: CGFloat = 18, vertical: CGFloat? = nil, _ content: NSView) -> NSBox {
+        let box = NSBox()
+        box.boxType = .custom; box.titlePosition = .noTitle; box.borderWidth = 0
+        box.cornerRadius = radius; box.fillColor = fill; box.contentViewMargins = .zero
+        let inner = NSView(); box.contentView = inner
+        inner.addSubview(content); content.translatesAutoresizingMaskIntoConstraints = false
+        let v = vertical ?? padding
+        NSLayoutConstraint.activate([content.topAnchor.constraint(equalTo: inner.topAnchor, constant: v),
+                                     content.leadingAnchor.constraint(equalTo: inner.leadingAnchor, constant: padding),
+                                     content.trailingAnchor.constraint(equalTo: inner.trailingAnchor, constant: -padding),
+                                     content.bottomAnchor.constraint(equalTo: inner.bottomAnchor, constant: -v)])
+        return box
+    }
+    private func liveIconTitle(_ symbol: String, _ title: String) -> NSView {
+        let icon = NSImageView(image: NSImage(systemSymbolName: symbol, accessibilityDescription: nil) ?? NSImage())
+        icon.symbolConfiguration = .init(pointSize: 15, weight: .semibold)
+        icon.contentTintColor = activityLiveAccentText
+        icon.setAccessibilityElement(false)
+        let label = activityLabel(title, 15, .semibold)
+        let row = NSStackView(views: [icon, label]); row.spacing = 8; row.alignment = .centerY
+        return row
+    }
+    private func liveActionCard(_ symbol: String, _ title: String, _ body: String, _ button: NSButton, fill: NSColor) -> NSBox {
+        let text = activityLabel(body, 12, secondary: true)
+        let spacer = NSView(); spacer.setContentHuggingPriority(.init(1), for: .vertical)
+        let stack = NSStackView(views: [liveIconTitle(symbol, title), text, spacer, button])
+        stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 8
+        stack.setCustomSpacing(12, after: spacer)
+        text.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        return liveBox(fill, padding: 16, stack)
+    }
+
+    private func buildLive() {
+        let heading = activityLabel("Haejo 라이브", 26, .bold)
+        heading.setAccessibilityIdentifier("haejo.live.heading")
+        let badge = activityLabel("미리보기", 11, .semibold); badge.textColor = activityLiveAccentText
+        let badgeBox = liveBox(activityLiveOn, radius: 8, padding: 7, vertical: 2, badge)
+        badgeBox.setAccessibilityElement(false)
+        let headingRow = NSStackView(views: [heading, badgeBox]); headingRow.alignment = .centerY; headingRow.spacing = 10
+        let subtitle = activityLabel("말로 지금 쓰는 앱을 다루거나, 에이전트에게 바로 부탁하세요.", 13, secondary: true)
+
+        for (button, id, symbol, action, primary) in [
+            (liveStart, "haejo.live.start", "waveform", #selector(liveStartPressed), true),
+            (liveAgent, "haejo.live.agent", "bubble.left.and.text.bubble.right", #selector(liveAgentPressed), false)] {
+            button.target = self; button.action = action
+            button.bezelStyle = .push; button.controlSize = .large
+            button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil); button.imagePosition = .imageLeading
+            button.setAccessibilityIdentifier(id)
+            if primary { button.bezelColor = activityLiveButton; button.font = .systemFont(ofSize: 13, weight: .semibold) }
+        }
+        liveStart.setAccessibilityHelp("지금 쓰던 앱 위에 라이브 패널을 열어요. 누르는 것만으로 듣기 시작하지 않아요.")
+        liveAgent.setAccessibilityHelp("에이전트 패널을 열어요. 바로 보내기를 따로 켠 말 요청이 아니면 직접 눌러야 보내요.")
+        let startCard = liveActionCard("macwindow.badge.plus", "지금 쓰는 앱과 함께",
+            "앞에 있는 앱 위에 라이브 패널이 열려요. 말하기 버튼을 누르는 동안만 듣고, 처음엔 macOS가 마이크 허용을 물어요.",
+            liveStart, fill: activityLiveWarmCard)
+        let agentCard = liveActionCard("person.wave.2", "에이전트에게 말하기",
+            "말이나 글로 부탁하면 에이전트 패널에 초안이 준비돼요. 바로 보내기를 따로 켜지 않았다면 직접 눌러야 보내요.",
+            liveAgent, fill: .controlBackgroundColor)
+        let hero = NSStackView(views: [startCard, agentCard])
+        hero.orientation = .horizontal; hero.distribution = .fillEqually; hero.spacing = 14; hero.alignment = .top
+        startCard.heightAnchor.constraint(equalTo: agentCard.heightAnchor).isActive = true
+
+        // Typed request: prepared as a draft in the agent panel, never sent from here.
+        liveInput.placeholderString = "에이전트에게 부탁할 내용을 적어 주세요"
+        liveInput.delegate = self; liveInput.target = nil; liveInput.action = nil
+        liveInput.font = .systemFont(ofSize: 13); liveInput.controlSize = .large
+        liveInput.usesSingleLineMode = true; liveInput.lineBreakMode = .byTruncatingHead
+        liveInput.cell?.isScrollable = true; liveInput.cell?.wraps = false
+        liveInput.allowsEditingTextAttributes = false; liveInput.importsGraphics = false
+        liveInput.setAccessibilityIdentifier("haejo.live.input")
+        liveInput.setAccessibilityLabel("에이전트에게 부탁할 내용")
+        liveInput.setAccessibilityHelp("Return이나 ‘초안 열기’는 에이전트 패널에 적은 글만 초안으로 열어요. 화면이나 창 내용은 넣지 않고 보내지도 않아요. 지금 창에 대해 부탁하려면 ‘라이브 시작’을 쓰세요. 최대 \(Self.liveDraftLimit)자.")
+        liveInput.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        liveDraft.target = self; liveDraft.action = #selector(liveDraftPressed)
+        liveDraft.bezelStyle = .push; liveDraft.controlSize = .large
+        liveDraft.image = NSImage(systemSymbolName: "square.and.pencil", accessibilityDescription: nil); liveDraft.imagePosition = .imageLeading
+        liveDraft.setAccessibilityIdentifier("haejo.live.draft")
+        liveDraft.setAccessibilityHelp("적은 내용을 에이전트 패널의 초안으로 열어요. 보내지 않아요.")
+        liveDraft.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let inputRow = NSStackView(views: [liveInput, liveDraft]); inputRow.spacing = 8; inputRow.alignment = .centerY
+        let examplesLead = activityLabel("예시", 11, .semibold, secondary: true)
+        examplesLead.setContentCompressionResistancePriority(.required, for: .horizontal)
+        liveExamples = Self.liveExampleTexts.enumerated().map { index, text in
+            let chip = NSButton(title: text, target: self, action: #selector(liveExamplePressed(_:)))
+            chip.bezelStyle = .push; chip.controlSize = .small; chip.font = .systemFont(ofSize: 11)
+            chip.tag = index
+            chip.lineBreakMode = .byTruncatingTail
+            chip.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            chip.setAccessibilityIdentifier("haejo.live.example.\(index + 1)")
+            chip.setAccessibilityHelp("빈 입력 칸에 이 예시 글만 채워요. 화면 내용은 넣지 않고 아무것도 보내지 않아요.")
+            return chip
+        }
+        let examples = NSStackView(views: [examplesLead as NSView] + liveExamples.map { $0 as NSView }); examples.spacing = 6; examples.alignment = .centerY
+        examples.setClippingResistancePriority(.defaultLow, for: .horizontal)
+        liveDraftStatus.stringValue = Self.liveDraftHint
+        liveDraftStatus.setAccessibilityIdentifier("haejo.live.draft-status")
+        let draftStack = NSStackView(views: [liveIconTitle("text.cursor", "글로 부탁하기"), inputRow, examples, liveDraftStatus])
+        draftStack.orientation = .vertical; draftStack.alignment = .leading; draftStack.spacing = 8
+        for view in [inputRow, examples, liveDraftStatus] { view.widthAnchor.constraint(equalTo: draftStack.widthAnchor).isActive = true }
+        let draftCard = liveBox(.controlBackgroundColor, padding: 16, draftStack)
+
+        // Current settings: the person's own choices, shown, never changed here.
+        livePills = (0..<4).map { _ in
+            let label = NSTextField(labelWithString: "")
+            label.font = .systemFont(ofSize: 11, weight: .medium); label.lineBreakMode = .byTruncatingTail
+            label.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+            let pill = liveBox(activityLiveOff, radius: 9, padding: 9, vertical: 4, label)
+            pill.setAccessibilityElement(false)
+            return (pill, label)
+        }
+        let pills = NSStackView(views: livePills.map { $0.0 }); pills.spacing = 6; pills.alignment = .centerY
+        pills.setClippingResistancePriority(.defaultLow, for: .horizontal)
+        liveNotice.setAccessibilityIdentifier("haejo.live.summary")
+        // The settings live in the agent panel; this opens it, it changes nothing itself.
+        liveSettings.target = self; liveSettings.action = #selector(liveSettingsPressed)
+        liveSettings.bezelStyle = .push; liveSettings.controlSize = .small; liveSettings.font = .systemFont(ofSize: 11)
+        liveSettings.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil); liveSettings.imagePosition = .imageLeading
+        liveSettings.setAccessibilityIdentifier("haejo.live.settings")
+        liveSettings.setAccessibilityHelp("에이전트 패널을 열어요. 기본 에이전트와 바로 보내기는 그 패널에서만 바꿔요. 이 화면에서는 아무것도 바꾸지 않아요.")
+        liveSettings.setContentCompressionResistancePriority(.required, for: .horizontal)
+        liveSettings.setContentHuggingPriority(.required, for: .horizontal)
+        let statusHeader = NSStackView(); statusHeader.spacing = 8; statusHeader.alignment = .centerY
+        statusHeader.addView(liveIconTitle("slider.horizontal.3", "지금 설정"), in: .leading)
+        statusHeader.addView(liveSettings, in: .trailing)
+        let statusStack = NSStackView(views: [statusHeader, pills, liveNotice])
+        statusStack.orientation = .vertical; statusStack.alignment = .leading; statusStack.spacing = 8
+        for view in [statusHeader, liveNotice] { view.widthAnchor.constraint(equalTo: statusStack.widthAnchor).isActive = true }
+        let statusCard = liveBox(.controlBackgroundColor, padding: 16, statusStack)
+
+        let page = NSStackView(views: [headingRow, subtitle, hero, draftCard, statusCard])
+        page.orientation = .vertical; page.alignment = .leading; page.spacing = 14
+        page.setCustomSpacing(4, after: headingRow); page.setCustomSpacing(16, after: subtitle)
+        for view in [subtitle, hero, draftCard, statusCard] { view.widthAnchor.constraint(equalTo: page.widthAnchor).isActive = true }
+        livePane.addSubview(page); page.translatesAutoresizingMaskIntoConstraints = false
+        let wide = page.widthAnchor.constraint(equalTo: livePane.widthAnchor); wide.priority = .defaultHigh
+        NSLayoutConstraint.activate([page.topAnchor.constraint(equalTo: livePane.topAnchor),
+                                     page.centerXAnchor.constraint(equalTo: livePane.centerXAnchor),
+                                     page.widthAnchor.constraint(lessThanOrEqualTo: livePane.widthAnchor),
+                                     page.widthAnchor.constraint(lessThanOrEqualToConstant: 860), wide,
+                                     page.bottomAnchor.constraint(lessThanOrEqualTo: livePane.bottomAnchor)])
+        livePane.setAccessibilityElement(true); livePane.setAccessibilityRole(.group); livePane.setAccessibilityLabel("Haejo 라이브")
+        livePane.setAccessibilityIdentifier("haejo.live.page")
+        pin(livePane, into: content)
+        refreshLivePage()
+    }
+
+    func presentLive() {
+        navigate(liveButton)
+        bringForward()
+    }
+    /// Shows the Live page without bringing the window or app forward.
+    func selectLivePage() { navigate(liveButton) }
+
+    /// The agent panel's own pin or quick-send change. That panel never makes
+    /// this window key, so this is the only re-read it gets: only while the
+    /// Live page is the selected page (any other page, or a later visit, reads
+    /// fresh on navigation). Re-reads the summary; typed text and the last
+    /// draft note stay; nothing runs, nothing comes forward.
+    func liveSettingsChanged() {
+        guard page == .live, liveDraftStatus.superview != nil else { return }
+        refreshLivePage()
+    }
+
+    /// Re-reads `liveSummary` and redraws the page; changes no setting and runs nothing.
+    func refreshLivePage() {
+        let s = liveSummary?() ?? (available: false, pinned: false, questions: false, save: false, tasks: false)
+        liveAvailable = s.available
+        updateLiveControls()
+        let states: [(String, Bool, String, String)] = [
+            ("기본 에이전트", s.pinned, "정함", "없음"),
+            ("질문 바로 보내기", s.questions, "켬", "끔"),
+            ("저장 요청 바로 보내기", s.save, "켬", "끔"),
+            ("일반 작업 바로 보내기", s.tasks, "켬", "끔")]
+        for ((pill, label), (name, on, yes, no)) in zip(livePills, states) {
+            label.stringValue = "\(name) · \(on ? yes : no)"
+            label.textColor = on ? activityLiveAccentText : .secondaryLabelColor
+            pill.fillColor = on ? activityLiveOn : activityLiveOff
+        }
+        let spoken = states.map { "\($0.0) \($0.1 ? $0.2 : $0.3)" }.joined(separator: ", ")
+        if s.available {
+            liveNotice.stringValue = !s.pinned
+                ? "기본 에이전트가 없어요. 에이전트 패널에서 고른 뒤 ‘기본으로 정하기’를 눌러요."
+                : s.questions || s.save || s.tasks
+                ? "켠 음성 요청은 2초 뒤 보내요. 에이전트 패널에서 취소할 수 있어요. 글은 초안으로만 열려요."
+                : "바로 보내기가 모두 꺼져 직접 눌러야 보내요. 켜기는 에이전트 패널에서 해요."
+            liveNotice.textColor = .secondaryLabelColor
+        } else {
+            liveNotice.stringValue = Self.liveUnavailable
+            liveNotice.textColor = activityLiveAccentText
+        }
+        liveNotice.setAccessibilityLabel(spoken + ". " + liveNotice.stringValue)
+    }
+
+    private static let liveUnavailable = "지금은 라이브를 쓸 수 없어요. ‘권한·에이전트 연결’에서 Haejo 연결 상태를 확인해 주세요."
+    private static let liveDraftHint = "글만 초안으로 열고 보내지 않아요. 지금 창에 대한 부탁은 ‘라이브 시작’으로."
+
+    /// What is in the field right now, including an input method's unfinished syllable.
+    private var liveText: String { (liveInput.currentEditor() as? NSTextView)?.string ?? liveInput.stringValue }
+    /// The text a draft would carry and its length, counted the way the agent panel counts it.
+    private var liveRequest: (text: String, length: Int) {
+        let text = liveText.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (text, text.unicodeScalars.count)
+    }
+
+    /// Why a draft cannot open now, or nil when it can. The typed text is never touched.
+    private var liveDraftBlock: (text: String, warn: Bool)? {
+        let request = liveRequest
+        if !liveAvailable {
+            return (request.length == 0 ? "라이브를 쓸 수 없어 지금은 초안을 열 수 없어요."
+                    : "라이브를 쓸 수 없어 지금은 초안을 열 수 없어요. 적은 내용은 그대로 둘게요.", true)
+        }
+        if onRequestAgentDraft == nil {
+            return (request.length == 0 ? "지금은 초안을 열 수 없어요." : "지금은 초안을 열 수 없어요. 적은 내용은 그대로 둘게요.", true)
+        }
+        if request.length > Self.liveDraftLimit {
+            return ("\(Self.liveDraftLimit)자까지 넘길 수 있어요. 지금 \(request.length)자예요.", true)
+        }
+        return nil
+    }
+
+    /// Enables each control from the last read settings, the wired hooks and
+    /// the field (empty, blank, too long). Runs nothing and re-reads nothing.
+    func updateLiveControls() {
+        guard liveDraftStatus.superview != nil else { return }
+        liveStart.isEnabled = liveAvailable && onStartLive != nil
+        liveAgent.isEnabled = liveAvailable && onOpenAgent != nil
+        liveSettings.isEnabled = liveAgent.isEnabled
+        let block = liveDraftBlock
+        let request = liveRequest
+        liveDraft.isEnabled = block == nil && request.length > 0
+        for button in [liveStart, liveAgent, liveSettings] { button.toolTip = button.isEnabled ? nil : Self.liveUnavailable }
+        liveDraft.toolTip = liveDraft.isEnabled ? nil : block?.text ?? "부탁할 내용을 먼저 적어 주세요."
+        // An example fills only a truly empty field, so it never replaces what
+        // the person typed, even an unfinished syllable.
+        let canFill = liveAvailable && onRequestAgentDraft != nil && liveText.isEmpty
+        for chip in liveExamples { chip.isEnabled = canFill }
+        let line: (text: String, warn: Bool) = block ?? liveDraftNote ?? (text: Self.liveDraftHint, warn: false)
+        if liveDraftStatus.stringValue != line.text { liveDraftStatus.stringValue = line.text }
+        liveDraftStatus.textColor = line.warn ? activityLiveAccentText : .secondaryLabelColor
+    }
+
+    @objc private func liveTextDidChange(_ notification: Notification) { liveInputChanged() }
+
+    /// Any edit (typing, pasting, input-method composition) drops the last click's note.
+    private func liveInputChanged() {
+        liveDraftNote = nil
+        updateLiveControls()
+    }
+
+    /// Forgets the typed request (window close, screen lock, sleep, session switch).
+    @objc private func clearLiveInput() {
+        liveInput.abortEditing()
+        liveInput.stringValue = ""
+        window?.fieldEditor(false, for: liveInput)?.undoManager?.removeAllActions()
+        liveInputChanged()
+    }
+
+    @objc private func liveStartPressed() {
+        refreshLivePage()
+        guard liveAvailable, let start = onStartLive else { return }
+        start()
+    }
+    @objc private func liveAgentPressed() {
+        refreshLivePage()
+        guard liveAvailable, let open = onOpenAgent else { return }
+        open()
+    }
+    /// The settings button opens the same agent panel; it changes no setting here.
+    @objc private func liveSettingsPressed() { liveAgentPressed() }
+    @objc private func liveExamplePressed(_ sender: NSButton) {
+        refreshLivePage()
+        guard liveAvailable, onRequestAgentDraft != nil, liveText.isEmpty,
+              Self.liveExampleTexts.indices.contains(sender.tag) else { return }
+        liveInput.stringValue = Self.liveExampleTexts[sender.tag]
+        window?.makeFirstResponder(liveInput)
+        (liveInput.currentEditor() as? NSTextView)?.moveToEndOfDocument(nil)
+        liveInputChanged()
+    }
+    @objc private func liveDraftPressed() {
+        // A click does not end an input-method composition; keep what is shown.
+        if let editor = liveInput.currentEditor() as? NSTextView, editor.hasMarkedText() {
+            editor.unmarkText(); editor.inputContext?.discardMarkedText()
+        }
+        refreshLivePage()
+        let request = liveRequest
+        func say(_ message: String, warn: Bool) {
+            liveDraftNote = (message, warn)
+            updateLiveControls()
+            NSAccessibility.post(element: liveDraftStatus, notification: .announcementRequested,
+                                 userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+        }
+        if let block = liveDraftBlock { return say(block.text, warn: block.warn) }
+        guard request.length > 0 else { return say("부탁할 내용을 먼저 적어 주세요.", warn: true) }
+        guard let draft = onRequestAgentDraft else { return }
+        if draft(request.text) {
+            clearLiveInput()
+            say("에이전트 패널에 초안을 열었어요. 확인한 뒤 직접 보내 주세요.", warn: false)
+        } else {
+            say("초안을 열지 못했어요. 에이전트 패널을 확인한 뒤 다시 눌러 주세요. 적은 내용은 그대로 둘게요.", warn: true)
+        }
+    }
+
+    /// Return in the request field opens a draft; while an input method is
+    /// composing, Return belongs to the input method.
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        guard control === liveInput, commandSelector == #selector(NSResponder.insertNewline(_:)) else { return false }
+        if textView.hasMarkedText() { return false }
+        liveDraftPressed()
+        return true
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        if page == .live { refreshLivePage() }
+    }
+}
+#endif
 
 // Loaded only when the person opens credential management. No credential
 // values enter command arguments, metadata previews or activity receipts.

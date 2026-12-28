@@ -462,6 +462,8 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
 #if HAEJO_LIVE
     /// Created on the first menu choice only; never at launch.
     var liveController: LiveController?
+    /// The agent panel, likewise created on first use only.
+    var agentController: LiveAgentController?
 #endif
     var snapshot: (URL, SetupState, Permission?)?
 
@@ -523,7 +525,7 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let resuming = !background && resume.consume(pid: getpid())
         if resuming { watch = PermissionWatch(permission: .screen, started: Date()); startWatchTimer() }
         switch launchSurface(background: background, resuming: resuming, connected: connection == .current) {
-        case .workspace: showAccessLogs()
+        case .workspace: presentHome(current: false)
         case .setup: showSetup()
         case .none: break
         }
@@ -540,6 +542,10 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationDidBecomeActive(_ notification: Notification) {
         // Back from System Settings: say what changed without being asked.
         if helper != nil { refreshConnection(); check() }
+#if HAEJO_LIVE
+        // After the refresh, so a permission watch it starts keeps the home as it is.
+        returnAsideHome()
+#endif
     }
 
     func build(standalonePreview: Bool = false) {
@@ -1115,10 +1121,25 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let preferences = appMenu.addItem(withTitle: "설정…", action: #selector(showPreferences), keyEquivalent: ",")
         preferences.target = self
         appMenu.addItem(withTitle: "Haejo 종료", action: #selector(quit), keyEquivalent: "q").target = self
+        // Standard editing commands reach the focused text field (typed requests,
+        // search, settings); nothing here acts on its own.
+        let editItem = NSMenuItem(); main.addItem(editItem)
+        let editMenu = NSMenu(title: "편집"); editItem.submenu = editMenu
+        editMenu.addItem(withTitle: "실행 취소", action: Selector(("undo:")), keyEquivalent: "z")
+        editMenu.addItem(withTitle: "실행 복귀", action: Selector(("redo:")), keyEquivalent: "Z")
+        editMenu.addItem(.separator())
+        editMenu.addItem(withTitle: "오려두기", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "복사하기", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "붙여넣기", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "전체 선택", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         let windowItem = NSMenuItem(); main.addItem(windowItem)
         let windowMenu = NSMenu(title: "윈도우"); windowItem.submenu = windowMenu
+        windowMenu.addItem(withTitle: "최소화", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        windowMenu.addItem(withTitle: "확대/축소", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
         let close = windowMenu.addItem(withTitle: "창 닫기", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         close.target = nil
+        windowMenu.addItem(.separator())
+        windowMenu.addItem(withTitle: "Haejo 열기", action: #selector(reopen), keyEquivalent: "").target = self
         NSApp.mainMenu = main
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         let template = Bundle.main.url(forResource: "haejo-menu-template", withExtension: "svg")
@@ -1145,6 +1166,21 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
             live.title = "Haejo 라이브… (설치된 Haejo 앱 전용)"
             live.isEnabled = false
             live.toolTip = "개발용 빌드에서는 Haejo 라이브를 쓸 수 없어요."
+        }
+        // Speaks to a coding agent: no target window, accessibility or local grammar.
+        let agent = menu.addItem(withTitle: "에이전트에 말하기…", action: #selector(showAgent), keyEquivalent: "")
+        agent.target = self
+        if !LiveController.isAvailable(bundleIdentifier: Bundle.main.bundleIdentifier) {
+            agent.title = "에이전트에 말하기… (설치된 Haejo 앱 전용)"
+            agent.isEnabled = false
+            agent.toolTip = "개발용 빌드에서는 에이전트에 말하기를 쓸 수 없어요."
+        }
+        // The window menu's way back to the Live home and to the agent panel:
+        // installed app only (main-menu items auto-enable, so dev builds get none).
+        if LiveController.isAvailable(bundleIdentifier: Bundle.main.bundleIdentifier) {
+            windowMenu.addItem(.separator())
+            windowMenu.addItem(withTitle: "라이브 홈", action: #selector(showLiveHome), keyEquivalent: "").target = self
+            windowMenu.addItem(withTitle: "에이전트에 말하기", action: #selector(showAgent), keyEquivalent: "").target = self
         }
 #endif
         let show = menu.addItem(withTitle: "Haejo 열기", action: #selector(reopen), keyEquivalent: "")
@@ -1240,38 +1276,610 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func reopen() {
         if resume.consume(pid: getpid()) { showSetup(); return }
         if window?.isVisible == true || window?.isMiniaturized == true {
+            // A visible window keeps whatever page the person is on.
+            let minimized = window.isMiniaturized
+            workspaceWillShow()
             window.deminiaturize(nil)
             window.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
+            if minimized { homeAfterMinimize() }
         } else if connection == .current && state.granted(.control) {
-            workspace().presentCurrent()
+            presentHome(current: true)
         } else {
             showSetup()
         }
     }
     @objc func showSetup() {
+        workspaceWillShow()
         workspace().presentSettings(.permissions)
     }
     @objc func showAccessLogs() {
+        workspaceWillShow()
         workspace().present()
     }
-    @objc func showPreferences() { workspace().presentSettings(.general) }
-    @objc func showFlows() { workspace().presentFlows() }
-    @objc func showMemory() { workspace().presentMemory() }
+    @objc func showPreferences() { workspaceWillShow(); workspace().presentSettings(.general) }
+    @objc func showFlows() { workspaceWillShow(); workspace().presentFlows() }
+    @objc func showMemory() { workspaceWillShow(); workspace().presentMemory() }
 #if HAEJO_LIVE
     @MainActor @objc func showLive() {
         guard let root, LiveController.isAvailable(bundleIdentifier: Bundle.main.bundleIdentifier) else { return }
+        // A menu or manual open is the person's newer choice: a home hand-off
+        // still waiting ends, so its later poll cannot close or replace what
+        // opens now. The hand-off's own finish clears its task before calling
+        // here, so this never touches the pin that finish is opening with.
+        if liveHandoffTask != nil { cancelLiveHandoff() }
+        // One panel at a time: an agent panel recording or sending only comes
+        // forward; an idle one closes so nothing starts there while Live is open.
+        if let agent = agentController {
+            // Not a released-speech review: this show never carries that provenance.
+            agent.nextReleasedSpeech = false
+            if agent.isBusy { agent.show(draft: ""); return }
+            // An idle panel holding a draft, answer or countdown stays (and
+            // says why) rather than closing with it; nothing of Live opens.
+            if agent.keepForLiveSwitch() { return }
+            agent.close()
+        }
         let live = liveController ?? LiveController(root: root)
+        if liveController == nil {
+            // Installed before the first show, so the panel keeps the agent button's room.
+            live.onAgentRequest = { [weak self] draft in self?.openAgent(draft: draft) }
+            live.isAgentBusy = { [weak self] in self?.agentController?.isBusy == true }
+            // The runtime handed a final to the agent (state "review"): open the
+            // agent panel for review only. Nothing is sent or confirmed here.
+            live.onAutomaticAgentReview = { [weak self] draft, target in
+                self?.reviewWithAgent(draft: draft, target: target)
+            }
+            // Safari tab continuity: begun only for a valid directive in an
+            // exact Safari window, ended by Live; nothing here reads or asks.
+            live.onBeginWindowCheck = { [weak self] target in self?.beginTabMonitor(target) }
+            live.onEndWindowCheck = { [weak self] in self?.endTabMonitor() }
+        }
         liveController = live
         live.show()
     }
+    /// Set while one automatic review switch is under way, so a re-entrant
+    /// callback (e.g. from closing Live) cannot switch a second time.
+    private var switchingToReview = false
+    /// One switch from local Live to the agent panel's review, only when both
+    /// panels are available and idle: a busy Live or agent panel keeps what it
+    /// has and nothing is replaced. Live closes first, then the agent panel shows
+    /// the draft for the person to review. Nothing here sends, confirms or
+    /// records; whether the panel may offer a quick send is the panel's own
+    /// decision under its consent and pin checks. This only passes, one-shot,
+    /// whether Live is routing a standalone released utterance right now (read
+    /// before Live closes, since it is true only during this callback).
+    @MainActor func reviewWithAgent(draft: String, target: LiveTarget) {
+        // The pending tab check may be claimed only inside showReview below;
+        // unclaimed (any guard return, a refused or mismatched claim) it ends.
+        // A re-entrant call leaves the outer switch's pending check alone.
+        let outerSwitch = !switchingToReview
+        defer { if outerSwitch { tabClaimOpen = false; endTabMonitor() } }
+        guard !switchingToReview, LiveController.isAvailable(bundleIdentifier: Bundle.main.bundleIdentifier),
+              let live = liveController, !live.isBusy,
+              !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        if let agent = agentController, agent.isBusy { return }
+        switchingToReview = true
+        defer { switchingToReview = false }
+        let released = live.routingReleasedSpeech
+        let agent = agentController ?? wiredAgent(LiveAgentController())
+        agentController = agent
+        live.close()
+        agent.nextReleasedSpeech = released
+        tabClaimOpen = true
+        agent.showReview(draft: draft, target: target)
+    }
+
+    // MARK: Safari tab continuity (one monitor per Live check)
+
+    /// The monitor begun for Live's running check and its exact window; held
+    /// here until Live ends the check or the agent review claims it once.
+    private var tabMonitor: LiveSafariMonitor?
+    private var tabMonitorWindow: LiveAgentWindowReference?
+    /// True only while reviewWithAgent's showReview runs.
+    private var tabClaimOpen = false
+    /// The agent panel's claim hook, held weakly; installed by wiredAgent.
+    @MainActor private lazy var tabClaim: (LiveAgentWindowReference) -> LiveAgentTabCheck? = { [weak self] reference in
+        self?.claimTabCheck(reference)
+    }
+    /// The agent panel's preferences hook, held weakly; installed by wiredAgent.
+    /// It reads activityCenter when called, so a home made after the panel still
+    /// refreshes.
+    @MainActor private lazy var preferencesRefresh: @MainActor () -> Void = { [weak self] in
+        self?.activityCenter?.liveSettingsChanged()
+    }
+
+    /// Live began a check: a monitor starts only for an exact Safari or Safari
+    /// Technology Preview window; any earlier one ends first.
+    @MainActor private func beginTabMonitor(_ target: LiveTarget) {
+        endTabMonitor()
+        guard let root, LiveController.isAvailable(bundleIdentifier: Bundle.main.bundleIdentifier),
+              LiveSafariMonitor.bundles.contains(target.bundle),
+              let reference = LiveAgentWindowReference(target),
+              reference.bundle == target.bundle, reference.pid == target.pid,
+              reference.windowID == target.windowID else { return }
+        let monitor = LiveSafariMonitor(root: root)
+        tabMonitor = monitor
+        tabMonitorWindow = reference
+        monitor.begin(bundle: target.bundle, pid: target.pid, windowID: target.windowID)
+    }
+
+    /// Ends and releases the pending monitor, if any. Idempotent.
+    @MainActor private func endTabMonitor() {
+        let monitor = tabMonitor
+        tabMonitor = nil
+        tabMonitorWindow = nil
+        monitor?.stop()
+    }
+
+    /// The agent panel's one claim, during reviewWithAgent's showReview only
+    /// and only for the exact pending window. Ownership moves to the returned
+    /// check; nil otherwise (the panel must then not treat the tab as checked).
+    @MainActor private func claimTabCheck(_ reference: LiveAgentWindowReference) -> LiveAgentTabCheck? {
+        guard tabClaimOpen, let monitor = tabMonitor, let pending = tabMonitorWindow,
+              pending == reference else { return nil }
+        tabClaimOpen = false
+        tabMonitor = nil
+        tabMonitorWindow = nil
+        return LiveAgentTabCheck(verify: { completion in monitor.check(completion) },
+                                 cancel: { monitor.stop() })
+    }
+    /// The one agent panel's wiring, installed once when the panel is first
+    /// made from reviewWithAgent or openAgent (both already behind the Live
+    /// availability guard, so nothing here exists while Live is off). The
+    /// answer lookup and the bounded answer wait look nothing up on install;
+    /// the panel calls them only for its own sent request, with Live and the
+    /// desktop session checked before and after each read-only look, off the
+    /// main actor inside the mailbox. The default-session preferences
+    /// start empty (no pin, no quick questions or save) and change only by the
+    /// person's own choice in the panel; automatic answers only let the panel
+    /// show a reply in the foreground, never send.
+    @MainActor private func wiredAgent(_ agent: LiveAgentController) -> LiveAgentController {
+        if agent.lookupAnswer == nil {
+            agent.lookupAnswer = { target, dispatchID in
+                guard Self.answersAvailable() else { return nil }
+                let answer = await LiveTendMailbox().answer(for: target, dispatchID: dispatchID)
+                guard Self.answersAvailable() else { return nil }
+                return answer
+            }
+        }
+        if agent.waitForAnswer == nil {
+            agent.waitForAnswer = { target, dispatchID in
+                guard Self.answersAvailable() else { return nil }
+                let answer = await LiveTendMailbox().waitAnswer(for: target, dispatchID: dispatchID)
+                guard Self.answersAvailable() else { return nil }
+                return answer
+            }
+        }
+        if agent.windowAvailable == nil {
+            agent.windowAvailable = { Self.windowStillShown($0) }
+        }
+        if agent.quickWindowInFront == nil {
+            agent.quickWindowInFront = { reference in
+                guard case .success(let current) = LiveController.currentTarget() else { return false }
+                return LiveAgentWindowReference(current) == reference
+            }
+        }
+        if agent.preferences == nil {
+            agent.preferences = LiveAgentDefaults()
+        }
+        if agent.takeTabCheck == nil {
+            agent.takeTabCheck = tabClaim
+        }
+        // The panel is nonactivating, so the home window never becomes key after
+        // a pin or quick-send change there: tell an existing home (never made
+        // here) to re-read, which it does only while its Live page is selected.
+        if agent.preferencesChanged == nil {
+            agent.preferencesChanged = preferencesRefresh
+        }
+        agent.enableAutomaticAnswers = true
+        return agent
+    }
+    /// The automatic window block's window, checked on the send click only:
+    /// that one window id is on screen, owned by the same pid, whose running
+    /// app has the same bundle. Reads only the id, owner pid and on-screen
+    /// flag; never a title, frame, image or list of other windows; keeps nothing.
+    @MainActor private static func windowStillShown(_ reference: LiveAgentWindowReference) -> Bool {
+        guard let rows = CGWindowListCopyWindowInfo([.optionIncludingWindow], reference.windowID) as? [[String: Any]],
+              let row = rows.first(where: { ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value == reference.windowID }),
+              (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == reference.pid,
+              (row[kCGWindowIsOnscreen as String] as? NSNumber)?.boolValue == true,
+              let app = NSRunningApplication(processIdentifier: reference.pid), !app.isTerminated,
+              app.bundleIdentifier == reference.bundle else { return false }
+        return true
+    }
+    nonisolated private static func answersAvailable() -> Bool {
+        LiveController.isAvailable(bundleIdentifier: Bundle.main.bundleIdentifier)
+            && DesktopSession.current() == .available
+    }
+    @MainActor @objc func showAgent() { openAgent(draft: "") }
+    /// Opens the agent panel for review only; nothing is sent from here. While
+    /// local Live has work in flight, its panel comes forward instead. A visible
+    /// Live panel whose words, composition or result an agent-only open could
+    /// not take also only comes forward. Otherwise local Live closes (an
+    /// unresolved result stays) once its words are taken, so a menu reopen
+    /// keeps what was typed there.
+    @MainActor func openAgent(draft: String) {
+        guard LiveController.isAvailable(bundleIdentifier: Bundle.main.bundleIdentifier) else { return }
+        // A manual open ends a waiting home hand-off first: its later poll
+        // would otherwise open Live and close this panel with its draft.
+        if liveHandoffTask != nil { cancelLiveHandoff() }
+        if let live = liveController, live.isBusy { live.show(); return }
+        // An agent-only open (menu, Live's own button with nothing to hand)
+        // over a visible Live panel whose words, composition or result the
+        // switch could not take: that panel stays and only comes forward (no
+        // show, re-pin or activation), so nothing typed there is cleared. A
+        // busy agent panel comes forward below instead; a hidden Live never holds.
+        if draft.isEmpty, agentController?.isBusy != true, let live = liveController,
+           live.keepForAgentSwitch() { return }
+        // Any previous tab monitor ends here; only a typed screen hand-off
+        // below starts a fresh one for its own re-read window.
+        endTabMonitor()
+        let agent = agentController ?? wiredAgent(LiveAgentController())
+        agentController = agent
+        // A menu or button open is never a released-speech review.
+        agent.nextReleasedSpeech = false
+        if agent.isBusy { agent.show(draft: ""); return }
+        let handed = draft.isEmpty ? liveController?.agentHandoff() ?? "" : draft
+        // Words typed in open Live for its pinned window, taken by its button or
+        // this menu (never a home draft), that point at what the window shows:
+        // the same review a routed final gets, with that window re-read now,
+        // and a tab check of its own begun here (any older one ended above and
+        // in Live). Released-speech provenance stays false, so nothing goes out
+        // by itself. A changed or lost window keeps the words as a plain draft.
+        if LiveAgentController.refersToScreen(handed), let live = liveController,
+           let target = live.takeTypedAgentRequest(handed, menu: draft.isEmpty) {
+            beginTabMonitor(target)
+            reviewWithAgent(draft: handed, target: target)
+            return
+        }
+        liveController?.close()
+        agent.show(draft: handed)
+    }
+
+    // MARK: Cmd-Tab back to a home that stepped aside
+
+    /// True from a deactivation while a home hand-off was waiting (the home
+    /// ordered out, not closed or minimised) until that home is seen again, is
+    /// closed, or comes back once on an explicit reactivation. Haejo stays a
+    /// regular app then, so Cmd-Tab reaches it, but nothing of it would show.
+    private var homeSteppedAside = false
+
+    /// Haejo stopped being the active app. Only marks or forgets the stepped-
+    /// aside home; never shows, activates or closes anything.
+    func applicationDidResignActive(_ notification: Notification) {
+        guard LiveController.isAvailable(bundleIdentifier: Bundle.main.bundleIdentifier),
+              let home = activityCenter?.window else { clearHomeAside(); return }
+        let aside = Self.homeAsideAfterResign(wasAside: homeSteppedAside, handoffInFlight: liveHandoffTask != nil,
+                                              homeVisible: home.isVisible, homeMiniaturized: home.isMiniaturized)
+        guard aside else { clearHomeAside(); return }
+        guard !homeSteppedAside else { return }
+        homeSteppedAside = true
+        // A close while away (quit, uninstall, any programmatic close) forgets
+        // it at once, before workspaceClosed's deferred return to the menu bar.
+        NotificationCenter.default.addObserver(self, selector: #selector(homeAsideClosed(_:)),
+                                               name: NSWindow.willCloseNotification, object: home)
+    }
+
+    @objc private func homeAsideClosed(_ notification: Notification) { clearHomeAside() }
+
+    private func clearHomeAside() {
+        guard homeSteppedAside else { return }
+        homeSteppedAside = false
+        NotificationCenter.default.removeObserver(self, name: NSWindow.willCloseNotification, object: nil)
+    }
+
+    /// Haejo became active again (Cmd-Tab, a click on its Live panel, the menu
+    /// bar). Only a home that stepped aside for a finished or cancelled hand-off
+    /// comes back, once, like any regular app's window: never at launch, from
+    /// the background or menu-bar mode, while minimised, hidden or modal, while
+    /// a hand-off still waits (its own finish decides), during permission setup,
+    /// or over a panel that is recording, sending, counting down or holding a
+    /// draft to review. Its page stays as it was; nothing else is activated.
+    @MainActor private func returnAsideHome() {
+        guard homeSteppedAside else { return }
+        guard let center = activityCenter, let home = center.window else { clearHomeAside(); return }
+        if home.isVisible || home.isMiniaturized { clearHomeAside(); return }
+        let agentHolds = agentController.map { $0.isBusy || !$0.canAcceptHomeDraft } ?? false
+        guard Self.shouldReturnAsideHome(
+            steppedAside: homeSteppedAside,
+            liveAvailable: LiveController.isAvailable(bundleIdentifier: Bundle.main.bundleIdentifier),
+            regular: NSApp.activationPolicy() == .regular, active: NSApp.isActive, hidden: NSApp.isHidden,
+            handoffInFlight: liveHandoffTask != nil, homeVisible: home.isVisible,
+            homeMiniaturized: home.isMiniaturized, modal: NSApp.modalWindow != nil,
+            settingUpPermissions: watch != nil || center.isShowingPermissions,
+            panelsBusy: liveController?.isBusy == true || agentHolds) else { return }
+        clearHomeAside()
+        home.makeKeyAndOrderFront(nil)
+    }
+
+    /// Whether the home is (still) stepped aside after a deactivation: only a
+    /// home that is neither visible nor minimised, and only if it was already
+    /// marked or a hand-off is waiting right now (the hand-off ordered it out).
+    nonisolated static func homeAsideAfterResign(wasAside: Bool, handoffInFlight: Bool,
+                                                 homeVisible: Bool, homeMiniaturized: Bool) -> Bool {
+        guard !homeVisible, !homeMiniaturized else { return false }
+        return wasAside || handoffInFlight
+    }
+
+    /// The one rule for bringing a stepped-aside home back on reactivation.
+    nonisolated static func shouldReturnAsideHome(steppedAside: Bool, liveAvailable: Bool, regular: Bool,
+                                                  active: Bool, hidden: Bool, handoffInFlight: Bool,
+                                                  homeVisible: Bool, homeMiniaturized: Bool, modal: Bool,
+                                                  settingUpPermissions: Bool, panelsBusy: Bool) -> Bool {
+        steppedAside && liveAvailable && regular && active && !hidden && !handoffInFlight
+            && !homeVisible && !homeMiniaturized && !modal && !settingUpPermissions && !panelsBusy
+    }
+
+    // MARK: Live home (the workspace window's Live page)
+
+    /// The home page's hooks, held weakly. Each runs only on the person's own
+    /// click or Return there; visiting the page reads the summary and nothing else.
+    func wireLiveHome(_ center: ActivityCenter) {
+        center.onStartLive = { [weak self] in self?.startLiveFromHome() }
+        center.onOpenAgent = { [weak self] in self?.showAgent() }
+        center.onRequestAgentDraft = { [weak self] text in self?.requestHomeDraft(text) ?? false }
+        center.liveSummary = { [weak self] in
+            self?.liveHomeSummary() ?? (available: false, pinned: false, questions: false, save: false, tasks: false)
+        }
+    }
+
+    /// The installed app shows Live as its home; any other build keeps the
+    /// previous page (history at launch, the last page on reopen).
+    func presentHome(current: Bool) {
+        workspaceWillShow()
+        guard LiveController.isAvailable(bundleIdentifier: Bundle.main.bundleIdentifier) else {
+            if current { workspace().presentCurrent() } else { workspace().present() }
+            return
+        }
+        workspace().presentLive()
+    }
+
+    /// Window menu: back to the Live home.
+    @objc func showLiveHome() {
+        guard LiveController.isAvailable(bundleIdentifier: Bundle.main.bundleIdentifier) else { return }
+        workspaceWillShow()
+        workspace().presentLive()
+    }
+
+    /// Back from the Dock after a minimise: the Live home, unless permission
+    /// setup is under way there (its watch and page stay as they are).
+    func homeAfterMinimize() {
+        guard LiveController.isAvailable(bundleIdentifier: Bundle.main.bundleIdentifier),
+              watch == nil, let center = activityCenter, !center.isShowingPermissions,
+              !center.showingLivePage else { return }
+        center.selectLivePage()
+    }
+
+    /// An explicit foreground open of the workspace window. In the installed
+    /// app it is a regular Mac app while that window is up (Dock, Cmd-Tab, menu
+    /// bar); background launches never come here and stay an accessory. Any
+    /// hand-off still waiting ends: the person chose something else.
+    func workspaceWillShow() {
+        cancelLiveHandoff()
+        guard LiveController.isAvailable(bundleIdentifier: Bundle.main.bundleIdentifier),
+              NSApp.activationPolicy() != .regular else { return }
+        NSApp.setActivationPolicy(.regular)
+    }
+
+    /// The workspace window closed: back to a menu-bar utility once it is
+    /// really gone, never while an approval card is up.
+    func workspaceClosed() {
+        cancelLiveHandoff()
+        guard LiveController.isAvailable(bundleIdentifier: Bundle.main.bundleIdentifier),
+              NSApp.activationPolicy() == .regular else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, NSApp.modalWindow == nil, self.activityCenter?.window?.isVisible != true,
+                  self.activityCenter?.window?.isMiniaturized != true else { return }
+            NSApp.setActivationPolicy(.accessory)
+        }
+    }
+
+    /// What the home page shows: availability and the person's own Live agent
+    /// settings, read only. Makes no panel and changes no setting.
+    @MainActor func liveHomeSummary() -> (available: Bool, pinned: Bool, questions: Bool, save: Bool, tasks: Bool) {
+        guard LiveController.isAvailable(bundleIdentifier: Bundle.main.bundleIdentifier) else {
+            return (available: false, pinned: false, questions: false, save: false, tasks: false)
+        }
+        let settings = agentController?.preferences ?? LiveAgentDefaults()
+        return (available: true, pinned: settings.hasPin, questions: settings.quickQuestions,
+                save: settings.quickSave, tasks: settings.quickTasks)
+    }
+
+    /// A request typed on the home page goes to the agent panel as an editable
+    /// draft through the one manual entry, openAgent(draft:); nothing is sent.
+    /// False (and nothing changes) when the text is blank or too long, Haejo
+    /// is not the active app, Live is unavailable or busy, or the agent panel
+    /// or local Live holds words or a result the draft would replace.
+    @MainActor func requestHomeDraft(_ text: String) -> Bool {
+        guard LiveController.isAvailable(bundleIdentifier: Bundle.main.bundleIdentifier),
+              DesktopSession.current() == .available, NSApp.isActive, NSApp.modalWindow == nil,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              text.unicodeScalars.count <= LiveAgentText.limit else { return false }
+        if let live = liveController {
+            // A visible Live panel's words, composition, held final or result
+            // would be cleared by the switch; a hidden, closed one never blocks.
+            guard !live.isBusy, !live.holdsForAgentSwitch(replacing: true) else { return false }
+        }
+        if let agent = agentController {
+            guard !agent.isBusy, agent.canAcceptHomeDraft else { return false }
+        }
+        openAgent(draft: text)
+        return agentController != nil
+    }
+
+    /// Bumped by every hand-off and by anything that ends one.
+    private var liveHandoffEpoch: UInt64 = 0
+    private var liveHandoffTask: Task<Void, Never>?
+
+    enum LiveHandoffStep: Equatable { case waiting, confirmed, abandoned }
+
+    /// ‘라이브 시작’ on the home page. Haejo itself is frontmost there, so Live
+    /// cannot pin it: when exactly one regular app's window is the visible one
+    /// right behind Haejo's, Haejo's workspace window steps aside, activation is
+    /// handed to that app, and Live pins only that exact window once confirmed
+    /// in front. Anything else (a different window of the same app, a timeout,
+    /// a quit app) opens Live unpinned with its "choose a window" prompt; the
+    /// person switching elsewhere gets nothing. Nothing is activated again.
+    @MainActor func startLiveFromHome() {
+        guard LiveController.isAvailable(bundleIdentifier: Bundle.main.bundleIdentifier) else { return }
+        // Busy panels only come forward, exactly as from the menu.
+        if liveController?.isBusy == true || agentController?.isBusy == true { showLive(); return }
+        // An idle agent panel holding a draft, answer or countdown stays and
+        // says why, before the home steps aside or anything is activated; a
+        // hand-off's own finish meets the same check again in showLive.
+        if agentController?.keepForLiveSwitch() == true { return }
+        guard liveHandoffTask == nil else { return }
+        guard NSApp.isActive, NSApp.modalWindow == nil, let home = activityCenter?.window,
+              home.isVisible, !home.isMiniaturized else { showLive(); return }
+        let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+            as? [[String: Any]] ?? []
+        guard case .success(let expected) = Self.liveHandoffTarget(ownPID: getpid(), windows: rows,
+                                                                   app: Self.runningApp),
+              let app = NSRunningApplication(processIdentifier: expected.pid), !app.isTerminated,
+              app.bundleIdentifier == expected.bundle else {
+            // No single window to hand to: Live opens over the home with its
+            // own "choose a window, then pin" prompt; Haejo stays as it is.
+            showLive(); return
+        }
+        liveHandoffEpoch &+= 1
+        let epoch = liveHandoffEpoch
+        home.orderOut(nil)                     // not closed: Dock or the menu bring it back
+        NSApp.yieldActivation(to: app)
+        app.activate(from: NSRunningApplication.current, options: [])
+        liveHandoffTask = Task { @MainActor [weak self] in
+            for _ in 0..<12 {                  // about 0.6 s, then give up
+                try? await Task.sleep(for: .milliseconds(50))
+                guard let self, !Task.isCancelled, self.liveHandoffEpoch == epoch else { return }
+                let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+                let current = LiveController.currentTarget()
+                switch Self.liveHandoffStep(expected: expected, frontPID: front, ownPID: getpid(), current: current) {
+                case .waiting: continue
+                case .abandoned, .confirmed:
+                    // Confirmed pins only that exact window; another app in front
+                    // ends with nothing, or with Live's unpinned prompt if the
+                    // expected app quit.
+                    self.finishLiveHandoff(Self.liveHandoffFinish(expected: expected, frontPID: front, ownPID: getpid(),
+                                                                  current: current,
+                                                                  running: Self.handoffAppRunning(expected)),
+                                           expected: expected)
+                    return
+                }
+            }
+            guard let self, !Task.isCancelled, self.liveHandoffEpoch == epoch else { return }
+            // Timed out: one last exact check. A different window of the same
+            // app, Haejo still in front, nothing in front or a quit app gets
+            // Live's unpinned "choose a window, then pin" prompt; another app
+            // the person chose gets nothing.
+            let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+            self.finishLiveHandoff(Self.liveHandoffFinish(expected: expected, frontPID: front, ownPID: getpid(),
+                                                          current: LiveController.currentTarget(),
+                                                          running: Self.handoffAppRunning(expected)),
+                                   expected: expected)
+        }
+    }
+
+    enum LiveHandoffFinish: Equatable { case pin, prompt(LiveTargetIssue, restoreHome: Bool), none }
+
+    /// How a hand-off ends. `.pin` only for the exact expected window of the
+    /// still-running expected app in front; Live pins nothing else. Never
+    /// activates, yields or unhides anything: the home only comes back
+    /// (orderFront, no activation) while Haejo itself is still the active app.
+    @MainActor private func finishLiveHandoff(_ finish: LiveHandoffFinish, expected: LiveTarget) {
+        liveHandoffTask = nil
+        switch finish {
+        case .none:
+            return
+        case .pin:
+            LiveController.pinning(.exact(expected)) { showLive() }
+        case .prompt(let issue, let restoreHome):
+            if restoreHome, NSApp.isActive { activityCenter?.window?.orderFront(nil) }
+            LiveController.pinning(.prompt(issue)) { showLive() }
+        }
+    }
+
+    /// The end of a hand-off from one look at the front app and its window.
+    /// Not running (quit, or the pid now belongs to another bundle): prompt.
+    /// Haejo in front: its home returns under the prompt. Nothing in front:
+    /// prompt. Another app in front: nothing (the person moved on). The
+    /// expected app in front: pin only its exact window (same bundle, pid and
+    /// window id), any other window of it gets the prompt, never a pin.
+    nonisolated static func liveHandoffFinish(expected: LiveTarget, frontPID: pid_t?, ownPID: pid_t,
+                                              current: Result<LiveTarget, LiveTargetIssue>,
+                                              running: Bool) -> LiveHandoffFinish {
+        guard running else { return .prompt(.gone, restoreHome: frontPID == ownPID) }
+        if frontPID == ownPID { return .prompt(.noWindow, restoreHome: true) }
+        guard let frontPID else { return .prompt(.noWindow, restoreHome: false) }
+        guard frontPID == expected.pid else { return .none }
+        if case .success(let now) = current, now.sameWindow(as: expected) { return .pin }
+        return .prompt(.changed, restoreHome: false)
+    }
+
+    /// The hand-off's app is still that live process with the same bundle.
+    @MainActor private static func handoffAppRunning(_ expected: LiveTarget) -> Bool {
+        guard let app = NSRunningApplication(processIdentifier: expected.pid), !app.isTerminated else { return false }
+        return app.bundleIdentifier == expected.bundle
+    }
+
+    func cancelLiveHandoff() {
+        liveHandoffEpoch &+= 1
+        liveHandoffTask?.cancel()
+        liveHandoffTask = nil
+    }
+
+    /// One poll of a hand-off: confirmed only for the exact expected window of
+    /// the expected app in front; another app in front means the person moved
+    /// on (nothing more happens); Haejo or the expected app still settling waits.
+    nonisolated static func liveHandoffStep(expected: LiveTarget, frontPID: pid_t?, ownPID: pid_t,
+                                            current: Result<LiveTarget, LiveTargetIssue>) -> LiveHandoffStep {
+        guard let frontPID, frontPID != ownPID else { return .waiting }
+        guard frontPID == expected.pid else { return .abandoned }
+        if case .success(let now) = current, now.sameWindow(as: expected) { return .confirmed }
+        return .waiting
+    }
+
+    /// The window right behind Haejo's own: the first visible normal-layer
+    /// window of another process, front to back, read from owner pid, layer,
+    /// alpha, on-screen flag and bounds only (no titles, no pixels). Its owner
+    /// must be a regular app, and LiveTargetPicker must accept that window as
+    /// if the app were in front; any other owner fails closed, never skipped.
+    nonisolated static func liveHandoffTarget(ownPID: pid_t, windows: [[String: Any]],
+                                              app: (pid_t) -> LiveFrontApp?) -> Result<LiveTarget, LiveTargetIssue> {
+        for row in windows {
+            guard let pid = (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+                  let layer = (row[kCGWindowLayer as String] as? NSNumber)?.intValue else { continue }
+            if pid == ownPID || layer != 0 { continue }
+            if let alpha = (row[kCGWindowAlpha as String] as? NSNumber)?.doubleValue, alpha < 0.01 { continue }
+            if let onscreen = row[kCGWindowIsOnscreen as String] as? Bool, !onscreen { continue }
+            guard let bounds = (row[kCGWindowBounds as String] as? NSDictionary)
+                    .flatMap({ CGRect(dictionaryRepresentation: $0 as CFDictionary) }),
+                  bounds.width >= 2, bounds.height >= 2 else { continue }
+            guard pid > 0, let front = app(pid) else { return .failure(.noFrontApp) }
+            return LiveTargetPicker.pick(front: front, ownPID: ownPID, windows: windows)
+        }
+        return .failure(.noWindow)
+    }
+
+    /// A live process's activation facts; the name is display only.
+    nonisolated static func runningApp(_ pid: pid_t) -> LiveFrontApp? {
+        guard let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated, !app.isHidden else { return nil }
+        return LiveFrontApp(pid: pid, bundle: app.bundleIdentifier, name: app.localizedName,
+                            regular: app.activationPolicy == .regular)
+    }
+#else
+    // Without Live the workspace keeps its previous pages and behaviour.
+    func wireLiveHome(_ center: ActivityCenter) {}
+    func presentHome(current: Bool) {
+        if current { workspace().presentCurrent() } else { workspace().present() }
+    }
+    func homeAfterMinimize() {}
+    func workspaceWillShow() {}
+    func workspaceClosed() {}
 #endif
     func workspace() -> ActivityCenter {
         if let activityCenter { return activityCenter }
         let runner = FlowLibraryPage.launcherRunner(root?.appendingPathComponent("launcher/haejo"))
         let center = ActivityCenter(flowPage: FlowLibraryPage(runner:runner), memoryPage:MemoryPage(runner:runner))
         center.onPermissionsSelected = { [weak self] in self?.refreshAll() }
-        center.onClose = { [weak self] in self?.closePermissionGuide() }
         center.onUninstall = { [weak self] removeData in
             guard let launcher = self?.root?.appendingPathComponent("launcher/haejo") else { return }
             DispatchQueue.global().async {
@@ -1282,6 +1890,8 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 DispatchQueue.main.async { self?.quit() }
             }
         }
+        center.onClose = { [weak self] in self?.closePermissionGuide(); self?.workspaceClosed() }
+        wireLiveHome(center)
         center.installPermissionsView(scrollView, width: contentWidth + scrollerWidth)
         center.updateStatus(badge.stringValue)
         window = center.window
@@ -1312,6 +1922,8 @@ final class Setup: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationWillTerminate(_ notification: Notification) {
 #if HAEJO_LIVE
         liveController?.close()
+        agentController?.close()
+        endTabMonitor()
 #endif
         if let directory = reportDirectory { try? FileManager.default.removeItem(at: directory) }
     }

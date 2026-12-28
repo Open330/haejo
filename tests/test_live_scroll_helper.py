@@ -583,10 +583,10 @@ class LiveScrollHelperWiring(unittest.TestCase):
         self.assertEqual(1, read.count('batch('))
         children = _body(ax, 'static func structureChildren(', 'static func structureCount(')
         self.assertIn('error == .attributeUnsupported || error == .noValue else { return .failed }', children)
-        count = _body(ax, 'static func structureCount(', 'static let structureReader')
+        count = _body(ax, 'static func structureCount(', 'static var structureReader:')
         self.assertIn('HaejoLiveReader.bounded(element, timeout: timeout) {', count)
         self.assertIn('AXUIElementGetAttributeValueCount(element, "AXChildren" as CFString, &count) == .success', count)
-        reader = _body(ax, 'static let structureReader', 'static func readBack(')
+        reader = _body(ax, 'static var structureReader:', 'static func readBack(')
         self.assertIn('owner: { HaejoLivePointer.owner($0) },', reader)
         self.assertIn('same: { CFEqual($0, $1) })', reader)
         structural = read + children + count + reader

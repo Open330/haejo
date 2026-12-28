@@ -122,11 +122,14 @@ For username → password screens or checking the logged-in account, read
 - `credential_driver_upgrade_required`: update both launcher and helper; credentials
   go only through the guarded transport.
 - `keychain_session_unavailable`: this shell runs outside the Mac's logged-in
-  screen session (for example a tmux server started over ssh). Such a session
-  keeps its own keychain lock state and cannot show a dialog. Run the command
-  from a terminal opened on the Mac, or unlock the keychain in that session with
-  `security unlock-keychain`; `haejo doctor --check` shows the keychain line.
-- `keychain_locked`: unlock the login keychain, then run the same command.
+  screen session (for example ssh, or a tmux server started over ssh), or its
+  session could not be determined. Such a session keeps its own keychain lock
+  state and cannot show a dialog, so the keychain was not judged locked and the
+  item was not judged wrong. Run the same command from a terminal opened on the
+  Mac; do not unlock the keychain from the remote shell. `haejo doctor --check`
+  shows the keychain line (`outside_screen_session` or `unknown`).
+- `keychain_locked`: reported only from a shell in the Mac's screen session.
+  Unlock the login keychain, then run the same command.
 - `keychain_access_denied`: allow Haejo in the keychain dialog, then rerun.
 - `vault_locked` / `vault_server_mismatch`: use the user's authenticated session
   for the registered server. Their Vault stays unlocked; reuse that session.

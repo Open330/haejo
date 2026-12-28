@@ -46,17 +46,36 @@ class LiveControllerSourceTests(unittest.TestCase):
 
     def test_menu_hook_is_flagged_and_lazy(self):
         blocks = live_blocks(self.main)
-        self.assertEqual(4, len(blocks), blocks)
+        self.assertEqual(5, len(blocks), blocks)
+        # The fifth block lives in applicationDidBecomeActive and only restores a
+        # home that stepped aside for an explicit hand-off: one call, nothing else.
+        active = self.main.split('func applicationDidBecomeActive', 1)[1].split('\n    func ', 1)[0]
+        active_blocks = live_blocks(active)
+        self.assertEqual(1, len(active_blocks), active_blocks)
+        self.assertIn(active_blocks[0], blocks)
+        code = [line.strip() for line in active_blocks[0].splitlines()
+                if line.strip() and not line.strip().startswith('//')]
+        self.assertEqual(['returnAsideHome()'], code)
+        # The restore hook itself starts nothing on foreground: it bails unless a
+        # hand-off stepped the home aside, and never opens Live or the agent panel.
+        hook = self.main.split('private func returnAsideHome() {', 1)[1].split('\n    }', 1)[0]
+        self.assertEqual('guard homeSteppedAside else { return }', hook.strip().splitlines()[0].strip())
+        self.assertIn('liveAvailable: LiveController.isAvailable(bundleIdentifier: Bundle.main.bundleIdentifier)', hook)
+        self.assertIn('handoffInFlight: liveHandoffTask != nil', hook)
+        for forbidden in ('showLive', 'showAgent', 'LiveController(', 'LiveAgentController(', 'submit',
+                          'confirm(', 'NSApp.activate', 'activate(ignoringOtherApps'):
+            self.assertNotIn(forbidden, hook)
         joined = '\n'.join(blocks)
         self.assertIn('"Haejo 라이브…"', joined)
         self.assertIn('LiveController(root: root)', joined)
         self.assertIn('liveController?.close()', joined)
         outside = re.sub(r'#if HAEJO_LIVE\n.*?#endif', '', self.main, flags=re.S)
-        self.assertNotRegex(outside, r'\bLive(Controller|Channel|Speech|Overlay)\b')
+        self.assertNotRegex(outside, r'\bLive(Controller|Channel|Speech|Overlay|AgentController|AgentSession|TendTransport)\b')
         # Only the menu action creates the panel; launch never shows it.
         launch = self.main.split('func applicationDidFinishLaunching', 1)[1].split('\n    func ', 1)[0]
         self.assertNotIn('showLive', launch)
         self.assertNotIn('liveController', launch)
+        self.assertNotIn('agentController', launch)
 
     def test_panel_never_activates_or_steals_focus(self):
         for required in ('.nonactivatingPanel', 'becomesKeyOnlyIfNeeded = true', 'hidesOnDeactivate = false',
@@ -358,6 +377,73 @@ class LiveControllerSessionTests(unittest.TestCase):
         self.run_fixture('-swift-version', '5')
 
 
+PROVENANCE = ROOT / 'tests/fixtures/live_controller.swift'
+PROVENANCE_MAIN = '\n// @@ main\n'
+STUB_END = '@MainActor func run()'
+
+
+class ReleasedSpeechSourceTests(unittest.TestCase):
+    """routingReleasedSpeech is read-only provenance, set only around the hook."""
+
+    def setUp(self):
+        self.source = code(SOURCE.read_text())
+
+    def test_flag_is_read_only_and_scoped_to_the_hook(self):
+        self.assertIn('private(set) var routingReleasedSpeech = false', self.source)
+        self.assertEqual(3, self.source.count('routingReleasedSpeech ='))   # declaration, set, reset
+        route = self.source.split('private func routeReview(id: UInt64, text: String, epoch: UInt64) {', 1)[1]
+        route = route.split('\n    }\n', 1)[0]
+        self.assertLess(route.index('session.takeReview(review)'), route.index('routingReleasedSpeech = session.releasedSpeech(review)'))
+        self.assertLess(route.index('defer { routingReleasedSpeech = false }'), route.index('hook(taken.text, taken.target)'))
+        for forbidden in ('confirm', 'submit(', 'channel', 'request('):
+            self.assertNotIn(forbidden, route)
+
+    def test_only_a_final_after_release_counts(self):
+        speech = self.source.split('private func speech(_ event: LiveSpeechEvent, _ current: UInt64) {', 1)[1]
+        final = speech[speech.index('case .final(let text):'):speech.index('case .unavailable(let reason):')]
+        self.assertIn('finalReleased = phase == .finalizing && timings.released != nil && voice != nil', final)
+        self.assertLess(final.index('LiveText.isExactStop(clean)'), final.index('finalReleased ='))
+        self.assertLess(final.index('finalReleased ='), final.index('sendFinal(clean)'))
+        self.assertEqual(1, self.source.count('finalReleased = phase'))
+        local = self.source.split('private func reviewLocally(_ text: String) {', 1)[1].split('\n    }\n', 1)[0]
+        self.assertIn('finalReleased = false', local)
+        for name in ('private func settleAll() -> Bool {', 'private func finish(_ outcome: LiveNotice, keepHighlight: Bool) {'):
+            body = self.source.split(name, 1)[1].split('\n    }\n', 1)[0]
+            self.assertIn('finalReleased = false; releasedReview = nil', body, name)
+
+
+@unittest.skipUnless(sys.platform == 'darwin' and SWIFTC, 'swiftc on macOS required')
+class ReleasedSpeechRunTests(unittest.TestCase):
+    """Offscreen: the real controller and session, stubs, never shown."""
+
+    def build_and_run(self, version):
+        companion, main = PROVENANCE.read_text().split(PROVENANCE_MAIN, 1)
+        stubs = FIXTURE.read_text()
+        self.assertIn(STUB_END, stubs)
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            (folder / 'LiveController.swift').write_text(SOURCE.read_text() + '\n' + companion)
+            (folder / 'main.swift').write_text(stubs.split(STUB_END, 1)[0] + '\n' + main)
+            shutil.copy2(ROOT / 'RuntimeStatus.swift', folder / 'RuntimeStatus.swift')
+            binary = folder / 'check'
+            built = subprocess.run([SWIFTC, '-swift-version', version, 'RuntimeStatus.swift', 'LiveController.swift',
+                                    'main.swift', '-o', str(binary)], cwd=folder, capture_output=True, text=True,
+                                   timeout=600)
+            self.assertEqual(0, built.returncode, built.stderr[-6000:])
+            result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=120, cwd=folder)
+        output = result.stdout + result.stderr
+        if result.returncode == 3 and 'appkit-unavailable' in output:
+            self.skipTest('needs a logged-in GUI session for AppKit views')
+        self.assertEqual(0, result.returncode, output)
+        self.assertIn('live-provenance-pass', result.stdout)
+
+    def test_released_speech_swift6(self):
+        self.build_and_run('6')
+
+    def test_released_speech_swift5(self):
+        self.build_and_run('5')
+
+
 @unittest.skipUnless(sys.platform == 'darwin' and SWIFTC, 'swiftc on macOS required')
 class LiveControllerIntegrationTypecheck(unittest.TestCase):
     """main.swift with and without HAEJO_LIVE, against the real Live sources."""
@@ -367,7 +453,9 @@ class LiveControllerIntegrationTypecheck(unittest.TestCase):
                    'setup/ApprovalCenter.swift', 'RuntimeStatus.swift', 'SigningPolicy.swift']
         if live:
             sources += ['setup/LiveSpeech.swift', 'setup/LiveOverlay.swift', 'setup/LiveChannel.swift',
-                        'setup/LiveController.swift']
+                        'setup/LiveController.swift', 'setup/LiveAgentSession.swift', 'setup/LiveTend.swift',
+                        'setup/LiveTendMailbox.swift', 'setup/LiveAgentDefaults.swift',
+                        'setup/LiveAgentIntent.swift', 'setup/LiveAgentController.swift']
         missing = [name for name in sources if not (ROOT / name).exists()]
         if missing:
             self.skipTest('not yet present: ' + ', '.join(missing))

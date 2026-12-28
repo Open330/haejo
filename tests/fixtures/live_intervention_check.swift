@@ -796,6 +796,38 @@ let tokenB = String(repeating: "b2", count: 16)
     }
 }
 
+/// Every speech failure, new copy included: over an unverified earlier result
+/// it names only the new request; idle, the full actionable notice stays.
+@MainActor func unresolvedSpeechCopyChecks() {
+    let reasons = ["microphone_denied", "microphone_restricted", "microphone_usage_description_missing",
+                   "released_during_permission", "permission_timeout", "prepare_timeout", "released_early",
+                   "microphone_unavailable", "audio_interrupted", "no_audio_input", "silent_input",
+                   "model_unavailable", "no_speech", "unfinalized_speech", "timeout", "too_long", "overflow",
+                   "analyzer_failed", "unknown_reason"]
+    for reason in reasons {
+        let (h, c) = mounted()
+        sentApproval(h)
+        h.channel.reply(reply("unknown"))
+        h.session.pressBegan(); h.speech.receive?(.unavailable(reason))
+        let shown = c.interventionNotice
+        check(h.session.unresolvedNotice == .unknown && c.interventionPrior == LiveNotice.unknown.text
+              && shown == LiveController.speechFollowUp(reason) && shown.contains("새 요청"),
+              "\(reason): prior alert kept, current names the new request: \(shown)")
+        for word in ["다시", "아무것도 보내지 않았", "이전 요청을 취소", "적어 주세요"] {
+            check(!shown.contains(word), "\(reason): follow-up avoids \(word): \(shown)")
+        }
+        check(confirmsSent(h) == 1, "\(reason): nothing resent")
+        c.close()
+        let (idle, ic) = mounted()
+        idle.session.pin(); idle.session.pressBegan(); idle.speech.receive?(.unavailable(reason))
+        check(idle.session.unresolvedNotice == nil && !ic.interventionBanner
+              && ic.interventionNotice.contains(LiveNotice.speech(reason).text),
+              "\(reason): idle keeps the full speech notice: \(ic.interventionNotice)")
+        ic.close()
+    }
+    check(LiveNotice.speechText("microphone_denied").contains("시스템 설정"), "denied keeps the settings path")
+}
+
 // MARK: Run
 
 @MainActor func interventionRun() -> Int32 {
@@ -810,6 +842,7 @@ let tokenB = String(repeating: "b2", count: 16)
     workingChecks()
     resultGestureChecks()
     unresolvedFollowUpChecks()
+    unresolvedSpeechCopyChecks()
     check(!app.windows.contains(where: \.isVisible), "no window became visible")
     check(app.activationPolicy() == .prohibited, "activation policy unchanged")
     if failures == 0 { print("live-intervention-pass") } else { print("\(failures) failures") }

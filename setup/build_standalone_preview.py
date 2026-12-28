@@ -102,7 +102,10 @@ def require_private_paths_absent(directory, prefixes):
 # HAEJO_LIVE flag, no microphone entitlement or purpose string. The mode is
 # read once (live_mode) and passed down, so one build never mixes the two.
 LIVE_SWITCH = 'HAEJO_ENABLE_LIVE'
-LIVE_SOURCES = ('LiveSpeech.swift', 'LiveOverlay.swift', 'LiveChannel.swift', 'LiveController.swift')
+# The agent panel (review, then one Tend send) rides on the same opt-in only.
+LIVE_AGENT_SOURCES = ('LiveAgentSession.swift', 'LiveTend.swift', 'LiveTendMailbox.swift',
+                      'LiveAgentDefaults.swift', 'LiveAgentIntent.swift', 'LiveAgentController.swift')
+LIVE_SOURCES = ('LiveSpeech.swift', 'LiveOverlay.swift', 'LiveChannel.swift', 'LiveController.swift', *LIVE_AGENT_SOURCES)
 SETUP_SOURCES = ('main.swift', 'PermissionState.swift', 'ActivityCenter.swift', 'ApprovalCenter.swift')
 SETUP_ROOT_SOURCES = ('RuntimeStatus.swift',)
 # LiveChannel checks the launcher's signature with the shared policy.

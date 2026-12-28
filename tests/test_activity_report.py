@@ -106,6 +106,65 @@ class ParseRun(unittest.TestCase):
         self.assertEqual(('1970-01-01T00:00:00+00:00', 'incomplete', True, 0.0),
                          (run['started_at'], run['status'], run['truncated'], run['elapsed_ms']))
 
+    def test_live_held_and_stopped_are_their_own_statuses(self):
+        def live(status, exit_code=0, command='live', error=None, *steps):
+            result = {'status': status} if status is not None else {}
+            if error:
+                result['error'] = error
+            return self.parse(line('command_start', command=command), *steps,
+                              line('task_result', stage='live', **result), line('command_end', exit_code=exit_code))
+        self.assertEqual(('held', 'needs_clarification'), (lambda r: (r['status'], r['error']))(
+            live('held', error='needs_clarification')))
+        self.assertEqual(('stopped', ''), (lambda r: (r['status'], r['error']))(live('stopped')))
+        # Legacy Live records ('done', or no status) and a done request stay completed.
+        for status in ('done', None):
+            self.assertEqual('completed', live(status)['status'], status)
+        # A nonzero exit is still a failure, an unfinished run still incomplete.
+        self.assertEqual('failed', live('held', 1, error='live_internal_error')['status'])
+        self.assertEqual('incomplete', self.parse(line('command_start', command='live'),
+                                                  line('task_result', status='held'))['status'])
+        # Other commands never borrow the Live outcomes.
+        for command in ('run', 'session', 'menu'):
+            self.assertEqual('completed', live('stopped', command=command)['status'], command)
+            self.assertEqual('completed', live('held', command=command)['status'], command)
+        # Malformed status values are ignored.
+        for bad in ('HELD', 'held ', ['held'], {'held': 1}, 1, True, 'paused'):
+            self.assertEqual('completed', live(bad)['status'], repr(bad))
+        # A later task_result without an outcome replaces an earlier one.
+        later = self.parse(line('command_start', command='live'), line('task_result', status='held', error='negated'),
+                           line('task_result', status='done'), line('command_end', exit_code=0))
+        self.assertEqual('completed', later['status'])
+        # A held request's failed read is not relabelled as a successful retry.
+        held = live('held', 0, 'live', 'snapshot_incomplete',
+                    line('access_start', operation='observe'), line('access_end', operation='observe', type='error'))
+        self.assertEqual(('held', ['failed']), (held['status'], [s['outcome'] for s in held['steps']]))
+        # No new report fields: the Windows fixture's run shape stays the same.
+        self.assertEqual(set(self.parse(line('command_start', command='run'))), set(held))
+
+    def test_live_holds_are_not_failures_in_groups(self):
+        held = self.parse(line('command_start', command='live'), line('task_result', status='held', error='unknown_flow'),
+                          line('command_end', exit_code=0))
+        stopped = self.parse(line('command_start', command='live'), line('task_result', status='stopped'),
+                             line('command_end', exit_code=0))
+        groups = activity.groups([held, stopped])
+        self.assertEqual([('held', False, True), ('stopped', False, True)],
+                         [(g['status'], g['failed'], g['complete']) for g in groups])
+
+    def test_live_agent_review_is_its_own_status(self):
+        def live(status, exit_code=0, command='live'):
+            return self.parse(line('command_start', command=command), line('task_result', stage='live', status=status),
+                              line('command_end', exit_code=exit_code))
+        review = live('review')
+        # Waiting for the agent: not completed, failed or held, and no error code.
+        self.assertEqual(('review', ''), (review['status'], review['error']))
+        self.assertEqual([('review', False, True)],
+                         [(g['status'], g['failed'], g['complete']) for g in activity.groups([review])])
+        self.assertEqual('failed', live('review', 1)['status'])
+        for command in ('run', 'session', 'menu'):
+            self.assertEqual('completed', live('review', command=command)['status'], command)
+        for bad in ('REVIEW', 'review ', 'agent_review', 'reviewed'):
+            self.assertEqual('completed', live(bad)['status'], bad)
+
     def test_naive_and_offset_times_are_reported_in_utc(self):
         naive = self.parse(line('command_start', command='run', at='2026-12-06T01:02:03'))
         offset = self.parse(line('command_start', command='run', at='2026-12-06T10:02:03+09:00'))

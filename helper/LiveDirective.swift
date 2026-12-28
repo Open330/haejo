@@ -262,6 +262,16 @@ struct HaejoLiveFacts: Equatable {
     /// may be listed in an incomplete snapshot for an exact read-only
     /// lookup, never bound, valued or numbered. Only that pass sets it.
     var recallShown = false
+    /// An ordinary enabled button that `HaejoLiveOcclusion.proveWebDialogs`
+    /// found inside an AXGroup of subrole AXApplicationDialog on a top-level
+    /// web path, wholly visible with every `fullPoints` point showing it,
+    /// while every same-named control in the window is affirmatively
+    /// `.covered` (`HaejoLiveSnapshotBuilder.dialogCollisions`). Only that
+    /// pass sets it. It proves nothing about AXModal, binds nothing, is never
+    /// on the wire or hashed, and lets the builder keep this one label listed
+    /// read-only in a Safari / Safari Technology Preview window that is in
+    /// front and on screen; the covered twins stay withheld.
+    var webDialog = false
 
     /// Baseline label: AXDescription, else AXTitle.
     var label: String { description.isEmpty ? title : description }
@@ -526,16 +536,43 @@ enum HaejoLiveSnapshotBuilder {
         // (its wire frame alone could pass for visible), and neither is any
         // element a spoken name could confuse with it: a visible look-alike
         // is never located in its place.
+        // One exception, read-only: a name whose only shown control is a
+        // proven web dialog button (`webDialog`) in a Safari window in front
+        // and on screen, on a read that completed, with every same-named
+        // control in the window known covered. Its covered twins stay
+        // withheld; an unseen would-be target's name always hides. The hidden
+        // names stay whole (look-alike ambiguity unchanged): the exception is
+        // only the exact element positions proven, never a name.
         let hidden = Set(elements.lazy.filter { unseen.contains($0.index) || withheld.contains($0.index) }
-            .map { wireLabel($0.facts) }.filter { !$0.isEmpty }.map(nameKey))
+            .compactMap { element -> String? in
+                let label = wireLabel(element.facts)
+                return label.isEmpty ? nil : nameKey(label)
+            })
         func hiddenLookalike(_ facts: HaejoLiveFacts) -> Bool {
             guard !hidden.isEmpty else { return false }
             let label = wireLabel(facts)
             return !label.isEmpty && hidden.contains(nameKey(label))
         }
-        let named = elements.filter {
-            listable($0.facts, scope.windowFrame) && !unseen.contains($0.index) && !withheld.contains($0.index)
-        }.filter { !hiddenLookalike($0.facts) }
+        var dialogPositions = Set<Int>()
+        if readComplete, webDialogBundles.contains(scope.bundle), scope.foreground, scope.onScreen,
+           elements.contains(where: { $0.facts.webDialog }) {
+            let unseenKeys = Set(elements.lazy.filter { unseen.contains($0.index) }.compactMap { element -> String? in
+                let label = wireLabel(element.facts)
+                return label.isEmpty ? nil : nameKey(label)
+            })
+            for position in dialogCollisions(elements, window: scope.windowFrame) {
+                let element = elements[position]
+                guard element.facts.webDialog, !element.facts.candidate, element.facts.hit == .shown,
+                      !unseen.contains(element.index), !withheld.contains(element.index),
+                      !unseenKeys.contains(nameKey(wireLabel(element.facts))) else { continue }
+                dialogPositions.insert(position)
+            }
+        }
+        let named = elements.enumerated().filter { position, element in
+            listable(element.facts, scope.windowFrame) && !unseen.contains(element.index)
+                && !withheld.contains(element.index)
+                && (dialogPositions.contains(position) || !hiddenLookalike(element.facts))
+        }.map(\.element)
         // A would-be target left out only as a look-alike would renumber the
         // rows silently: the snapshot is uncertain then, and binds nothing.
         if elements.contains(where: {
@@ -567,6 +604,54 @@ enum HaejoLiveSnapshotBuilder {
             items[i].kind = .submit; items[i].binding = binding; items[i].pairedIndex = items[p].index
         }
         return HaejoLiveSnapshot(epoch: epoch, obsID: obsID, scope: scope, complete: true, items: items)
+    }
+
+    /// The only apps whose web dialog buttons `dialogCollisions` may keep listed.
+    static let webDialogBundles: Set<String> = ["com.apple.Safari", "com.apple.SafariTechnologyPreview"]
+
+    /// Positions in `elements` of each ordinary, enabled, listable AXButton
+    /// that is the one control shown (`.shown`, wholly visible) under its
+    /// name key while one or more other listable controls of that key are in
+    /// the window, each wholly visible by geometry, its path read and its hit
+    /// affirmatively `.covered`. Any would-be target of that key (anywhere),
+    /// a second shown control (enabled or not), or a same-named listable
+    /// control unasked, `.unknown`, clipped or with its path unknown refuses
+    /// the key. Facts only, no reads; empty unless some ordinary control is
+    /// `.covered`.
+    static func dialogCollisions(_ elements: [(index: Int, facts: HaejoLiveFacts)], window: CGRect) -> [Int] {
+        guard elements.contains(where: {
+            !$0.facts.candidate && $0.facts.hit == .covered && listable($0.facts, window)
+        }) else { return [] }
+        var groups: [String: [Int]] = [:]
+        for (position, element) in elements.enumerated() {
+            let label = wireLabel(element.facts)
+            guard !label.isEmpty else { continue }
+            groups[nameKey(label), default: []].append(position)
+        }
+        var out: [Int] = []
+        for members in groups.values where members.count > 1 {
+            var shown: Int? = nil, twins = 0, refused = false
+            for position in members {
+                let facts = elements[position].facts
+                if facts.candidate { refused = true; break }
+                // Outside the window: never listed, never hides a name.
+                guard listable(facts, window) else { continue }
+                if facts.hit == .shown {
+                    if shown != nil { refused = true; break }
+                    shown = position
+                } else if facts.hit == .covered, !facts.ancestryUnknown, HaejoLiveBinding.visible(facts, window) {
+                    twins += 1
+                } else {
+                    refused = true; break
+                }
+            }
+            guard !refused, twins > 0, let position = shown else { continue }
+            let facts = elements[position].facts
+            guard facts.role == "AXButton", facts.enabled, !facts.secure, !facts.ancestryUnknown,
+                  HaejoLiveBinding.visible(facts, window), HaejoLiveBinding.lookupShown(facts, window) else { continue }
+            out.append(position)
+        }
+        return out.sorted()
     }
 
     /// A control the excerpt could list: a usable role, not secure, named or
@@ -1167,6 +1252,42 @@ enum HaejoLiveHit {
                 CGPoint(x: shown.maxX - cx, y: shown.maxY - cy), CGPoint(x: shown.minX + cx, y: shown.maxY - cy)]
     }
 
+    /// An editable candidate showing wider than this gets two more points.
+    static let wideSide: CGFloat = 160
+
+    /// The points a candidate must show at, when observed and again before an
+    /// input: all `fullPoints` and, for a settable text field showing wider
+    /// than `wideSide`, the centreline at 25% and 75% of its width, last.
+    /// Same judge, same deadline: a point not reached in time is `.unknown`.
+    static func candidatePoints(_ facts: HaejoLiveFacts, window: CGRect) -> [CGPoint] {
+        let base = points(facts.frame, window: window, viewport: facts.viewport, full: true)
+        guard base.count == fullPoints, facts.candidate, facts.role == "AXTextField", facts.valueSettable,
+              let shown = area(facts.frame, window: window, viewport: facts.viewport),
+              shown.width > wideSide else { return base }
+        return base + [CGPoint(x: shown.minX + shown.width * 0.25, y: shown.midY),
+                       CGPoint(x: shown.minX + shown.width * 0.75, y: shown.midY)]
+    }
+
+    /// Corner inset for the read-only web dialog proof only
+    /// (`HaejoLiveOcclusion.proveWebDialogs`): a web button's rounded corner
+    /// (about 8 points of radius) leaves a `cornerInset` sample outside it.
+    /// Still clamped by `inset`; every other check keeps `cornerInset`.
+    static let webDialogCornerInset: CGFloat = 3.5
+
+    /// `points(full: true)` with `webDialogCornerInset` corners: the same
+    /// centre and edge middles, the same order, `fullPoints` in all; empty
+    /// when nothing can show. Read-only proof points; never an input check.
+    static func webDialogPoints(_ frame: CGRect?, window: CGRect, viewport: HaejoLiveViewport) -> [CGPoint] {
+        guard let shown = area(frame, window: window, viewport: viewport) else { return [] }
+        let ex = inset(edgeInset, side: shown.width), ey = inset(edgeInset, side: shown.height)
+        let cx = inset(webDialogCornerInset, side: shown.width), cy = inset(webDialogCornerInset, side: shown.height)
+        return [CGPoint(x: shown.midX, y: shown.midY),
+                CGPoint(x: shown.midX, y: shown.minY + ey), CGPoint(x: shown.maxX - ex, y: shown.midY),
+                CGPoint(x: shown.midX, y: shown.maxY - ey), CGPoint(x: shown.minX + ex, y: shown.midY),
+                CGPoint(x: shown.minX + cx, y: shown.minY + cy), CGPoint(x: shown.maxX - cx, y: shown.minY + cy),
+                CGPoint(x: shown.maxX - cx, y: shown.maxY - cy), CGPoint(x: shown.minX + cx, y: shown.maxY - cy)]
+    }
+
     /// The reads `judge` makes. Only reads: nothing here sets, focuses or acts.
     struct Probe<Node> {
         /// The app's own element at a point (AXUIElementCopyElementAtPosition
@@ -1177,6 +1298,11 @@ enum HaejoLiveHit {
         var owner: (Node) -> Int32?
         /// Parents, sameness and the pinned window (`isWindow`).
         var reader: HaejoLiveAncestry.Reader<Node>
+        /// A node's AXSubrole within the seconds given; nil when unreadable.
+        /// Asked only of AXGroup nodes on the path of a name collision
+        /// (`HaejoLiveOcclusion.proveWebDialogs`). nil (the default): no
+        /// dialog is ever proven and the collision stays withheld.
+        var subrole: ((Node, Float) -> String?)? = nil
     }
 
     /// Every point, in order, must answer with `target` itself or something
@@ -1239,7 +1365,7 @@ enum HaejoLiveOcclusion {
     static let lookupSeconds: Double = 0.5
     static let reserveSeconds: Double = 0.2
 
-    /// Candidates first, all `fullPoints` sample points each: every candidate gets
+    /// Candidates first, every `candidatePoints` point each: every candidate gets
     /// a verdict, `.unknown` when it was past the candidate budget, its page
     /// unknown, not visible by geometry or out of time. Then, while time is
     /// left, each listable ordinary control in observation order: its path
@@ -1253,6 +1379,8 @@ enum HaejoLiveOcclusion {
                               window: CGRect, pid: Int32, probe: HaejoLiveHit.Probe<Node>,
                               now: () -> Double, deadline: Double, stopped: () -> Bool) {
         defer { markUnexamined(&elements, window: window) }
+        // Only `proveWebDialogs` below may say so, on its own reads.
+        for i in elements.indices where elements[i].facts.webDialog { elements[i].facts.webDialog = false }
         var candidates = 0
         for i in elements.indices where elements[i].facts.candidate {
             candidates += 1
@@ -1264,7 +1392,7 @@ enum HaejoLiveOcclusion {
                 elements[i].facts.hit = .unknown
                 continue
             }
-            let points = HaejoLiveHit.points(facts.frame, window: window, viewport: facts.viewport, full: true)
+            let points = HaejoLiveHit.candidatePoints(facts, window: window)
             elements[i].facts.hit = HaejoLiveHit.judge(node(elements[i].index), at: points, pid: pid, probe: probe,
                                                        now: now, deadline: deadline, stopped: stopped)
         }
@@ -1301,6 +1429,54 @@ enum HaejoLiveOcclusion {
                 }
             }
             elements[i].facts = facts
+        }
+        proveWebDialogs(&elements, node: node, window: window, pid: pid, probe: probe, now: now, end: end,
+                        stopped: stopped)
+    }
+
+    /// For each name collision `HaejoLiveSnapshotBuilder.dialogCollisions`
+    /// finds (none, no reads), inside the ordinary controls' window (`end`):
+    /// the shown button's path again (shared reads kept once), which must be
+    /// one top-level web area through the pinned window; every scroll area on
+    /// it, which must give the viewport already judged; the AXSubrole of the
+    /// AXGroup nodes between the button and that web area only, until one is
+    /// AXApplicationDialog; then all `fullPoints` points (corners at
+    /// `HaejoLiveHit.webDialogCornerInset`), every one showing
+    /// the button. Only then `webDialog`. A native or nested path, no
+    /// `probe.subrole`, an unreadable subrole, a stop or no time left: nothing.
+    static func proveWebDialogs<Node>(_ elements: inout [(index: Int, facts: HaejoLiveFacts)], node: (Int) -> Node,
+                                      window: CGRect, pid: Int32, probe: HaejoLiveHit.Probe<Node>,
+                                      now: () -> Double, end: Double, stopped: () -> Bool) {
+        guard let subrole = probe.subrole else { return }
+        func inTime() -> Bool { !stopped() && now() <= end }
+        for i in HaejoLiveSnapshotBuilder.dialogCollisions(elements, window: window) {
+            guard !stopped(), HaejoLiveAncestry.budget(now: now(), deadline: end) != nil else { return }
+            let facts = elements[i].facts
+            let target = node(elements[i].index)
+            let path = HaejoLiveAncestry.read(from: target, reader: probe.reader, now: now, deadline: end, stopped: stopped)
+            guard inTime() else { return }
+            guard case .web(let area, topLevel: true) = HaejoLiveAncestry.evaluate(path.steps),
+                  area > 1, area < path.nodes.count, area < path.steps.count else { continue }
+            let viewport = HaejoLiveAncestry.clip(path, reader: probe.reader, now: now, deadline: end, stopped: stopped)
+            guard inTime() else { return }
+            guard viewport != .unknown, viewport == facts.viewport, HaejoLiveBinding.visible(facts, window) else { continue }
+            var dialog = false
+            for position in 1..<area where path.steps[position] == .node(role: "AXGroup", scopedWindow: false) {
+                guard !stopped(), let timeout = HaejoLiveAncestry.budget(now: now(), deadline: end) else { return }
+                let read = subrole(path.nodes[position], timeout)
+                guard inTime() else { return }
+                if read == "AXApplicationDialog" { dialog = true; break }
+            }
+            guard dialog else { continue }
+            // All nine points at the web dialog corner inset; one judge, no
+            // retry or fallback on a point that does not show the button.
+            let points = HaejoLiveHit.webDialogPoints(facts.frame, window: window, viewport: viewport)
+            guard points.count == HaejoLiveHit.fullPoints else { continue }
+            let verdict = HaejoLiveHit.judge(target, at: points, pid: pid, probe: probe, now: now, deadline: end,
+                                             stopped: stopped)
+            guard inTime() else { return }
+            guard verdict == .shown else { continue }
+            elements[i].facts.webDialog = true
         }
     }
 
@@ -1361,14 +1537,14 @@ enum HaejoLiveOcclusion {
         }
     }
 
-    /// Fresh facts of a bound element (or its pair) with all `fullPoints` points
-    /// asked again; nil unless every one shows the element, it is visible
+    /// Fresh facts of a bound element (or its pair) with every `candidatePoints`
+    /// point asked again; nil unless every one shows the element, it is visible
     /// by geometry in `window` and the reads ended in time without a stop.
     static func confirm<Node>(_ facts: HaejoLiveFacts?, node: Node, window: CGRect, pid: Int32,
                               probe: HaejoLiveHit.Probe<Node>, now: () -> Double, deadline: Double,
                               stopped: () -> Bool) -> HaejoLiveFacts? {
         guard var facts, !facts.ancestryUnknown, HaejoLiveBinding.visible(facts, window) else { return nil }
-        let points = HaejoLiveHit.points(facts.frame, window: window, viewport: facts.viewport, full: true)
+        let points = HaejoLiveHit.candidatePoints(facts, window: window)
         facts.hit = HaejoLiveHit.judge(node, at: points, pid: pid, probe: probe, now: now, deadline: deadline, stopped: stopped)
         guard facts.hit == .shown, !stopped(), now() <= deadline else { return nil }
         return facts
@@ -1735,7 +1911,15 @@ enum HaejoLiveReader {
                 return found
             },
             owner: { HaejoLivePointer.owner($0) },
-            reader: ancestry(window: window).memoized())
+            reader: ancestry(window: window).memoized(),
+            subrole: { node, timeout in
+                bounded(node, timeout: timeout) { () -> String? in
+                    var raw: CFTypeRef?
+                    guard AXUIElementCopyAttributeValue(node, kAXSubroleAttribute as CFString, &raw) == .success
+                    else { return nil }
+                    return raw as? String
+                }
+            })
     }
 
     private static func unboundedFacts(_ element: AXUIElement, detail: Bool) -> HaejoLiveFacts? {
@@ -1982,21 +2166,34 @@ enum HaejoLiveCover {
     /// The whole second look (facts, hits, confirmation) ends within this.
     static let dockSeconds: Double = 0.75
 
-    private final class Installed {
-        let lock = NSLock()
-        var reads: DockReads? = nil
+    /// The installed-once reads. `@unchecked Sendable` because the only
+    /// mutable state, `reads`, is private and every read and write of it
+    /// happens under `lock` (as `HaejoLiveEpochs`); the first install wins.
+    /// The reads handed out are immutable callbacks over fresh system
+    /// state, called outside the lock.
+    private final class Installed: @unchecked Sendable {
+        private let lock = NSLock()
+        private var reads: DockReads? = nil
+
+        func install(_ new: DockReads) {
+            lock.lock(); defer { lock.unlock() }
+            if reads == nil { reads = new }
+        }
+
+        var current: DockReads? {
+            lock.lock(); defer { lock.unlock() }
+            return reads
+        }
     }
     private static let box = Installed()
 
     /// Set once by the helper at launch; a later call changes nothing.
     static func install(_ reads: DockReads) {
-        box.lock.lock(); defer { box.lock.unlock() }
-        if box.reads == nil { box.reads = reads }
+        box.install(reads)
     }
 
     static var installed: DockReads? {
-        box.lock.lock(); defer { box.lock.unlock() }
-        return box.reads
+        box.current
     }
 
     /// An AppKit rectangle (bottom-left, from the primary display's bottom)
@@ -3126,13 +3323,17 @@ enum HaejoLiveScrollAX {
         }
     }
 
-    static let structureReader = HaejoLiveScroll.StructureReader<AXUIElement>(
-        read: { structureRead($0, timeout: $1) },
-        count: { structureCount($0, timeout: $1) },
-        owner: { HaejoLivePointer.owner($0) },
-        wrapper: wrapperReader,
-        key: { Int(bitPattern: CFHash($0)) },
-        same: { CFEqual($0, $1) })
+    /// The structure reads, built fresh on each use (read-only, no shared
+    /// stored state, so nothing non-Sendable is kept in a static).
+    static var structureReader: HaejoLiveScroll.StructureReader<AXUIElement> {
+        HaejoLiveScroll.StructureReader<AXUIElement>(
+            read: { structureRead($0, timeout: $1) },
+            count: { structureCount($0, timeout: $1) },
+            owner: { HaejoLivePointer.owner($0) },
+            wrapper: wrapperReader,
+            key: { Int(bitPattern: CFHash($0)) },
+            same: { CFEqual($0, $1) })
+    }
 
     /// The bar's position read once after the write, only while its parent
     /// is still the area and it still says enabled (one batched read).
@@ -3147,10 +3348,13 @@ enum HaejoLiveScrollAX {
     }
 
     /// The reads that verify Safari's one WebKit wrapper
-    /// (`HaejoLiveScroll.wrapperChild`): only reads, each bounded.
-    static let wrapperReader = HaejoLiveScroll.WrapperReader<AXUIElement>(
-        image: { processImage($0) },
-        read: { wrapperRead($0, timeout: $1) })
+    /// (`HaejoLiveScroll.wrapperChild`): only reads, each bounded. Built
+    /// fresh on each use (read-only, no shared stored state).
+    static var wrapperReader: HaejoLiveScroll.WrapperReader<AXUIElement> {
+        HaejoLiveScroll.WrapperReader<AXUIElement>(
+            image: { processImage($0) },
+            read: { wrapperRead($0, timeout: $1) })
+    }
 
     /// Role, parent, window, top-level element, frame and children in one
     /// bounded message. No title, value, address or action.

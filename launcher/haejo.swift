@@ -52,12 +52,17 @@ let helperApp = root.appendingPathComponent("helper/Haejo Helper.app")
 // argv shape, the private pipes and the signed menu app as the direct parent.
 // An ordinary invocation is untouched, except that it may not spell its way
 // into the live command (see HaejoLive below).
+// The tab watch is admitted the same way, first: its name is never the
+// ordinary CLI and it never involves Python (see HaejoLiveTabWatch).
+let liveTabWatch = HaejoLiveTabWatch.admitOrExit(CommandLine.arguments)
 let liveDirective = HaejoLive.admitOrExit(CommandLine.arguments)
 
+if liveTabWatch == nil {
 guard FileManager.default.isExecutableFile(atPath: python.path) else {
     FileHandle.standardError.write(Data(
         "haejo: \(python.path) 이 없습니다. `uv sync` 를 먼저 실행하세요.\n".utf8))
     exit(2)
+}
 }
 
 // MARK: - Message vetting
@@ -1066,6 +1071,8 @@ var helperRunning: NSRunningApplication?
     configuration.createsNewApplicationInstance = true
     configuration.allowsRunningApplicationSubstitution = false
     configuration.arguments = ["--connect", rendezvousPath]
+    // Only an admitted tab watch adds its own four words, after the connect.
+    if let liveTabWatch { configuration.arguments += HaejoLiveTabWatch.helperArguments(liveTabWatch) }
     configuration.environment = env
 
     let done = DispatchSemaphore(value: 0)
@@ -1186,6 +1193,44 @@ if let liveDirective {
                              helperPeer: { fd in
                                  peerToken(fd).map { ["pid": Int($0.val.5), "pid_version": Int($0.val.7)] as [String: Any] }
                              })
+    if let app = helperRunning, !app.isTerminated {
+        app.terminate()
+        let deadline = ProcessInfo.processInfo.systemUptime + 2
+        while !app.isTerminated && ProcessInfo.processInfo.systemUptime < deadline {
+            _ = CFRunLoopRunInMode(CFRunLoopMode.defaultMode, 0.05, false)
+        }
+        if !app.isTerminated { app.forceTerminate() }
+    }
+    exit(code)
+}
+
+// A tab watch: one per-command helper started with the watch's arguments, a
+// one-byte relay, then the helper is ended. A stop or the hard lifetime ends
+// the wait even while the helper is still starting; exit() runs the atexit
+// cleanup of the rendezvous directory.
+if liveTabWatch != nil {
+    env = HaejoLive.environment(inherited)
+    let stopped = HaejoLiveTabWatch.Flag()
+    let finished = HaejoLiveTabWatch.Flag()
+    let limits = HaejoLiveTabWatch.Limits()
+    final class Outcome: @unchecked Sendable { var code: Int32 = 75 }
+    let outcome = Outcome()
+    Thread {
+        outcome.code = HaejoLiveTabWatch.run(connect: { startHelper() }, stopped: stopped, limits: limits)
+        finished.set()
+    }.start()
+    let hardEnd = ProcessInfo.processInfo.systemUptime + limits.lifetime + 1
+    var stopSeen: Double?
+    while !finished.isSet {
+        let now = ProcessInfo.processInfo.systemUptime
+        if now >= hardEnd { break }
+        if stopped.isSet {
+            if stopSeen == nil { stopSeen = now }
+            if let seen = stopSeen, now - seen >= 1 { break }
+        }
+        _ = CFRunLoopRunInMode(CFRunLoopMode.defaultMode, 0.05, false)
+    }
+    let code: Int32 = finished.isSet ? outcome.code : 75
     if let app = helperRunning, !app.isTerminated {
         app.terminate()
         let deadline = ProcessInfo.processInfo.systemUptime + 2
@@ -3389,6 +3434,196 @@ enum HaejoLive {
         state.settleMenu()
         if state.isAborted { return 75 }
         return (status & 0x7F) == 0 ? (status >> 8) & 0xFF : 1
+    }
+}
+
+// MARK: Live tab watch
+//
+// A second, much smaller private mode for the same signed menu: "is the Safari
+// tab I am about to forward still the one that was in front?". It is a pure
+// relay of single bytes between the menu's private pipes and the signed
+// helper's authenticated connection. No Python, no warm helper, no frames, no
+// content: the helper answers with one byte, and that is all that crosses.
+//
+//   argv   [exe, "live-tab-watch", bundle, pid, windowID] — exactly; bundle is
+//          com.apple.Safari or com.apple.SafariTechnologyPreview; pid and
+//          window are positive canonical decimals. Admitted only with private
+//          pipes and the signed menu as DIRECT parent (HaejoLive's own checks),
+//          before anything is created. A first word of "live-tab-watch" in any
+//          other shape is refused, never the ordinary CLI.
+//   wire   menu 'B' -> helper 'B'; helper 'R' | 'U' -> menu. After 'R' only:
+//          menu 'C' -> helper 'C'; helper 'Y' | 'N' | 'U' -> menu. Any other
+//          byte from the helper, its silence or EOF becomes 'U', and so does
+//          a helper byte that was already waiting before a request (an early
+//          or stale answer is never relayed); any other byte from the menu,
+//          or the menu's EOF, ends the run with nothing more sent — the menu
+//          keeps its pipe open through the answer to 'C' (LiveSafariWatch
+//          closes it only in finish), so EOF there is always a cancel. A
+//          byte is never reflected.
+//   time   a short wait for 'B', a short wait for each helper answer, and a
+//          hard lifetime for the whole run (which bounds the wait for 'C').
+enum HaejoLiveTabWatch {
+    static let mode = "live-tab-watch"
+    static let helperFlag = "--live-tab-watch"
+    static let browsers: Set<String> = ["com.apple.Safari", "com.apple.SafariTechnologyPreview"]
+
+    struct Directive: Sendable, Equatable {
+        let bundle: String
+        let pid: Int32
+        let windowID: UInt32
+    }
+
+    struct Limits: Sendable {
+        var begin: Double = 5
+        var helper: Double = 15
+        var lifetime: Double = 100
+    }
+
+    enum Admission: Equatable { case other, watch(Directive), refused }
+
+    static let begin: UInt8 = 0x42, check: UInt8 = 0x43             // 'B' 'C'
+    static let ready: UInt8 = 0x52, unavailable: UInt8 = 0x55       // 'R' 'U'
+    static let same: UInt8 = 0x59, changed: UInt8 = 0x4E            // 'Y' 'N'
+
+    static func classify(_ argv: [String]) -> Admission {
+        let args = Array(argv.dropFirst())
+        guard args.first == mode else { return .other }
+        guard args.count == 4, browsers.contains(args[1]),
+              let pid = HaejoLive.decimal(args[2], max: UInt64(Int32.max)),
+              let window = HaejoLive.decimal(args[3], max: UInt64(UInt32.max)) else { return .refused }
+        return .watch(Directive(bundle: args[1], pid: Int32(pid), windowID: UInt32(window)))
+    }
+
+    /// What follows ["--connect", rendezvous] when this mode starts the helper.
+    static func helperArguments(_ directive: Directive) -> [String] {
+        [helperFlag, directive.bundle, String(directive.pid), String(directive.windowID)]
+    }
+
+    static func admitOrExit(_ argv: [String]) -> Directive? {
+        switch classify(argv) {
+        case .other: return nil
+        case .refused: HaejoLive.refuse(64, "live_tab_arguments_refused")
+        case .watch(let directive):
+            guard directive.pid > 1, directive.pid != getpid(), directive.pid != getppid() else {
+                HaejoLive.refuse(64, "live_tab_arguments_refused")
+            }
+            if let why = HaejoLive.pipesProblem() { HaejoLive.refuse(77, why) }
+            if let why = HaejoLive.parentProblem(requirement: HaejoLive.menuRequirement()) { HaejoLive.refuse(77, why) }
+            guard HaejoLive.StopLatch.shared.arm() else { HaejoLive.refuse(71, "live_signals_unavailable") }
+            return directive
+        }
+    }
+
+    /// Set once a stop arrived; the main thread uses it to stop waiting.
+    final class Flag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = false
+        var isSet: Bool { lock.lock(); defer { lock.unlock() }; return value }
+        func set() { lock.lock(); value = true; lock.unlock() }
+    }
+
+    enum Read: Equatable { case byte(UInt8), end, timeout, stopped }
+
+    /// One byte from `fd` before `deadline` (uptime seconds). `watch` are
+    /// descriptors whose readability (data, EOF or error) ends the wait as
+    /// `.end`: the menu leaving while the helper thinks. `stop` is the
+    /// self-pipe a signal writes to.
+    static func readByte(_ fd: Int32, deadline: Double, watch: [Int32] = [], stop: Int32) -> Read {
+        var fds = [pollfd(fd: fd, events: Int16(POLLIN), revents: 0),
+                   pollfd(fd: stop, events: Int16(POLLIN), revents: 0)]
+        fds += watch.map { pollfd(fd: $0, events: Int16(POLLIN), revents: 0) }
+        while true {
+            let remaining = deadline - ProcessInfo.processInfo.systemUptime
+            if remaining <= 0 { return .timeout }
+            for index in fds.indices { fds[index].revents = 0 }
+            let rc = poll(&fds, nfds_t(fds.count), Int32(max(1, min(1000, remaining * 1000))))
+            if rc < 0 { if errno == EINTR { continue }; return .end }
+            if rc == 0 { continue }
+            if fds[1].revents != 0 { return .stopped }
+            if fds.dropFirst(2).contains(where: { $0.revents != 0 }) { return .end }
+            if fds[0].revents != 0 {
+                var byte: UInt8 = 0
+                let count = read(fd, &byte, 1)
+                if count == 1 { return .byte(byte) }
+                if count < 0 && (errno == EINTR || errno == EAGAIN) { continue }
+                return .end
+            }
+        }
+    }
+
+    static func writeByte(_ fd: Int32, _ byte: UInt8) -> Bool {
+        var value = byte
+        while true {
+            let count = write(fd, &value, 1)
+            if count == 1 { return true }
+            if count < 0 && errno == EINTR { continue }
+            return false
+        }
+    }
+
+    /// One watch, synchronously. Returns 0 once a result byte reached the
+    /// menu, 75 when it ended without one (cancel, stop, refusal, timeout).
+    /// `connect` is called only after the menu's 'B' and returns an
+    /// authenticated helper descriptor, which this function closes.
+    static func run(connect: @escaping @Sendable () -> Int32?, stopped: Flag = Flag(),
+                    limits: Limits = Limits(), menuIn: Int32 = 0, menuOut: Int32 = 1) -> Int32 {
+        let started = ProcessInfo.processInfo.systemUptime
+        let hardEnd = started + limits.lifetime
+        var wake: [Int32] = [0, 0]
+        guard pipe(&wake) == 0 else { return 75 }
+        for fd in wake { _ = fcntl(fd, F_SETFD, FD_CLOEXEC) }
+        _ = fcntl(wake[1], F_SETFL, O_NONBLOCK)
+        // Kept open until exit: the stop handler may still run once after this
+        // returns, and must never write into a descriptor number reused since.
+        let wakeWrite = wake[1], stop = wake[0]
+        guard HaejoLive.StopLatch.shared.arm(),
+              HaejoLive.StopLatch.shared.register({
+                  stopped.set()
+                  var byte: UInt8 = 1
+                  _ = write(wakeWrite, &byte, 1)
+              }) else { stopped.set(); return 75 }
+        defer { _ = HaejoLive.StopLatch.shared.register({}) }
+
+        let outFlags = fcntl(menuOut, F_GETFL)
+        guard outFlags >= 0, fcntl(menuOut, F_SETFL, outFlags | O_NONBLOCK) >= 0,
+              fcntl(menuOut, F_SETNOSIGPIPE, 1) >= 0 else { return 75 }
+        func soon(_ seconds: Double) -> Double { min(hardEnd, ProcessInfo.processInfo.systemUptime + seconds) }
+        func toMenu(_ byte: UInt8) -> Int32 { writeByte(menuOut, byte) ? 0 : 75 }
+
+        guard readByte(menuIn, deadline: soon(limits.begin), stop: stop) == .byte(begin) else { return 75 }
+        guard let helper = connect() else {
+            return stopped.isSet ? 75 : toMenu(unavailable)
+        }
+        defer { shutdown(helper, SHUT_RDWR); close(helper) }
+        var noSigPipe: Int32 = 1
+        _ = setsockopt(helper, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+        if stopped.isSet { return 75 }
+
+        /// The helper's one-byte answer to `request`, from `allowed` or 'U'.
+        /// nil: the menu left or a stop arrived, so nothing more is sent.
+        func ask(_ request: UInt8, _ allowed: Set<UInt8>) -> UInt8? {
+            // A byte (or EOF) already waiting was not sent in answer to this
+            // request: an early or extra byte, e.g. a stale answer queued
+            // behind 'R'. It is never relayed, and the request is not sent.
+            var early = pollfd(fd: helper, events: Int16(POLLIN), revents: 0)
+            if poll(&early, 1, 0) != 0 { return unavailable }
+            guard writeByte(helper, request) else { return unavailable }
+            switch readByte(helper, deadline: soon(limits.helper), watch: [menuIn], stop: stop) {
+            case .byte(let answer): return allowed.contains(answer) ? answer : unavailable
+            case .timeout, .end:
+                // `.end` covers both the helper's EOF and the menu leaving.
+                var pending = pollfd(fd: menuIn, events: Int16(POLLIN), revents: 0)
+                return poll(&pending, 1, 0) > 0 ? nil : unavailable
+            case .stopped: return nil
+            }
+        }
+
+        guard let first = ask(begin, [ready, unavailable]) else { return 75 }
+        guard first == ready else { return toMenu(first) }
+        guard writeByte(menuOut, ready) else { return 75 }
+        guard readByte(menuIn, deadline: hardEnd, stop: stop) == .byte(check) else { return 75 }
+        guard let result = ask(check, [same, changed, unavailable]) else { return 75 }
+        return toMenu(result)
     }
 }
 // MARK: - End of live directive

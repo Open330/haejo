@@ -220,14 +220,24 @@ class SessionTests(unittest.TestCase):
                                  ('located', 'target_located', label))
 
     def test_refusals_and_actions_hold_without_a_label(self):
-        for items, text in ((signup(), '인증번호 칸 어디야'), (page(), '두 번째 링크 눌러'), (editor(), 'click the save button'),
-                            (editor(), 'find the "save" button'), (page(), '"두 번째 링크"')):
+        # A missing or protected field keeps its local hold: no label, nothing done.
+        for items, text in ((signup(), '인증번호 칸 어디야'),):
             with self.subTest(text=text):
                 driver, channel = _Driver(items), _Channel({'epoch': EPOCH, 'type': 'final', 'text': text})
                 lr.LiveSession(ARGS, driver, channel).run()
                 self.assertEqual(channel.sent[-1]['state'], 'held')
                 self.assertNotIn('label', channel.sent[-1])
+                self.assertFalse([r for r in channel.sent if r['state'] in ('review', 'confirm', 'dispatched', 'verified')])
                 self.assertEqual(driver.acts, 0)
+        # An action or a quoted name has no local kind: one bare agent-review frame,
+        # no look, label, card, input or automatic send.
+        for items, text in ((page(), '두 번째 링크 눌러'), (editor(), 'click the save button'),
+                            (editor(), 'find the "save" button'), (page(), '"두 번째 링크"')):
+            with self.subTest(text=text):
+                driver, channel = _Driver(items), _Channel({'epoch': EPOCH, 'type': 'final', 'text': text})
+                lr.LiveSession(ARGS, driver, channel).run()
+                self.assertEqual(channel.sent, [{'epoch': EPOCH, 'state': 'review', 'reason': 'agent_review'}])
+                self.assertEqual((driver.observes, driver.acts), (0, 0))
 
 
 if __name__ == '__main__':

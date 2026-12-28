@@ -34,7 +34,9 @@ def load(path, name):
 
 builder = load(ROOT/'setup/build_standalone_preview.py', 'live_packaging_standalone')
 AUDIO = {'com.apple.security.device.audio-input': True}
-LIVE = ('setup/LiveSpeech.swift', 'setup/LiveOverlay.swift', 'setup/LiveChannel.swift', 'setup/LiveController.swift')
+AGENT = ('setup/LiveAgentSession.swift', 'setup/LiveTend.swift', 'setup/LiveTendMailbox.swift',
+         'setup/LiveAgentDefaults.swift', 'setup/LiveAgentIntent.swift', 'setup/LiveAgentController.swift')
+LIVE = ('setup/LiveSpeech.swift', 'setup/LiveOverlay.swift', 'setup/LiveChannel.swift', 'setup/LiveController.swift', *AGENT)
 
 
 def bundle_version(version):
@@ -160,6 +162,21 @@ class SourceManifestTests(unittest.TestCase):
         for name in (*LIVE, 'SigningPolicy.swift'):
             self.assertIn(name, paths)
         self.assertEqual(['-D', 'HAEJO_LIVE'], builder.setup_swift_flags(True))
+
+    def test_agent_panel_sources_ride_on_the_live_opt_in_only(self):
+        enabled = builder.setup_source_paths(True)
+        for name in AGENT:
+            self.assertIn(name, enabled)
+            self.assertNotIn(name, builder.setup_source_paths(False))
+        self.assertFalse(any('Agent' in p or 'Tend' in p for p in builder.setup_source_paths(False)))
+
+    def test_agent_defaults_and_intent_compile_before_the_agent_panel(self):
+        enabled = builder.setup_source_paths(True)
+        controller = enabled.index('setup/LiveAgentController.swift')
+        for name in ('setup/LiveAgentDefaults.swift', 'setup/LiveAgentIntent.swift'):
+            self.assertEqual(1, enabled.count(name))
+            self.assertLess(enabled.index(name), controller)
+            self.assertNotIn(name, builder.setup_source_paths(False))
 
     def compile_with_fake_root(self, *mode):
         calls = []

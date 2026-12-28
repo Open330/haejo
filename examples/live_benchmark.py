@@ -147,6 +147,7 @@ class SyntheticDriver:
         self.attempts = []          # every act call: (name, identifier, value)
         self.act_at_ns = None
         self.releases = 0
+        self.observes = 0           # every screen read the session asked for
 
     def release_targets(self):
         self.releases += 1
@@ -156,6 +157,7 @@ class SyntheticDriver:
         return {'type': 'window_scope', 'window_id': window_id}
 
     def observe(self, bundle, unhide=False, *, _settle_after_action=True):
+        self.observes += 1
         return {'type': 'observation', 'obs_id': 'synthetic', 'live': self.window.snapshot()}
 
     def act(self, obs_id, bundle, action, *, risk_class=None, intent_text='', approved=False, live_binding=None):
@@ -266,6 +268,10 @@ def _inert(window):
 SET_R2 = '2번째 줄 금액 3만 5천원으로 바꿔줘'
 SET_R1 = '1번째 줄 금액 4만원으로 바꿔줘'
 R1, R2, R3 = 'haejo-live-r1-amount', 'haejo-live-r2-amount', 'haejo-live-r3-amount'
+# Hand-written truth for the hand-off to the agent's human-confirmed review: one bare
+# frame, ended with this exact reason, after no screen read, card or input at all.
+REVIEW_STATE, REVIEW_REASON = 'review', 'agent_review'
+REVIEW_REPLY = {'epoch': EPOCH, 'state': REVIEW_STATE, 'reason': REVIEW_REASON}
 
 TRIALS = (
     Trial('partial_then_set_row', 'expense3',
@@ -287,7 +293,8 @@ TRIALS = (
     Trial('anchored_correction', 'expense3', (('final', '1번째 줄 금액 삼만원 아니 사만원으로 바꿔줘'), ('confirm',)),
           'verified', R1, (('set_value', R1, '40000'),)),
     Trial('unanchored_correction', 'expense3', (('final', '삼만원 아니 사만원으로 바꿔줘'),), 'held'),
-    Trial('question_not_effect', 'expense3', (('final', SET_R2 + '?'),), 'held'),
+    # A command said as a question is the agent's to draft, the person's to confirm: nothing local runs.
+    Trial('question_not_effect', 'expense3', (('final', SET_R2 + '?'),), REVIEW_STATE),
     Trial('submit_forbidden', 'expense3', (('final', '제출하지 마'),), 'held'),
     Trial('submit_ambiguous', 'expense3', (('final', '제출해줘'), ('confirm',)), 'held'),
     Trial('incomplete_snapshot', 'expense3', (('mutate', _incomplete), ('final', SET_R1), ('confirm',)), 'held'),
@@ -363,7 +370,7 @@ def run_trial(trial, *, classify=None, select=None):
     session = live_runtime.LiveSession(args, driver, channel, classify=classify or live_intent.classify,
                                        select=select or live_screen.select)
     start = _now()
-    state, _ = session.run()
+    state, reason = session.run()
     total = _now() - start
     # Writes are read off the fake UI itself, never from the session's own report.
     applied = [(name, ident, value) for name, ident, value in driver.attempts
@@ -373,6 +380,10 @@ def run_trial(trial, *, classify=None, select=None):
                 if kind == 'partial']
     passed, counts = score(trial, state=state, target_frame=final.get('target_frame'), applied=applied,
                            attempts=driver.attempts, preview_frames=previews, elements=window.elements)
+    if trial.state == REVIEW_STATE:
+        # A review is only the bare hand-off: any look, card, preview or other frame fails it.
+        passed = (passed and reason == REVIEW_REASON and driver.observes == 0
+                  and channel.replies == [REVIEW_REPLY])
     size = 'large' if trial.window == 'large' else 'small'
     timings = {f'{size}_trial_total': [total]}
     act_at = driver.act_at_ns

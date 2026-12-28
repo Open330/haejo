@@ -69,7 +69,13 @@ READBACK_GAP_SECONDS = 0.1
 MAX_AMOUNT = 999_999_999_999
 
 STATES = frozenset(('preview', 'located', 'confirm', 'held', 'stopped', 'verified', 'dispatched', 'unknown', 'error',
-                    'surveyed'))
+                    'surveyed', 'review'))
+# A general instruction Live has no local kind for ("저장 버튼 눌러 줘", "이 페이지를
+# 요약해 줘") is handed to the agent, not refused: this one terminal frame, exactly
+# epoch/state/reason. Nothing local ran for it (no look, no card, no input), so
+# it names no target, action, screen content or result.
+REVIEW_STATE = 'review'
+REVIEW_REASON = 'agent_review'
 KINDS = frozenset(('set_amount', 'submit', 'flow', 'locate', 'scroll', 'survey'))
 _REASON_RE = re.compile(r'[a-z][a-z0-9_]{0,63}')
 
@@ -332,6 +338,10 @@ def make_reply(epoch: str, state: str, reason: str, **fields) -> dict:
     if not isinstance(reason, str) or not _REASON_RE.fullmatch(reason):
         reason = 'internal_error'
     reply = {'epoch': epoch, 'state': state, 'reason': reason}
+    if state == REVIEW_STATE:
+        # Agent review only, and only with its one code: never a display field.
+        return reply if reason == REVIEW_REASON else \
+            {'epoch': epoch, 'state': 'error', 'reason': 'internal_error'}
     if state == 'surveyed' or fields.get('kind') == 'survey':
         from .live_survey import closed_reply      # only when a survey frame is written
         return closed_reply(reply, fields)
@@ -570,7 +580,355 @@ HOLD_REPLY_REASONS = {
     # scroll said without its fixed amount, and a number said without its kind.
     'scroll_unit_required': 'scroll_unit_required',
     'number_without_role': 'number_without_role',
+    # A saved-Flow phrase whose name is still unknown after the saved names were
+    # listed is said as such, not as "say it again". Exact code only. (A general
+    # instruction with no local kind is not a hold at all: see _agent_review.)
+    'unknown_flow': 'unknown_flow',
 }
+
+# The classifier's one code for "a sentence Live has no local kind for". Exact
+# str only; every near miss, subclass or other type stays a generic hold.
+AGENT_REVIEW_INTENT = 'unsupported'
+
+
+def _agent_review(intent) -> bool:
+    """A general instruction for the agent: a hold whose reason is exactly the code."""
+    reason = getattr(intent, 'reason', None)
+    return getattr(intent, 'kind', None) == 'hold' and type(reason) is str and reason == AGENT_REVIEW_INTENT
+
+
+# Holds the local grammar gives for a sentence's *form*, not for its safety: a
+# question mark or quotes around a command ("맨 위로 스크롤해 줘?", '"금액을 5만 원으로
+# 바꿔 줘"'), a row inside a name ("두 번째 줄 제출 버튼 어디야"), a pointer with a kind
+# ("이 링크 찾아 줘"). Spoken naturally these are instructions for the agent, whose
+# draft the person reviews; nothing local runs for them. Exact str codes only.
+AGENT_REVIEW_FORMS = frozenset({'question', 'quoted'})
+AGENT_REVIEW_READS = frozenset({'row_label_unsupported', 'deictic'})
+# What a question or quoted sentence may be underneath (the same classifier on the
+# same words, its "?" and quotes dropped) to go to the agent. Submit, undo, a saved
+# Flow, stop, and every hold (negation, amount, correction, ...) keep their local path.
+AGENT_REVIEW_UNDERLYING = frozenset({'set_amount', 'scroll', 'locate', 'survey'})
+
+
+def _unguarded(intent) -> bool:
+    """No submit guard and no correction: the classifier's own flags, exact False only."""
+    return getattr(intent, 'submit_forbidden', False) is False and getattr(intent, 'corrected', False) is False
+
+
+def _bare_pointer(text) -> bool:
+    """The whole utterance is one pointer word ("여기", "이거?"): nothing for an agent to do."""
+    from .live_intent import _DEICTIC, _compact, _normalize
+    try:
+        return _compact(_normalize(text)[0]) in _DEICTIC
+    except Exception:
+        return True
+
+
+def _form_review(intent, text, classify) -> bool:
+    """A hold given only for the sentence's form, with nothing guarded: the agent reviews it."""
+    reason = getattr(intent, 'reason', None)
+    if getattr(intent, 'kind', None) != 'hold' or type(reason) is not str or not _unguarded(intent) \
+            or type(text) is not str:
+        return False
+    if reason in AGENT_REVIEW_READS:
+        # A bare pointer word ('deictic' alone) keeps the generic "say which" hold.
+        return reason == 'row_label_unsupported' or not _bare_pointer(text)
+    if reason == 'scroll_unit_required':
+        # Only a bare up/down scroll, said whole with no amount ("아래로 스크롤해 줘",
+        # "scroll up"), goes to the agent. Any count, unit, modifier, other word,
+        # question mark, quote or symbol keeps the static scroll_unit_required hold.
+        try:
+            from .live_intent import _compact, _normalize
+            from .live_phrases import _SCROLL_RAW
+            if len(text) > 32 or not _SCROLL_RAW.fullmatch(unicodedata.normalize('NFKC', text).strip()):
+                return False
+            spaced, question = _normalize(text)
+        except Exception:
+            return False
+        bare_ko = frozenset(f'{way}로스크롤{end}' for way in ('위', '아래') for end in ('해줘', '해주세요'))
+        return question is False and (_compact(spaced) in bare_ko or spaced in ('scroll up', 'scroll down'))
+    if reason not in AGENT_REVIEW_FORMS:
+        return False
+    from .live_intent import _QUESTION_MARKS, _QUOTES
+    # Dropped exactly as the classifier's own normalisation drops quotes; a "?" ends a word.
+    plain = _QUOTES.sub('', _QUESTION_MARKS.sub(' ', unicodedata.normalize('NFKC', text)))
+    try:
+        under = classify(plain, final=True)
+    except Exception:
+        return False
+    kind = getattr(under, 'kind', None)
+    return type(kind) is str and kind in AGENT_REVIEW_UNDERLYING and _unguarded(under)
+
+
+class _LazyRegex:
+    """An agent-review regex compiled at its first use or idle warm-up, not at startup."""
+
+    def __init__(self, source, flags=0):
+        self._source, self._regex = (source, flags), None
+
+    def compiled(self):
+        if self._regex is None:
+            self._regex = re.compile(*self._source)
+        return self._regex
+
+    def __getattr__(self, name):        # search, fullmatch, sub, subn: the regex's own
+        return getattr(self.compiled(), name)
+
+
+# The classifier holds any sentence with joined digits ("12/22", "11:30", "2~3",
+# "2026-12-21") or a foreign currency sign before it reads any words, because such a
+# number is never a safe amount. An ordinary request around such a number goes to
+# the agent only when a second look at number-neutral words finds nothing local:
+# every digit run (with its joiners and a currency sign) becomes the one digit "1",
+# the number the local grammar most readily parses, so an amount, row, rank, scroll
+# or submit shape still parses as local and stays held. This look is a routing check
+# only: its text is never kept, sent, acted on or parsed into an action.
+NUMBER_REVIEW_HOLDS = frozenset({'split_number', 'malformed_amount'})
+_NUMBER_SPAN = _LazyRegex(r'[$€¥£₩]?[0-9]+(?:\s*[^\w\s]+\s*[0-9]+)*')
+# A Latin identifier glued to its number by a dash ("PR-123", "JIRA-45") is a name,
+# never a minus sign: the dash is dropped for this look only. A space before the dash,
+# a Hangul word or a currency code before it ("usd-100") keeps the classifier's hold.
+_ID_DASH = _LazyRegex(r'(?<![A-Za-z0-9])(?!(?:usd|krw|eur|jpy|cny|gbp)[-−‐‑‒–—])([A-Za-z]{1,16})'
+                      r'[-−‐‑‒–—](?=[0-9])', re.I)
+# A foreign currency word right after a number ("1달러"): the classifier's own words.
+# Such an utterance goes on only as a price question ("환율 1달러 얼마야", or with "?"),
+# never with a write or money-moving verb.
+_CURRENCY_WORD = _LazyRegex(r'(?<=1)\s*(?:달러|불|엔|유로|위안|파운드|usd|krw|dollars?)(?![a-z])', re.I)
+_MONEY_MOVE = _LazyRegex(r'송금|이체|입금|출금|결제|충전|보내|구매|구입|(?<![a-z])(?:send|transfer|pay|buy)(?![a-z])')
+# Money said with a number (won and its units), an amount field, or a currency
+# sign with a write verb is money entry: never handed on, whatever else is said.
+_MONEY_NUMBER = _LazyRegex(r'[0-9일이삼사오육칠팔구십백천만억]\s*원|[0-9]\s*(?:[십백천만억]|won(?![a-z]))')
+_AMOUNT_FIELD = _LazyRegex(r'금액|가격|액수|(?<![a-z])(?:amount|price)s?(?![a-z])')
+_CURRENCY_SIGN = _LazyRegex(r'[$€¥£₩]')
+_WRITE_VERB = _LazyRegex(r'바꿔|변경|수정|입력|넣어|적어|맞춰|(?<![a-z])(?:change|set|enter|put|type|fill|update)(?![a-z])')
+_LOCAL_WORD = _LazyRegex(r'스크롤|제출|(?<![a-z])(?:scroll|submit)')
+
+
+def _plain_locate(intent) -> bool:
+    """A locate by a spoken name only: no row, rank, kind, position, pointer or relative."""
+    query = getattr(intent, 'query', None)
+    role, position = getattr(intent, 'role', ''), getattr(intent, 'position', '')
+    return (getattr(intent, 'kind', None) == 'locate' and getattr(intent, 'row', None) is None
+            and getattr(intent, 'ordinal', None) is None and getattr(intent, 'relative', False) is False
+            and getattr(intent, 'deictic', False) is False and type(role) is str and role == ''
+            and type(position) is str and position == ''
+            and type(query) is str and any(ch.isalpha() for ch in query))
+
+
+def _number_review(intent, text, classify) -> bool:
+    """An unguarded number-shape hold whose number-neutral words are a general request."""
+    reason = getattr(intent, 'reason', None)
+    if getattr(intent, 'kind', None) != 'hold' or type(reason) is not str or reason not in NUMBER_REVIEW_HOLDS \
+            or not _unguarded(intent) or type(text) is not str:
+        return False
+    try:
+        from .live_intent import (_AMOUNT, _NEGATION, _STOP, _UNDO, MAX_TEXT_CHARS, _compact,
+                                  _malformed_text, _normalize, _split_corrections)
+        from .live_phrases import _EN_NEGATION
+        if len(text) > MAX_TEXT_CHARS or _malformed_text(text):
+            return False
+        plain = unicodedata.normalize('NFKC', text)
+        neutral, count = _NUMBER_SPAN.subn('1', _ID_DASH.sub(r'\1', plain))
+        if not count:
+            return False
+        neutral, currencies = _CURRENCY_WORD.subn('', neutral)
+        spaced, question = _normalize(neutral)
+        compact = _compact(spaced)
+        if (not compact or _AMOUNT.fullmatch(compact) or _MONEY_NUMBER.search(spaced)
+                or _AMOUNT_FIELD.search(spaced) or _AMOUNT_FIELD.search(compact)
+                or ((_CURRENCY_SIGN.search(plain) or currencies) and _WRITE_VERB.search(spaced))
+                or (currencies and (_MONEY_MOVE.search(compact) or _MONEY_MOVE.search(spaced)
+                                    or not (question or '얼마' in compact)))
+                or _LOCAL_WORD.search(spaced) or _NEGATION.search(compact) or _EN_NEGATION.search(spaced)
+                or any(word in _STOP or word in _UNDO for word in spaced.split())
+                or len(_split_corrections(spaced)) > 1):
+            return False
+        under = classify(neutral, final=True)
+    except Exception:
+        return False
+    return _unguarded(under) and (_agent_review(under) or _plain_locate(under))
+
+
+# The classifier's negation pattern looks for letters, not words, so a noun can hold
+# its letters: "제안해" (안해), "지마켓" (지마), "이미지 마스킹" (지 + 마). A 'negated' hold
+# goes to the agent only when every such match is one of three word shapes and a second
+# look at the words, each look-alike syllable replaced by one inert syllable, finds a
+# general request and nothing local. A real "-지 마/말-" prohibition is a form of 말다:
+# its word after 지 is made only of ending syllables ("마", "마세요", "말아 줘"), so any
+# other syllable ("마스킹", "마켓") marks a noun. A "안" glued after more than one
+# syllable ("저장안해"), after a one-syllable adverb or pronoun ("다안해", "잘안해"), or
+# said apart ("안 해") stays a negation. This look is a routing check only.
+_ENDINGS = frozenset('마말아어요세셔셨쇼셈라란랍람랬래렴려십시오고자줘주게죠지까니냐든던며면서야구다기는도가았었으네나봐')
+_NEGATING_ONE = frozenset('다또잘왜꼭더좀못걍막늘난넌나너전저그이걘얜쟨뭐')
+_INERT = '뷁'
+
+
+def _ending_word(word) -> bool:
+    return bool(word) and all(ch in _ENDINGS for ch in word)
+
+
+def _neutral_negation(spaced) -> str | None:
+    """``spaced`` with each noun-shaped look-alike neutralised; None when there is none."""
+    words, changed = spaced.split(' '), False
+    out = list(words)
+    for i, word in enumerate(words):
+        if len(word) > 2 and word[:2] in ('지마', '지말') and not _ending_word(word[1:]):
+            out[i], changed = _INERT + out[i][1:], True                     # "지마켓"
+        elif len(word) > 1 and word[-1] == '지' and i + 1 < len(words) and words[i + 1][:1] in ('마', '말') \
+                and not _ending_word(words[i + 1]):
+            out[i], changed = out[i][:-1] + _INERT, True                     # "이미지 마스킹"
+        if word[1:3] == '안해' and '가' <= word[0] <= '힣' and word[0] not in _NEGATING_ONE:
+            out[i], changed = out[i][:1] + _INERT + out[i][2:], True         # "제안해"
+    return ' '.join(out) if changed else None
+
+
+def _hold_words(intent, reason, text):
+    """The spaced words of an unguarded hold with exactly this reason; None otherwise."""
+    if getattr(intent, 'kind', None) != 'hold' or getattr(intent, 'reason', None) != reason \
+            or type(intent.reason) is not str or not _unguarded(intent) or type(text) is not str:
+        return None
+    from .live_intent import MAX_TEXT_CHARS, _malformed_text, _normalize
+    if len(text) > MAX_TEXT_CHARS or _malformed_text(text):
+        return None
+    return _normalize(text)[0]
+
+
+def _second_look(classify, spaced, neutral, negation=None, locate=False) -> bool:
+    """The guards shared by the word looks, then one classify of ``neutral``.
+
+    Numbers, money, fields, local words, write verbs, a negation left in ``negation``
+    (``neutral`` by default), stop/undo words and corrections are never part of a look.
+    Only a general request (or, for ``locate``, a plain spoken-name locate) goes on."""
+    if neutral is None:
+        return False
+    try:
+        from .live_intent import _NEGATION, _STOP, _UNDO, _compact, _split_corrections
+        from .live_phrases import _EN_NEGATION
+        compact = _compact(spaced)
+        if (re.search(r'[0-9]', spaced) or _CURRENCY_SIGN.search(spaced) or _MONEY_NUMBER.search(spaced)
+                or _AMOUNT_FIELD.search(spaced) or _AMOUNT_FIELD.search(compact)
+                or _LOCAL_WORD.search(spaced) or _WRITE_VERB.search(spaced) or _MONEY_MOVE.search(compact)
+                or _NEGATION.search(_compact(neutral if negation is None else negation))
+                or _EN_NEGATION.search(spaced)
+                or any(word in _STOP or word in _UNDO for word in spaced.split())
+                or len(_split_corrections(spaced)) > 1):
+            return False
+        under = classify(neutral, final=True)
+    except Exception:
+        return False
+    return _unguarded(under) and (_agent_review(under) or (locate and _plain_locate(under)))
+
+
+# "왜 저장이 안 되지?", "이 버튼이 왜 안 돼?", "왜 실행이 안 되는지 알려줘": a person
+# asking why something fails, not telling Live not to do it. A 'negated' hold goes to the
+# agent only for exactly this shape: one plain subject word (an optional 이/그/저 before
+# it and 이/가/은/는 after), "왜", then "안 돼/되" with a question ending. Any verb form in
+# the subject ("왜 저장해 줘 안 돼", "왜 결제해 안 돼"), a stop or undo word as the subject
+# ("왜 멈춰가 안 돼?", "왜 취소가 안 돼?"), "-지 마", a bare "안 돼" or any other word
+# keeps the hold. The 안 is replaced by one inert syllable for a second look.
+_WHY_END = r'(?P<no>안) ?(?:돼(?:요)?|되(?:지|죠|나|나요|니|냐|는 ?거야|는 ?거예요|는 ?걸까|는지 ?알려 ?(?:줘|주세요)))'
+_WHY_SUBJECT = r'(?:(?:이|그|저) )?(?P<subject>[가-힣]{1,10}?)(?:이|가|은|는)?'
+_WHY_FAILS = (_LazyRegex(_WHY_SUBJECT + r' 왜 ' + _WHY_END), _LazyRegex(r'왜 ' + _WHY_SUBJECT + ' ' + _WHY_END))
+# Syllables of a verb, prohibition or request, and stop/undo stems: never the subject noun.
+_WHY_NOT_NOUN = _LazyRegex(r'[해하했줘주마말않못금]|멈|그만|중지|정지|중단|스톱|되돌|취소')
+
+
+def _why_neutral(spaced) -> str | None:
+    """``spaced`` with the 안 of a plain "why does X not work" question made inert; else None."""
+    from .live_intent import _DEICTIC, DEICTIC_QUERIES
+    m = _WHY_FAILS[0].fullmatch(spaced) or _WHY_FAILS[1].fullmatch(spaced)
+    if m is None:
+        return None
+    subject = m.group('subject')
+    if _WHY_NOT_NOUN.search(subject) or subject in _DEICTIC or subject in DEICTIC_QUERIES:
+        return None
+    return spaced[:m.start('no')] + _INERT + spaced[m.end('no'):]
+
+
+def _negation_review(intent, text, classify) -> bool:
+    """An unguarded 'negated' hold whose only negation letters sit inside nouns, or that is
+    only a "why does X not work" question. Each look is tried on its own."""
+    try:
+        spaced = _hold_words(intent, 'negated', text)
+        if spaced is None:
+            return False
+        noun = _neutral_negation(spaced)
+    except Exception:
+        return False
+    if _second_look(classify, spaced, noun):
+        return True
+    try:
+        why = _why_neutral(spaced)
+    except Exception:
+        return False
+    return _second_look(classify, spaced, why)
+
+
+# Two caption words are also everyday nouns: "구독" right before a list noun ("유튜브
+# 구독 목록 정리해 줘") and "알림 설정" right before an open verb ("알림설정 열어 줘"). A
+# 'caption_artifact' hold goes to the agent only when the whole utterance is one direct
+# request of this shape (an optional leading word, the noun, one read/open verb and a
+# request ending; a bare noun or any second clause keeps the hold), exactly one such span
+# is found and replaced by inert syllables, no caption mark is left ("구독과 좋아요",
+# "구독해 줘", "구독 알림 설정", brackets, "[음악]", "시청해 주셔서") and the words are a
+# general request or a plain spoken-name locate with nothing local. Routing check only.
+_CAPTION_NOUNS = (
+    _LazyRegex(r'(?<!\S)구독(?= ?(?:목록|리스트|채널|내역|페이지|메뉴|탭)(?:을|를|이|가|은|는|에|의)?(?: |$))'),
+    _LazyRegex(r'(?<!\S)알림(?= ?설정(?:을|를|으로|창|화면|페이지|메뉴)? ?(?:열어|보여|들어가))'),
+)
+_CAPTION_ASK = _LazyRegex(
+    r'(?:[가-힣a-z]{1,10} )?(?:'
+    r'구독 ?(?:목록|리스트|채널|내역|페이지|메뉴|탭)(?:을|를)? (?:좀 )?(?:정리해|확인해|보여|열어|찾아)'
+    r'|알림 ?설정(?:을|를|으로|창|화면|페이지|메뉴)? ?(?:좀 )?(?:열어|보여|들어가)'
+    r') ?(?:줘|주세요|줄래|줄래요)')
+# Outro words a caption line carries with these nouns: never part of this look.
+_CAPTION_OUTRO = _LazyRegex(r'좋아요|시청|감사|부탁|눌러|자막')
+_REVIEW_REGEXES = (_NUMBER_SPAN, _ID_DASH, _CURRENCY_WORD, _MONEY_MOVE, _MONEY_NUMBER, _AMOUNT_FIELD,
+                   _CURRENCY_SIGN, _WRITE_VERB, _LOCAL_WORD, *_WHY_FAILS, _WHY_NOT_NOUN, *_CAPTION_NOUNS,
+                   _CAPTION_ASK, _CAPTION_OUTRO)
+
+
+def _caption_review(intent, text, classify) -> bool:
+    """An unguarded 'caption_artifact' hold that is one direct request about a plain noun."""
+    try:
+        from .live_intent import _CAPTION, _compact
+        spaced = _hold_words(intent, 'caption_artifact', text)
+        if spaced is None or not _CAPTION_ASK.fullmatch(spaced) or _CAPTION_OUTRO.search(_compact(spaced)):
+            return False
+        neutral, found = spaced, 0
+        for noun in _CAPTION_NOUNS:
+            neutral, count = noun.subn(_INERT * 2, neutral)
+            found += count
+        if found != 1 or _CAPTION.search(_compact(neutral)):
+            return False
+    except Exception:
+        return False
+    return _second_look(classify, spaced, neutral, negation=spaced, locate=True)
+
+
+def _general_review(intent) -> bool:
+    """The exact general code with nothing guarded: a submit guard or correction stays held."""
+    return _agent_review(intent) and _unguarded(intent)
+
+
+# The agent panel's own cancel words (LiveAgentText.isStop in LiveAgentSession.swift),
+# compared the same strict way: NFKC, every space dropped, trailing "." and "!" only.
+# A question mark, quotes, any other word ("실행 취소", "취소 버튼 눌러 줘") never match.
+AGENT_CANCEL_WORDS = frozenset({'취소', '취소해', '취소해줘', '취소해요', '취소해주세요'})
+
+
+def _agent_cancel(text) -> bool:
+    """The whole final is one bare cancel word the agent panel would refuse to send."""
+    if type(text) is not str or len(text) > 64:
+        return False
+    try:
+        from .live_intent import _malformed_text
+        if _malformed_text(text):
+            return False
+        compact = ''.join(ch for ch in unicodedata.normalize('NFKC', text) if not ch.isspace())
+    except Exception:
+        return False
+    return compact.rstrip('.!') in AGENT_CANCEL_WORDS
 
 
 def _hold_reply_reason(intent) -> str:
@@ -736,15 +1094,16 @@ _FLOW_WARM = ('live_intent', 'live_phrases', 'flow_errors', 'protocol', 'input_r
 
 
 class _FlowWarmer:
-    """Idle step for LiveChannel.receive: the next first-directive import, at most once each.
+    """Idle step for LiveChannel.receive: the next first-directive import, at most once each,
+    then the next of ``regexes`` compiled.
 
-    ``done`` once every module loaded or any import failed; a failure leaves
+    ``done`` once every step ran or any failed; a failure leaves
     the rest to the Flow phrase itself, which then behaves exactly as without
     warming.
     """
 
-    def __init__(self, modules=_FLOW_WARM, importer=None):
-        self._pending = list(modules)
+    def __init__(self, modules=_FLOW_WARM, importer=None, regexes=()):
+        self._pending = [*modules, *regexes]
         self._import = importer
         self.done = not self._pending
 
@@ -753,7 +1112,9 @@ class _FlowWarmer:
             return False
         name = self._pending.pop(0)
         try:
-            if self._import is None:
+            if isinstance(name, _LazyRegex):
+                name.compiled()
+            elif self._import is None:
                 # __import__, not importlib.import_module: the ordinary import
                 # path, which raises the audited 'import' event.
                 __import__(f'{__package__}.{name}')
@@ -1081,7 +1442,21 @@ class LiveSession:
             # "<이름> 플로우 실행해 줘": only now list saved names, then classify again.
             names = self._flow_names()
             if names:
-                intent = self._classifier()(text, final=True, flows=names)
+                again = self._classifier()(text, final=True, flows=names)
+                # A Flow phrase stays a Flow question: never handed on as a general one.
+                intent = intent if _agent_review(again) else again
+        elif _general_review(intent) and _agent_cancel(text):
+            # A bare "취소" the agent panel would refuse anyway: Live stops here, nothing seen or sent.
+            self._end('stopped', 'user_stop')
+            return True
+        elif _general_review(intent) or _form_review(intent, text, self._classifier()) \
+                or _number_review(intent, text, self._classifier()) \
+                or _negation_review(intent, text, self._classifier()) \
+                or _caption_review(intent, text, self._classifier()):
+            # No local kind (or only the form held it): the agent reviews it. Nothing
+            # observed, offered or sent here.
+            self._end(REVIEW_STATE, REVIEW_REASON)
+            return True
         kind = intent.kind
         if kind == 'stop':
             self._end('stopped', 'user_stop')
@@ -1581,11 +1956,21 @@ def _run_connected(args, channel, holder, *, make_driver, preflight, classify, s
         # is actually requested; the Flow store is read only for a Flow phrase.
         from . import safety  # noqa: F401
         session = LiveSession(args, driver, channel, classify=classify, select=select,
-                              flow_directory=flow_directory, warm=_FlowWarmer())
+                              flow_directory=flow_directory, warm=_FlowWarmer(regexes=_REVIEW_REGEXES))
         state, reason = session.run()
-        ok = state in ('preview', 'located', 'confirm', 'held', 'stopped', 'verified', 'dispatched', 'surveyed')
-        _record(log, 'done' if ok else 'failed', None if ok else reason, args.bundle,
-                stage='dispatch' if session.dispatched else 'live')
+        ok = state in ('preview', 'located', 'confirm', 'held', 'stopped', 'verified', 'dispatched', 'surveyed',
+                       REVIEW_STATE)
+        stage = 'dispatch' if session.dispatched else 'live'
+        if state == REVIEW_STATE:
+            # Waiting for the agent: not done, failed, held or sent. No error code.
+            _record(log, REVIEW_STATE, None, args.bundle, stage=stage)
+        elif state == 'held':
+            # A hold did nothing: never recorded as done. Its code only from the fixed list.
+            _record(log, 'held', held_log_error(reason), args.bundle, stage=stage)
+        elif state == 'stopped':
+            _record(log, 'stopped', None, args.bundle, stage=stage)
+        else:
+            _record(log, 'done' if ok else 'failed', None if ok else reason, args.bundle, stage=stage)
         return 0 if ok else 1
     except Exception:
         # No traceback: exception text can carry screen or spoken content.
@@ -1597,6 +1982,27 @@ def _run_connected(args, channel, holder, *, make_driver, preflight, classify, s
             channel.send('error', 'internal_error')
             _record(log, 'failed', 'live_internal_error', args.bundle)
         return 1
+
+
+# Every code this runtime itself ends a directive 'held' with. The task result
+# names a hold only from this list; anything else (an injected selector's or
+# helper's value, even a valid-looking code) is recorded as the generic one.
+LIVE_HELD_ERRORS = frozenset(set(HOLD_REPLY_REASONS.values()) | {
+    'needs_clarification', 'undo_unsupported', 'submit_forbidden', 'submit_not_supported', 'row_required',
+    'no_reference', 'reference_stale', 'target_not_found', 'target_ambiguous', 'target_not_eligible',
+    'rows_ambiguous', 'row_out_of_range', 'snapshot_incomplete', 'not_visible', 'pointer_focus_conflict',
+    'flow_unavailable', 'survey_none', 'survey_order_unclear', 'scroll_not_supported', 'scroll_incomplete',
+    'already_at_top', 'already_at_bottom', 'amount_missing', 'amount_mismatch', 'sensitive_target',
+    'policy_refused', 'already_set', 'label_unavailable',
+} | {f'scroll_area_{status}' for status in ('none', 'ambiguous', 'nested', 'covered', 'unreadable', 'not_front')})
+HELD_LOG_FALLBACK = 'live_held'
+
+
+def held_log_error(reason) -> str:
+    """The task result's code for a held directive: listed exactly, else the generic one."""
+    if type(reason) is str and reason in LIVE_HELD_ERRORS:
+        return reason
+    return HELD_LOG_FALLBACK
 
 
 def _record(log, status, error, target=None, *, stage='live'):

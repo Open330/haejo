@@ -19,6 +19,15 @@ import Speech
 // returns; only audio captured before release is then finalized. Speech that
 // never finalizes fails the press with unfinalized_speech rather than being
 // dropped or taken from the preview.
+//
+// Each stage has its own bound and its own reason: an unanswered first-use
+// microphone prompt (permission_timeout, or released_during_permission when
+// the hold ends first), recognizer start-up (prepare_timeout, released_early),
+// the hold itself (too_long) and finalizing (timeout). A press with no text
+// names the input (no_audio_input, silent_input) only when that is certain
+// from frame counts and exact-zero samples; nothing else changes the audio.
+// The microphone is asked for only inside a press, and a grant given after
+// the press ended starts nothing.
 
 enum LiveSpeechEvent: Equatable, Sendable {
     case preparing
@@ -37,9 +46,23 @@ enum LiveSpeechReason {
     static let audioInterrupted = "audio_interrupted"
     static let modelUnavailable = "model_unavailable"
     static let analyzerFailed = "analyzer_failed"
+    /// Released after authorization, while the recognizer was still starting.
     static let releasedEarly = "released_early"
+    /// Released while the first-use microphone prompt was still unanswered.
+    /// A grant given afterwards never starts listening by itself.
+    static let releasedDuringPermission = "released_during_permission"
+    /// The microphone prompt stayed unanswered past its bound.
+    static let permissionTimeout = "permission_timeout"
+    /// Starting the recognizer took too long; not a long utterance.
+    static let prepareTimeout = "prepare_timeout"
     static let noSpeech = "no_speech"
+    /// Listened long enough but the input device delivered no audio at all.
+    static let noAudioInput = "no_audio_input"
+    /// Audio arrived but every sample was exactly zero (muted or blocked input).
+    static let silentInput = "silent_input"
+    /// Finalizing after release took too long.
     static let timeout = "timeout"
+    /// The press itself exceeded the recording limit.
     static let tooLong = "too_long"
     static let overflow = "overflow"
     /// Speech was heard but never finalized; it is neither dropped nor
@@ -47,8 +70,18 @@ enum LiveSpeechReason {
     static let unfinalizedSpeech = "unfinalized_speech"
 
     static let all = [microphoneDenied, microphoneRestricted, microphoneUsageMissing, microphoneUnavailable,
-                      audioInterrupted, modelUnavailable, analyzerFailed, releasedEarly, noSpeech,
-                      timeout, tooLong, overflow, unfinalizedSpeech]
+                      audioInterrupted, modelUnavailable, analyzerFailed, releasedEarly,
+                      releasedDuringPermission, permissionTimeout, prepareTimeout, noSpeech,
+                      noAudioInput, silentInput, timeout, tooLong, overflow, unfinalizedSpeech]
+}
+
+/// What the input device delivered during one press: only a duration and
+/// whether any sample was non-zero. No audio is kept.
+struct LiveSpeechInputLevel: Equatable, Sendable {
+    /// Seconds of audio delivered before release (source frames / rate).
+    let seconds: Double
+    /// True once any delivered sample was not exactly zero.
+    let heardSignal: Bool
 }
 
 struct LiveSpeechFailure: Error, Equatable {
@@ -144,6 +177,13 @@ struct LiveSpeechTranscript {
     func finalize() async throws
     /// Tears everything down immediately. Idempotent; safe at any point.
     func cancel()
+    /// What the input delivered so far, or nil when unknown. Read only to
+    /// explain a press that produced no text; never blocks or alters audio.
+    var inputLevel: LiveSpeechInputLevel? { get }
+}
+
+extension LiveSpeechPipeline {
+    var inputLevel: LiveSpeechInputLevel? { nil }
 }
 
 struct LiveSpeechEnvironment {
@@ -151,18 +191,28 @@ struct LiveSpeechEnvironment {
     /// Called only from start(_:).
     var microphoneAccess: @MainActor () async -> String?
     var makePipeline: @MainActor () -> LiveSpeechPipeline
+    /// True when microphoneAccess will show the system prompt. A status read
+    /// only; it never asks. Called only from start(_:).
+    var microphoneWillPrompt: @MainActor () -> Bool = { false }
+    /// Bound for an unanswered microphone prompt while the press is held.
+    var permissionTimeout: Duration = .seconds(60)
+    /// Bound for starting the recognizer, counted after authorization.
     var prepareTimeout: Duration = .seconds(15)
     var recordingLimit: Duration = .seconds(60)
     var finalizeTimeout: Duration = .seconds(8)
+    /// How long an input must be observed before "no audio" or "all zero
+    /// samples" is reported instead of no_speech.
+    var inputCertainty: Duration = .seconds(1)
 
     static var live: LiveSpeechEnvironment {
         LiveSpeechEnvironment(microphoneAccess: { await LiveSpeech.liveMicrophoneAccess() },
-                              makePipeline: { NativeLiveSpeechPipeline(source: LiveSpeechMicrophone()) })
+                              makePipeline: { NativeLiveSpeechPipeline(source: LiveSpeechMicrophone()) },
+                              microphoneWillPrompt: { LiveSpeech.liveMicrophoneWillPrompt() })
     }
 }
 
 @MainActor final class LiveSpeech {
-    private enum Phase { case preparing, listening, finishing }
+    private enum Phase { case authorizing, preparing, listening, finishing }
 
     private final class Press {
         let receive: (LiveSpeechEvent) -> Void
@@ -171,6 +221,8 @@ struct LiveSpeechEnvironment {
         var transcript = LiveSpeechTranscript()
         var work: Task<Void, Never>?
         var watchdog: Task<Void, Never>?
+        var listeningSince: ContinuousClock.Instant?
+        var listened: Duration = .zero
         init(_ receive: @escaping (LiveSpeechEvent) -> Void) { self.receive = receive }
     }
 
@@ -188,7 +240,15 @@ struct LiveSpeechEnvironment {
         cancel()
         let current = Press(receive)
         press = current
-        arm(current, .preparing, after: environment.prepareTimeout, reason: LiveSpeechReason.timeout)
+        if environment.microphoneWillPrompt() {
+            // First use: the system prompt usually takes the user's hand off
+            // the button. Its own bound, and its own reason when released.
+            current.phase = .authorizing
+            arm(current, .authorizing, after: environment.permissionTimeout,
+                reason: LiveSpeechReason.permissionTimeout)
+        } else {
+            arm(current, .preparing, after: environment.prepareTimeout, reason: LiveSpeechReason.prepareTimeout)
+        }
         current.receive(.preparing)
         guard press === current else { return }
         current.work = Task { [weak self] in await self?.prepare(current) }
@@ -200,6 +260,8 @@ struct LiveSpeechEnvironment {
         switch current.phase {
         case .finishing:
             return
+        case .authorizing:
+            fail(current, LiveSpeechReason.releasedDuringPermission)
         case .preparing:
             fail(current, LiveSpeechReason.releasedEarly)
         case .listening:
@@ -209,6 +271,7 @@ struct LiveSpeechEnvironment {
             // No more previews from here; results keep accumulating for the final.
             current.phase = .finishing
             pipeline.stopInput()
+            if let since = current.listeningSince { current.listened = since.duration(to: .now) }
             arm(current, .finishing, after: environment.finalizeTimeout, reason: LiveSpeechReason.timeout)
             current.work = Task { [weak self] in
                 do { try await pipeline.finalize() } catch {
@@ -228,8 +291,15 @@ struct LiveSpeechEnvironment {
     }
 
     private func prepare(_ current: Press) async {
+        // An answer that arrives after release or cancel finds the press gone:
+        // a late grant starts nothing; the next press starts from scratch.
         if let reason = await environment.microphoneAccess() { return fail(current, reason) }
         guard press === current else { return }
+        if current.phase == .authorizing {
+            current.phase = .preparing
+            arm(current, .preparing, after: environment.prepareTimeout, reason: LiveSpeechReason.prepareTimeout)
+        }
+        guard current.phase == .preparing else { return }
         let pipeline = environment.makePipeline()
         current.pipeline = pipeline
         do {
@@ -240,6 +310,7 @@ struct LiveSpeechEnvironment {
         }
         guard press === current, current.phase == .preparing else { return }
         current.phase = .listening
+        current.listeningSince = .now
         arm(current, .listening, after: environment.recordingLimit, reason: LiveSpeechReason.tooLong)
         current.receive(.listening)
         // Results that arrived while preparing are shown now.
@@ -263,12 +334,14 @@ struct LiveSpeechEnvironment {
     private func complete(_ current: Press) {
         guard press === current, current.phase == .finishing else { return }
         let transcript = current.transcript
+        let level = current.pipeline?.inputLevel
         press = nil
         tearDown(current)
         if transcript.hasUnfinalizedSpeech {
             current.receive(.unavailable(LiveSpeechReason.unfinalizedSpeech))
         } else if transcript.finalText.isEmpty {
-            current.receive(.unavailable(LiveSpeechReason.noSpeech))
+            current.receive(.unavailable(Self.emptyReason(level, listened: current.listened,
+                                                          certainty: environment.inputCertainty)))
         } else {
             current.receive(.final(transcript.finalText))
         }
@@ -297,6 +370,26 @@ struct LiveSpeechEnvironment {
         current.watchdog = nil
         current.work = nil
         current.pipeline = nil
+    }
+
+    /// Why a press produced no text. Names the input only when it is certain:
+    /// no audio at all over a long enough hold, or only exactly-zero samples
+    /// over a long enough stretch. Anything else, or an unknown level, is
+    /// no_speech. Used only after the press already failed to produce text.
+    nonisolated static func emptyReason(_ level: LiveSpeechInputLevel?, listened: Duration,
+                                        certainty: Duration) -> String {
+        guard let level else { return LiveSpeechReason.noSpeech }
+        let needed = Double(certainty.components.seconds) + Double(certainty.components.attoseconds) / 1e18
+        if level.seconds <= 0 { return listened >= certainty ? LiveSpeechReason.noAudioInput : LiveSpeechReason.noSpeech }
+        if !level.heardSignal && level.seconds >= needed { return LiveSpeechReason.silentInput }
+        return LiveSpeechReason.noSpeech
+    }
+
+    /// Whether liveMicrophoneAccess will show the system prompt. Reads the
+    /// status only; never asks.
+    static func liveMicrophoneWillPrompt() -> Bool {
+        guard Bundle.main.object(forInfoDictionaryKey: "NSMicrophoneUsageDescription") is String else { return false }
+        return AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined
     }
 
     /// Asks for the microphone only when needed; never for speech recognition.
@@ -399,6 +492,10 @@ final class LiveSpeechAudioSink: @unchecked Sendable {
     private let continuation: AsyncStream<AnalyzerInput>.Continuation
     private let failure: @Sendable (String) -> Void
     private var closed = false
+    /// Source frames accepted before closing, and whether any sample was
+    /// non-zero. Counters only; no sample is kept.
+    private var frames: Double = 0
+    private var heardSignal = false
 
     init?(from source: AVAudioFormat, to target: AVAudioFormat,
           continuation: AsyncStream<AnalyzerInput>.Continuation,
@@ -419,12 +516,20 @@ final class LiveSpeechAudioSink: @unchecked Sendable {
 
     var isClosed: Bool { lock.withLock { closed } }
     var convertsAudio: Bool { converter != nil }
+    var level: LiveSpeechInputLevel {
+        lock.withLock {
+            LiveSpeechInputLevel(seconds: source.sampleRate > 0 ? frames / source.sampleRate : 0, heardSignal: heardSignal)
+        }
+    }
 
     func consume(_ buffer: AVAudioPCMBuffer) {
         let reason: String? = lock.withLock {
             guard !closed else { return nil }
             // A device change can alter the format mid-press: fail closed.
             guard buffer.format == source else { return shut(LiveSpeechReason.microphoneUnavailable) }
+            // Observation only: the buffer goes on unchanged either way.
+            frames += Double(buffer.frameLength)
+            if !heardSignal { heardSignal = Self.hasSignal(buffer) }
             let ready = converter.map { Self.convert(buffer, with: $0, to: target) } ?? buffer
             guard let converted = ready else {
                 return shut(LiveSpeechReason.microphoneUnavailable)
@@ -447,6 +552,28 @@ final class LiveSpeechAudioSink: @unchecked Sendable {
         closed = true
         continuation.finish()
         return reason
+    }
+
+    /// True when any sample is not exactly zero. Stops at the first one. A
+    /// sample layout it cannot read counts as signal: silence is only ever
+    /// reported when certain.
+    static func hasSignal(_ buffer: AVAudioPCMBuffer) -> Bool {
+        let format = buffer.format
+        let pointers = format.isInterleaved ? 1 : Int(format.channelCount)
+        let samples = Int(buffer.frameLength) * (format.isInterleaved ? Int(format.channelCount) : 1)
+        if let data = buffer.floatChannelData {
+            for channel in 0..<pointers { for i in 0..<samples where data[channel][i] != 0 { return true } }
+            return false
+        }
+        if let data = buffer.int16ChannelData {
+            for channel in 0..<pointers { for i in 0..<samples where data[channel][i] != 0 { return true } }
+            return false
+        }
+        if let data = buffer.int32ChannelData {
+            for channel in 0..<pointers { for i in 0..<samples where data[channel][i] != 0 { return true } }
+            return false
+        }
+        return true
     }
 
     /// One captured buffer in the converter's source format to the target
@@ -533,6 +660,8 @@ final class LiveSpeechAudioSink: @unchecked Sendable {
         source.stop()
         sink?.close()
     }
+
+    var inputLevel: LiveSpeechInputLevel? { sink?.level }
 
     func finalize() async throws {
         guard !cancelled, let analyzer, let results else { throw LiveSpeechFailure(LiveSpeechReason.analyzerFailed) }
