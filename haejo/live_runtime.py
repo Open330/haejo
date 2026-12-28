@@ -897,6 +897,8 @@ def _caption_review(intent, text, classify) -> bool:
         from .live_intent import _CAPTION, _compact, _normalize
         if _plain_locate(intent) and _unguarded(intent) and type(text) is str:
             spaced = _normalize(text)[0]
+            if '찾아' in spaced:
+                return False        # "구독 목록 찾아 줘" names a control: found on screen
         else:
             spaced = _hold_words(intent, 'caption_artifact', text)
         if spaced is None or not _CAPTION_ASK.fullmatch(spaced) or _CAPTION_OUTRO.search(_compact(spaced)):

@@ -231,7 +231,7 @@ class OverrefusalReviewTests(base.SessionHarness):
                 self.assert_quiet(text, reply, driver)
 
     def test_a_control_named_with_a_caption_word_is_still_found_locally(self):
-        for text in ('구독 버튼 찾아줘', '구독 어디야?', '알림 설정 찾아줘'):
+        for text in ('구독 버튼 찾아줘', '구독 목록 찾아 줘', '구독 메뉴 찾아줘', '구독 어디야?', '알림 설정 찾아줘'):
             with self.subTest(text=text):
                 self.setUp()
                 reply, _ = self.final(text)

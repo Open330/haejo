@@ -444,8 +444,24 @@ enum LiveAgentIntent: Equatable, Sendable {
     /// Whole spoken words that end in 안 but are nouns ("초안 읽어 줘"); "문제안" is not one of them.
     private static let nounsEndingInAnKo: Set<String> = [
         "초안", "제안", "대안", "방안", "시안", "도안", "답안", "법안", "원안", "보안", "동안", "기획안", "수정안",
-        "개선안", "계획안", "예산안", "회의안", "디자인안",
+        "개선안", "계획안", "예산안", "회의안", "디자인안", "최종안", "합의안", "변경안", "추천안", "절충안", "검토안",
+        "타협안", "협상안", "조정안", "해결안", "운영안", "번역안", "정책안", "현안", "사안",
     ]
+
+    /// Adverbs that may stand between 안 and its verb ("안 빨리 읽어 줘").
+    private static let adverbsKo = ["좀", "빨리", "바로", "자세히", "지금", "먼저", "천천히", "크게", "다시", "그냥",
+                                    "길게", "짧게", "많이", "같이", "또", "더", "다", "꼭", "잘"]
+
+    /// "안 읽어 줘도 돼", "알려 주지는 마", "설명할 필요 없어": asks for nothing, even with a question word in it.
+    private static func waivedKo(_ words: [String], _ compact: String) -> Bool {
+        for tail in ["지는마", "지도마", "진마", "지는마요", "지도마요", "진마요", "할필요없어", "할필요없어요",
+                     "할필요는없어", "할필요는없어요", "줄필요없어", "줄필요없어요", "줄필요는없어", "줄필요는없어요"]
+        where compact.hasSuffix(tail) { return true }
+        for tail in ["도돼", "도돼요", "도됩니다", "도되", "도괜찮아", "도괜찮아요"] where compact.hasSuffix(tail) {
+            if finalVerbNegatedKo(words, String(compact.dropLast(tail.count))) { return true }
+        }
+        return false
+    }
 
     /// 안 or 못 right before the final verb, however dictation spaced it: "이 페이지 안 읽어 줘", "제목안바꿔줘",
     /// "이 페이지 요약안해줘". Only the final verb counts, so "안 되는 이유 알려 줘" is still a question.
@@ -460,7 +476,9 @@ enum LiveAgentIntent: Equatable, Sendable {
             let stem = compact.dropLast(ending.count)
             for form in forms where stem.hasSuffix(form) {
                 var object = stem.dropLast(form.count)
-                if object.hasSuffix("좀") { object = object.dropLast() }
+                while let adverb = adverbsKo.first(where: { object.hasSuffix($0) }) {
+                    object = object.dropLast(adverb.count)
+                }
                 guard object.hasSuffix("안") || object.hasSuffix("못") else { continue }
                 // "제안해 줘" is the verb 제안하다, but "회의안 해 줘" may be a joined negative.
                 if form == "해" {
@@ -543,6 +561,7 @@ enum LiveAgentIntent: Equatable, Sendable {
         }
         let wh = words.contains { word in whKo.contains { word.hasPrefix($0) } }
         let askEnding = askEndingsKo.contains { compact.hasSuffix($0) }
+        if !asked, waivedKo(words, compact) { return .review }
         if wh || askEnding || asked {
             // A question that also chains an action ("눌러서 ... 확인하고 ...") is mixed.
             return chained ? .review : .question
