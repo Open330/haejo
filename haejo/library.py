@@ -99,7 +99,7 @@ def finder_open_folder() -> Flow:
     sits, and is driven entirely from the menu bar: `Go > Downloads` needs no
     window to exist first and no coordinates to be guessed.
     """
-    path = ["Go", "{{folder}}"]
+    path = [["Go", "이동"], "{{folder}}"]
     return Flow(
         name="finder_open_folder", target="com.apple.finder",
         params={"folder": "Downloads"},
@@ -124,7 +124,7 @@ def finder_count_items() -> Flow:
     including what is scrolled out of view. `finder_list_items` names them
     instead; "몇 개야?" and "뭐 있어?" are different questions.
     """
-    path = ["Go", "{{folder}}"]
+    path = [["Go", "이동"], "{{folder}}"]
     return Flow(
         name="finder_count_items", target="com.apple.finder",
         params={"folder": "Downloads"},
@@ -158,7 +158,7 @@ def finder_list_items() -> Flow:
     drive and the folders above, not to the folder that was asked about. The
     rightmost column is the answer.
     """
-    path = ["Go", "{{folder}}"]
+    path = [["Go", "이동"], "{{folder}}"]
     return Flow(
         name="finder_list_items", target="com.apple.finder",
         params={"folder": "Downloads"},
@@ -453,7 +453,7 @@ def textedit_save_as() -> Flow:
     where = Selector(role="PopUpButton", identifier="where popup",
                      in_focused_window=True)
     at_folder = Postcondition(field=where, equals="{{folder}}", attribute="Value")
-    sidebar = Selector(role="Outline", desc="sidebar", in_focused_window=True)
+    sidebar = Selector(role="Outline", desc=["sidebar", "사이드바"], in_focused_window=True)
     return Flow(
         name="textedit_save_as", target="com.apple.TextEdit",
         params={"filename": "무제.rtf", "folder": "Downloads"},
@@ -477,7 +477,7 @@ def textedit_save_as() -> Flow:
             # The label identifies the row; the row is what responds to the
             # click, so the selector matches the one and acts on the other.
             Step("click", Selector(role="StaticText", value="{{folder}}",
-                                   ancestor="sidebar", in_focused_window=True,
+                                   ancestor=["sidebar", "사이드바"], in_focused_window=True,
                                    click_ancestor=["Row", "Cell"]),
                  intent_text="'{{folder}}' 폴더를 고릅니다",
                  safety=_scratch("저장 위치"), skip_if=at_folder,

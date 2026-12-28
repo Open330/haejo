@@ -239,7 +239,7 @@ A step may read several things at once, because a count and a list of names come
 off the same screen:
 
 ```jsonc
-{ "action": "menu", "params": { "path": ["Go", "Documents"] },
+{ "action": "menu", "params": { "path": [["Go", "이동"], ["Documents", "문서"]] },
   "captures": [
     { "name": "목록", "many": true, "limit": 15, "optional": true, "tail": true,
       "field": { "role": "TextField", "in_focused_window": true },

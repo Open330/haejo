@@ -102,18 +102,17 @@ class Match:
     params: dict
 
 
-# Folders addressed by their Korean name map to the menu item's own title,
-# because the menu bar is the thing being driven and it speaks the system's
-# language, not the user's.
+# Folders addressed by their Korean name map to the recipe's input name; binding
+# the recipe turns that into the title this Mac's language shows (mac_folders).
 _FOLDERS = {
     "다운로드": "Downloads", "내려받기": "Downloads", "downloads": "Downloads",
     "문서": "Documents", "도큐먼트": "Documents", "documents": "Documents",
     "데스크탑": "Desktop", "데스크톱": "Desktop", "바탕화면": "Desktop",
     "desktop": "Desktop",
     "홈": "Home", "홈폴더": "Home", "home": "Home",
-    "응용프로그램": "Applications", "앱": "Applications",
+    "응용프로그램": "Applications", "응용 프로그램": "Applications", "앱": "Applications",
     "applications": "Applications",
-    "최근": "Recents", "최근항목": "Recents", "recents": "Recents",
+    "최근": "Recents", "최근항목": "Recents", "최근 사용": "Recents", "recents": "Recents",
 }
 
 _OPS = {"+": "+", "-": "-", "*": "*", "x": "*", "×": "*", "/": "/", "÷": "/",
@@ -1155,7 +1154,8 @@ class Agent:
         canonical = textedit_save_as().bind(filename=name, folder=folder)
         if canonical.to_json() != flow.to_json():
             return None
-        if folder != "Downloads" or not isinstance(name, str) or not name.endswith('.rtf'):
+        from .mac_folders import english
+        if english(folder) != "Downloads" or not isinstance(name, str) or not name.endswith('.rtf'):
             # Automatic evidence must not disable existing recipe operations
             # outside this adapter's supported new-RTF projection.
             return None
