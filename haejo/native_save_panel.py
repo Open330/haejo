@@ -9,6 +9,10 @@ import time
 
 from .native_save_directory import SaveDirectoryReader, SaveDirectoryWitness
 
+# The popup says its format in the app's language. Exact names only: the kind
+# with attachments is another format. Same list as SavePanelObservation.swift.
+RTF_FORMAT_NAMES = ('Rich Text Document', '리치 텍스트 문서')
+
 
 class SavePanelUnavailable(ValueError):
     pass
@@ -234,7 +238,7 @@ class SavePanelReader:
             format_value = value(popup, 'AXValue')
             if not isinstance(format_value, str) or not format_value:
                 raise SavePanelUnavailable('invalid save format value')
-            if format_value == 'Rich Text Document':
+            if format_value in RTF_FORMAT_NAMES:
                 format_name = 'rtf'
                 unavailable = None
             else:
