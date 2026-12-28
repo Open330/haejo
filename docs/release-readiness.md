@@ -118,7 +118,7 @@ Windows·Linux 데스크톱, Intel Mac, 모든 앱의 자동 복구, 무인 인�
 | 검사 ID | 통과 조건 | 현재 확보한 근거와 남은 일 |
 |---|---|---|
 | `fresh_install` | 개발 환경이 없는 별도 Mac에서 DMG 복사 → 첫 실행 → 사용자 권한 설정 → Claude·Codex 각각 새 대화의 첫 작업 완료. 터미널 설치 우회 없이 확인 | rc.9 세 Mac 동일 번들 설치·연결·기존 권한 보존 확인. 새 사용자 설치와 에이전트 새 대화 검증은 별도 기록 |
-| `first_run_vm_27_3` | **모든 공개 릴리스(미리보기 포함) 전에 필수.** 그 릴리스의 공증된 DMG로 새로 복제한 macOS 27.3 VM에서 [첫 설치 점검](installation.md#first-run-check-on-a-fresh-mac)을 처음부터 끝까지 실행하고 `first-run-vm.json`이 `passed: true` | **전체 실행 미확인.** 27.3에서 DMG 열기, 끌어서 설치, 첫 실행 경고, 화면 기록 권한 단계를 아직 돌리지 않음 |
+| `first_run_vm_27_3` | **모든 공개 릴리스(미리보기 포함) 전에 필수.** 그 릴리스의 공증된 DMG로 새로 복제한 macOS 27.3 VM에서 [첫 설치 점검](installation.md#first-run-check-on-a-fresh-mac)을 처음부터 끝까지 실행하고 `first-run-vm.json`이 `passed: true` | [v1.0.9-rc.4](https://github.com/Open330/haejo/releases/tag/v1.0.9-rc.4) 통과(2026-12-29). 공증된 DMG `91b8976940629ddbef4a368b7bdae2a2f9217fd2d66ac65bd4f328ccf728e022`로 7단계를 처음부터 끝까지 실행했고, 권한 스위치와 대화상자는 점검 도구가 눌렀습니다. 다음 릴리스는 그 DMG로 다시 실행해야 합니다 |
 | `real_app_tasks` | 위 실제 앱마다 대표 작업 2개를 각각 10회 실행, 총 60/60 결과 확인. 앱·OS·모델 버전, 실패 시도도 기록 | 동일 rc.9 실제 앱60/60, 창이 많은 Finder 전면 조건 포함. 마지막 Finder 창 닫기 추가 검증도 통과 |
 | `failure_recovery` | 창 닫힘·화면 지연·대상 변경·권한 해제·flow 재생 중 실패를 각 3회. 잘못된 대상 입력·확인 없는 중복 실행 0건, 중단 사유와 재개 경로 확인 | 동일 rc.9 창 닫힘·지연·이름 변경·Flow 중간 실패12/12. 권한 변경주기는 이번 시험 범위 밖 |
 | `upgrade_rollback` | 이전 후보 → 새 후보 → 이전 후보 복귀 1회씩. 저장 flow·설정 보존, 링크·서명·권한 상태 확인. 권한 재요청 여부 기록 | rc.8 실제 복귀와 rc.9 복원 확인. Flow·설정·기존 권한·명령과 두 스킬 연결 보존 |
