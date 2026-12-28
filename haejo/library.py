@@ -251,7 +251,7 @@ def calendar_today() -> Flow:
     weekday = ["{{weekday_en}}", "{{weekday_ko}}"]
     date = ["{{today_en}}", "{{today_ko}}"]
     go_today = [["View", "보기"], ["Go to Today", "오늘로 이동"]]
-    MONTH = "Identifier: month-container"
+    MONTH = "month-container"   # its line quotes the value only when a comma is in it
     column = "{{today_column}}"
     # Read by date already: the month, or a column that carries today's.
     DATED = Postcondition(field=Selector(identifier=["month-container", column]), exists=True)

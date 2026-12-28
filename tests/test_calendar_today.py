@@ -14,8 +14,8 @@ def tree(korean, view, today_events=(), present=True):
     """As read from macOS 27.3 (2026-12-28) in both languages. `weekday` is the
     week as it was before that: no date in a column's name or identifier."""
     out = ['0 Window  Title: "캘린더", Identifier: "CALMainWindow" [focused]',
-           f'    1 Group  Description: 캘린더 영역, Value: 2026년 12월, '
-           f'Identifier: {"week" if view == "weekday" else view}-container']
+           f'    1 Group  LabelsV1: Description: "캘린더 영역", Value: "December, 2026", '
+           f'Identifier: "{"week" if view == "weekday" else view}-container"']
     n = 2
     for day in ([] if view == 'year' else [30] if view == 'day' and present else [29] if view == 'day'
                 else range(28, 31 if present else 30)):

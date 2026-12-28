@@ -2,8 +2,9 @@
 
 The day and week views put the date in a column's identifier, in every language;
 the month view only titles a cell with it, in the system's. The bare weekday is
-how a column was labelled before macOS 27.3 added the date and the time to it. The recipe can only name them once the day is known, so they are
-worked out when it runs and never stored with it: a stored weekday answered
+how a column was labelled when the recipe was written; macOS 27.3 adds the date
+and the time to it. The recipe can only name them once the day is known, so they
+are worked out when it runs and never stored with it: a stored weekday answered
 "today" with Monday's events on every other day.
 """
 from __future__ import annotations
