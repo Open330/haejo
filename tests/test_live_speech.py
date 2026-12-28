@@ -128,5 +128,71 @@ class LiveSpeechSourcePolicyTests(unittest.TestCase):
             self.assertIn(signature, self.code)
 
 
+class LiveSpeechFirstUseTests(unittest.TestCase):
+    """First use and recovery: bounded stages and a distinct Korean status per reason."""
+
+    def setUp(self):
+        self.code = '\n'.join(line.split('//', 1)[0] for line in SOURCE.read_text().splitlines())
+        self.reasons = dict(re.findall(r'static let (\w+) = "([a-z_]+)"', self.code))
+        controller = (ROOT / 'setup/LiveController.swift').read_text()
+        body = controller.split('static func speechText(_ reason: String) -> String {', 1)[1].split('\n    }\n', 1)[0]
+        self.texts = {}
+        for codes, text in re.findall(r'case ((?:"[a-z_]+"(?:,\s*)?)+):\s*return "([^"]+)"', body):
+            for code in re.findall(r'"([a-z_]+)"', codes):
+                self.texts[code] = text
+        self.default = re.search(r'default: return "([^"]+)"', body).group(1)
+
+    def test_every_reason_has_its_own_status(self):
+        for code in self.reasons.values():
+            self.assertIn(code, self.texts, code)
+        distinct = ['microphone_denied', 'microphone_restricted', 'microphone_usage_description_missing',
+                    'released_early', 'released_during_permission', 'permission_timeout', 'prepare_timeout',
+                    'timeout', 'too_long', 'no_speech', 'no_audio_input', 'silent_input',
+                    'microphone_unavailable', 'model_unavailable']
+        texts = [self.texts[code] for code in distinct]
+        self.assertEqual(len(texts), len(set(texts)), 'each first-use case reads differently')
+        self.assertNotIn(self.default, texts)
+
+    def test_setup_waits_are_not_called_long_speech(self):
+        for code in ('prepare_timeout', 'permission_timeout', 'released_during_permission', 'released_early'):
+            for misleading in ('길어', '너무 오래 눌러', '말소리'):
+                self.assertNotIn(misleading, self.texts[code], code)
+        self.assertIn('허용', self.texts['released_during_permission'])
+        self.assertIn('다시 누른 채로', self.texts['released_during_permission'])
+        self.assertIn('시스템 설정', self.texts['microphone_denied'])
+        self.assertNotIn('시스템 설정', self.texts['microphone_restricted'])
+        self.assertIn('입력창', self.texts['microphone_restricted'])
+
+    def test_input_statuses_never_claim_speech_was_heard(self):
+        for code in ('no_audio_input', 'silent_input'):
+            self.assertIn('마이크', self.texts[code])
+        self.assertNotIn('마이크', self.texts['no_speech'])
+
+    def test_every_stage_is_bounded(self):
+        for bound in ('permissionTimeout', 'prepareTimeout', 'recordingLimit', 'finalizeTimeout'):
+            self.assertRegex(self.code, rf'var {bound}: Duration = \.seconds\(\d+\)')
+        start = self.code.split('    func start(_ receive:', 1)[1].split('\n    }\n', 1)[0]
+        self.assertIn('LiveSpeechReason.permissionTimeout', start)
+        self.assertIn('LiveSpeechReason.prepareTimeout', start)
+        prepare = self.code.split('    private func prepare(', 1)[1].split('\n    }\n', 1)[0]
+        self.assertIn('LiveSpeechReason.prepareTimeout', prepare)
+        self.assertIn('LiveSpeechReason.tooLong', prepare)
+        self.assertNotIn('LiveSpeechReason.timeout', start + prepare)
+
+    def test_prompt_check_only_reads_status(self):
+        body = self.code.split('static func liveMicrophoneWillPrompt', 1)[1].split('\n    }\n', 1)[0]
+        self.assertIn('authorizationStatus(for: .audio) == .notDetermined', body)
+        self.assertNotIn('requestAccess', body)
+        self.assertIn('NSMicrophoneUsageDescription', body)
+        # Nothing opens Settings or restarts listening on its own.
+        for forbidden in ('x-apple.systempreferences', 'NSWorkspace', 'openURL', 'open(URL'):
+            self.assertNotIn(forbidden, self.code)
+
+    def test_input_level_keeps_no_audio(self):
+        sink = self.code.split('final class LiveSpeechAudioSink', 1)[1].split('\n}\n', 1)[0]
+        stored = re.findall(r'private var (\w+)', sink)
+        self.assertEqual(['closed', 'frames', 'heardSignal'], stored)
+
+
 if __name__ == '__main__':
     unittest.main()

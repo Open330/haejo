@@ -80,10 +80,15 @@ def keychain_state(api=None,release=None):
 
 
 def keychain_error(status,default,state=keychain_state):
-    """Name what the user can act on instead of one generic failure."""
+    """Name what the user can act on instead of one generic failure.
+
+    "Locked" is claimed only when this process is known to be in the Mac's
+    screen session; an unreadable session state is not evidence of a lock
+    (as in doctor's keychain line), so it gets the not-judged-locked hint.
+    """
     if status==_ERR_INTERACTION_NOT_ALLOWED:
-        try:gui=state()['gui_session']
-        except Exception:gui=True
+        try:gui=state().get('gui_session') is True
+        except Exception:gui=False
         return CredentialError('keychain_locked' if gui else 'keychain_session_unavailable')
     if status in _ACCESS_DENIED:return CredentialError('keychain_access_denied')
     if status==_ERR_ITEM_NOT_FOUND:return CredentialError('keychain_item_unavailable')

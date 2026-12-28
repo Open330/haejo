@@ -97,7 +97,7 @@ enum LiveChannelWire {
     static let maxLabelBytes = 512
     static let maxAmount = 999_999_999_999
     static let states: Set<String> = ["preview", "located", "confirm", "held", "stopped", "verified",
-                                      "dispatched", "unknown", "error", "surveyed"]
+                                      "dispatched", "unknown", "error", "surveyed", "review"]
     static let kinds: Set<String> = ["set_amount", "submit", "flow", "locate", "scroll", "survey"]
     static let replyKeys: Set<String> = ["epoch", "state", "reason", "label", "amount", "previous", "row", "kind",
                                          "token", "window_frame", "target_frame", "number", "reference",
@@ -124,6 +124,11 @@ enum LiveChannelWire {
                                                   "scroll_from", "scroll_to"]
     static let scrollPlainKeys: Set<String> = ["epoch", "state", "reason", "kind"]
     static let scrollPlainStates: Set<String> = ["held", "stopped", "error", "unknown"]
+    // Agent review (state "review"): the runtime hands the final to the agent
+    // panel for the person to review. Exactly epoch/state/reason, nothing else:
+    // no kind, token, text, label or frame, so it carries nothing to act on.
+    static let reviewReason = "agent_review"
+    static let reviewKeys: Set<String> = ["epoch", "state", "reason"]
 
     /// The one legal target for `direction` from `from`, or nil when it would
     /// not move (already at that end) or the inputs are out of contract.
@@ -230,6 +235,13 @@ enum LiveChannelWire {
                 guard state == "located", kind == "locate", isLowerHex(reference, count: 64) else { throw Refused() }
             }
             let keys = Set(dict.keys)
+            if state == "review" || reason == reviewReason {
+                // Closed-world both ways: "review" only as agent_review, and
+                // agent_review never on any other state.
+                guard state == "review", reason == reviewReason, keys == reviewKeys else { throw Refused() }
+                return .success(LiveReply(state: state, reason: reason, kind: nil, token: nil, label: nil, amount: nil,
+                                          previous: nil, row: nil, windowFrame: nil, targetFrame: nil, number: nil))
+            }
             var survey: Survey?
             if state == "surveyed" || kind == "survey" {
                 guard kind == "survey" else { throw Refused() }  // "surveyed" is the survey's own result only
@@ -735,6 +747,7 @@ private final class LiveChannelSession {
     var outbox = LiveChannelOutbox()
     var reference: String?  // RAM only, this directive only
     var finalQueued = false
+    var draining = false    // a write failed: only an error/stopped already in the pipe still counts
     var cardToken: String?
     var cardKind: String?   // kind of the one card shown; later replies may not name another
     var cardScroll: (direction: String, from: Int, to: Int)?  // a scroll card's exact move
@@ -840,7 +853,7 @@ final class LiveChannel {
     }
 
     func partial(_ text: String) {
-        guard let session = current, !session.closed, !session.finalQueued, !text.isEmpty,
+        guard let session = current, !session.closed, !session.draining, !session.finalQueued, !text.isEmpty,
               let frame = LiveChannelWire.textFrame(epoch: session.epoch, type: "partial", text: text,
                                                     reference: session.reference) else { return }
         session.outbox.partial(frame)
@@ -849,7 +862,7 @@ final class LiveChannel {
 
     /// The one final utterance of this directive. A second one invalidates it.
     func final(_ text: String) {
-        guard let session = current, !session.closed else { return }
+        guard let session = current, !session.closed, !session.draining else { return }
         guard !session.finalQueued else { fail(session, .secondFinal); return }
         guard let frame = LiveChannelWire.textFrame(epoch: session.epoch, type: "final", text: text,
                                                     reference: session.reference) else {
@@ -864,7 +877,7 @@ final class LiveChannel {
     /// The person pressed the card's button. Only the token of the one card
     /// shown for this directive is sent, once; anything else is ignored.
     func confirm(token: String) {
-        guard let session = current, !session.closed, !session.tokenConsumed,
+        guard let session = current, !session.closed, !session.draining, !session.tokenConsumed,
               let card = session.cardToken, card == token, let child = session.child,
               let frame = LiveChannelWire.confirmFrame(epoch: session.epoch, token: token) else { return }
         session.tokenConsumed = true
@@ -877,7 +890,7 @@ final class LiveChannel {
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard let self, let session, let child, self.current === session, !session.closed,
-                          session.child === child, !child.reaped else { return }
+                          !session.draining, session.child === child, !child.reaped else { return }
                     guard trusted else { self.fail(session, .launcherUntrusted); return }
                     session.outbox.confirm(frame)
                     self.flush(session)
@@ -973,7 +986,24 @@ final class LiveChannel {
                 }
                 return
             case .failed:
-                fail(session, .channelClosed); return
+                drain(session, child); return
+            }
+        }
+    }
+
+    /// The child stopped reading, often because it already answered error or
+    /// stopped. Write nothing more and read what it left for at most
+    /// `closeGrace`; EOF or that bound is then `channelClosed`. The phase and
+    /// total deadlines keep running and are never replaced here.
+    private func drain(_ session: LiveChannelSession, _ child: LiveChannelChild) {
+        guard !session.draining else { return }
+        session.draining = true
+        session.outbox.clear()
+        child.closeInput()
+        DispatchQueue.main.asyncAfter(deadline: .now() + timing.closeGrace) { [weak self, weak session] in
+            MainActor.assumeIsolated {
+                guard let self, let session else { return }
+                self.fail(session, .channelClosed)
             }
         }
     }
@@ -982,8 +1012,10 @@ final class LiveChannel {
 
     // Any of these after the final ends the directive. `dispatched` is final
     // too: a delivered click is never verified later.
+    // `review` is a terminal hand-off to the agent panel: only right after the
+    // final and before any card, never after a card or a press.
     private static let decisiveAfterFinal: Set<String> = ["located", "held", "dispatched", "verified", "unknown",
-                                                          "error", "stopped", "surveyed"]
+                                                          "error", "stopped", "surveyed", "review"]
     private static let decisiveBeforeFinal: Set<String> = ["error", "stopped"]
     // While a card is on screen nothing may replace it; after the press only outcomes count.
     private static let whileCard: Set<String> = ["error", "stopped"]
@@ -1012,13 +1044,14 @@ final class LiveChannel {
         case .failure(let fault): fail(session, fault); return
         case .success(let value): reply = value
         }
+        if session.draining, reply.state != "error", reply.state != "stopped" { return }
         let allowed: Bool
         if session.tokenConsumed {
             allowed = Self.afterPress.contains(reply.state)
         } else if session.cardToken != nil {
             allowed = Self.whileCard.contains(reply.state)
-        } else if reply.state == "confirm" || reply.state == "surveyed" {
-            allowed = session.finalQueued  // one card or one survey, only for the final
+        } else if reply.state == "confirm" || reply.state == "surveyed" || reply.state == "review" {
+            allowed = session.finalQueued  // one card, survey or review, only for the final
         } else {
             allowed = reply.state != "dispatched" && reply.state != "verified"
         }
@@ -1050,5 +1083,245 @@ final class LiveChannel {
             }
         }
         return true
+    }
+}
+
+// MARK: - Safari tab watch
+
+// A private, one-shot bridge from the menu app to one signed launcher process
+// (`launcher/haejo live-tab-watch <bundle> <pid> <windowID>`) that answers a
+// single yes/no question: is the Safari tab this directive started on still
+// the selected tab of that exact window? It reuses the channel's strict signed
+// launch, running-identity check and child lifecycle; it never touches the
+// existing Live wire, carries no user text, URL, title or screen content, and
+// keeps nothing after it ends.
+//
+// Single raw bytes, nothing else: app -> child `B` once after the running
+// child is verified; child -> app `R` ready or `U` unavailable. On the one
+// check, app -> child `C` (after re-verifying the child); child -> app `Y`
+// same tab, `N` changed or `U` unavailable. `true` only after exactly `R`
+// then `Y`; any other byte, extra or early byte, EOF, death, timeout, refusal
+// or cancellation is `false`. A monitor is one-shot: one `begin`, one `check`;
+// `stop` (or a second `begin`) ends it for good.
+
+@MainActor
+final class LiveSafariMonitor {
+    struct Timing: Sendable {
+        var launch: TimeInterval = 2.5     // begin -> R (resolve, spawn, verify, B, ready)
+        var check: TimeInterval = 1.5      // check sent (re-verify + C) -> Y/N/U
+        var lifetime: TimeInterval = 90    // hard cap for the whole monitor
+        var closeGrace: TimeInterval = 0.2
+        var killGrace: TimeInterval = 1
+        static let standard = Timing()
+    }
+
+    static let bundles: Set<String> = ["com.apple.Safari", "com.apple.SafariTechnologyPreview"]
+    static let command = "live-tab-watch"
+
+    /// The exact argv after argv[0]; nil when any value is refused.
+    static func arguments(bundle: String, pid: pid_t, windowID: CGWindowID) -> [String]? {
+        guard bundles.contains(bundle), LiveChannelWire.validBundle(bundle), pid > 0, windowID > 0 else { return nil }
+        return [command, bundle, String(pid), String(windowID)]
+    }
+
+    private let trust: LiveChannelTrust
+    private let timing: Timing
+    private var watch: LiveSafariWatch?
+    private var used = false
+
+    /// `root` is the runtime root that holds `launcher/haejo`.
+    init(root: URL) {
+        trust = .production(root: root)
+        timing = .standard
+    }
+
+    #if HAEJO_LIVE_SAFARI_MONITOR_TESTING
+    init(testingMonitorTrust: LiveChannelTrust, timing: Timing) {
+        trust = testingMonitorTrust
+        self.timing = timing
+    }
+    var testingChildPID: pid_t? { watch?.child?.pid }
+    #endif
+
+    /// Start watching. Refused targets, a second call, or a call after `stop`
+    /// leave the monitor ended: every check then answers `false`.
+    func begin(bundle: String, pid: pid_t, windowID: CGWindowID) {
+        guard !used else { stop(); return }
+        used = true
+        let watch = LiveSafariWatch(trust: trust, timing: timing)
+        self.watch = watch
+        guard pid != getpid(), let arguments = Self.arguments(bundle: bundle, pid: pid, windowID: windowID) else {
+            watch.finish(false); return
+        }
+        watch.start(arguments: arguments)
+    }
+
+    /// The one check. Answered once, always asynchronously on the main actor.
+    func check(_ completion: @escaping @MainActor (Bool) -> Void) {
+        guard let watch else { LiveSafariWatch.deliver(completion, false); return }
+        watch.check(completion)
+    }
+
+    /// End the monitor and its process; a pending check answers `false`. Final.
+    func stop() {
+        used = true
+        watch?.finish(false)
+    }
+}
+
+@MainActor
+private final class LiveSafariDelivery {
+    let completion: @MainActor (Bool) -> Void
+    init(_ completion: @escaping @MainActor (Bool) -> Void) { self.completion = completion }
+}
+
+@MainActor
+private final class LiveSafariWatch {
+    private enum Byte {
+        static let begin: UInt8 = 0x42        // B
+        static let ready: UInt8 = 0x52        // R
+        static let unavailable: UInt8 = 0x55  // U
+        static let check: UInt8 = 0x43        // C
+        static let same: UInt8 = 0x59         // Y
+        static let changed: UInt8 = 0x4E      // N
+    }
+    private enum Phase { case launching, awaitingReady, ready, verifying, answering, ended }
+
+    private let trust: LiveChannelTrust
+    private let timing: LiveSafariMonitor.Timing
+    private let childTiming: LiveChannelTiming
+    private let ticket = LiveChannelTicket()
+    private var phase = Phase.launching
+    private(set) var child: LiveChannelChild?
+    private var pending: (@MainActor (Bool) -> Void)?
+    private var checkRequested = false
+
+    init(trust: LiveChannelTrust, timing: LiveSafariMonitor.Timing) {
+        self.trust = trust
+        self.timing = timing
+        var child = LiveChannelTiming.standard
+        child.closeGrace = timing.closeGrace
+        child.killGrace = timing.killGrace
+        childTiming = child
+    }
+
+    static func deliver(_ completion: @escaping @MainActor (Bool) -> Void, _ value: Bool) {
+        let box = LiveSafariDelivery(completion)
+        DispatchQueue.main.async { MainActor.assumeIsolated { box.completion(value) } }
+    }
+
+    func start(arguments: [String]) {
+        guard phase == .launching else { return }
+        arm(.launch, timing.launch)
+        arm(.lifetime, timing.lifetime)
+        let trust = self.trust, ticket = self.ticket, childTiming = self.childTiming
+        let environment = LiveChannelWire.environment(from: ProcessInfo.processInfo.environment)
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            var spawned: LiveChannelLaunch.Spawned?
+            if !ticket.cancelled, case .success(let path) = trust.resolve() {
+                guard !ticket.cancelled else { return }  // ended while checking: never start a launcher
+                if let started = LiveChannelLaunch.spawn(path: path, arguments: arguments, environment: environment) {
+                    if trust.verify(started.pid, path) && !ticket.cancelled {
+                        spawned = started
+                    } else {
+                        close(started.input); close(started.output)
+                        LiveChannelLaunch.discard(started.pid)
+                    }
+                }
+            }
+            let outcome = spawned
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self else {
+                        if let outcome { LiveChannelChild(outcome, timing: childTiming).stop(immediate: true) }
+                        return
+                    }
+                    guard let outcome else { self.finish(false); return }
+                    self.launched(outcome)
+                }
+            }
+        }
+    }
+
+    func check(_ completion: @escaping @MainActor (Bool) -> Void) {
+        guard phase != .ended, !checkRequested else { Self.deliver(completion, false); return }
+        checkRequested = true
+        pending = completion
+        if phase == .ready { sendCheck() }
+        // Otherwise it waits for R, bounded by the launch deadline.
+    }
+
+    /// End once: close pipes, terminate the exact child, answer a pending check.
+    func finish(_ result: Bool) {
+        guard phase != .ended else { return }
+        phase = .ended
+        ticket.cancel()
+        child?.stop(immediate: true)
+        child = nil
+        let completion = pending
+        pending = nil
+        if let completion { Self.deliver(completion, result) }
+    }
+
+    private func launched(_ spawned: LiveChannelLaunch.Spawned) {
+        let child = LiveChannelChild(spawned, timing: childTiming)
+        guard phase == .launching else { child.stop(immediate: true); return }
+        self.child = child
+        child.startReading { [weak self] chunk in self?.received(chunk) }
+        guard case .wrote(1) = child.write(Data([Byte.begin])) else { finish(false); return }
+        phase = .awaitingReady
+    }
+
+    private func sendCheck() {
+        guard phase == .ready, let child else { finish(false); return }
+        phase = .verifying
+        arm(.check, timing.check)
+        let trust = self.trust, pid = child.pid, path = child.path
+        // Recheck the exact, still-unreaped child's identity before asking.
+        DispatchQueue.global(qos: .userInitiated).async { [weak self, weak child] in
+            let trusted = trust.verify(pid, path)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self, self.phase == .verifying else { return }
+                    guard trusted, let child, self.child === child, !child.reaped,
+                          case .wrote(1) = child.write(Data([Byte.check])) else { self.finish(false); return }
+                    self.phase = .answering
+                }
+            }
+        }
+    }
+
+    private func received(_ chunk: Data?) {
+        guard phase != .ended else { return }
+        // EOF, a read error, or more than one byte at once: fail closed.
+        guard let chunk, chunk.count == 1, let byte = chunk.first else { finish(false); return }
+        switch (phase, byte) {
+        case (.awaitingReady, Byte.ready):
+            phase = .ready
+            if checkRequested { sendCheck() }
+        case (.answering, Byte.same):
+            finish(true)
+        default:
+            // U or N, any unknown byte, or any byte at the wrong moment.
+            finish(false)
+        }
+    }
+
+    private enum Deadline: Sendable { case launch, check, lifetime }
+
+    /// Deadlines are never renewed. Strong capture: the lifetime cap ends this
+    /// process even if the monitor itself is released without `stop`.
+    private func arm(_ deadline: Deadline, _ delay: TimeInterval) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [self] in
+            MainActor.assumeIsolated { self.expired(deadline) }
+        }
+    }
+
+    private func expired(_ deadline: Deadline) {
+        switch deadline {
+        case .launch: if phase == .launching || phase == .awaitingReady { finish(false) }
+        case .check: if phase == .verifying || phase == .answering { finish(false) }
+        case .lifetime: finish(false)
+        }
     }
 }

@@ -238,6 +238,46 @@ func wireChecks() {
         ("{\(e),\"state\":\"preview\",\"reason\":\"ok\",\"label\":\"\(String(repeating: "x", count: 20000))\"}", .replyTooLarge),
     ]
     for (text, expected) in bad { check(fault(text) == expected, "reply refused \(expected): \(text.prefix(90))") }
+
+    // Agent review: exactly {epoch, state:"review", reason:"agent_review"}; nothing else rides along.
+    let review = "{\(e),\"state\":\"review\",\"reason\":\"agent_review\"}"
+    if case .success(let reply) = parse(review) {
+        check(reply == LiveReply(state: "review", reason: "agent_review", kind: nil, token: nil, label: nil, amount: nil,
+                                 previous: nil, row: nil, windowFrame: nil, targetFrame: nil, number: nil),
+              "review parses to a bare reply")
+    } else { check(false, "review parses") }
+    check(LiveChannelWire.reviewKeys == ["epoch", "state", "reason"] && LiveChannelWire.reviewReason == "agent_review",
+          "review shape constants")
+    let junkReview: [String] = [
+        "{\(e),\"state\":\"review\",\"reason\":\"ok\"}",
+        "{\(e),\"state\":\"review\",\"reason\":\"agent_reviewed\"}",
+        "{\(e),\"state\":\"review\"}",
+        "{\(e),\"state\":\"review\",\"reason\":null}",
+        "{\(e),\"state\":\"review\",\"reason\":7}",
+        "{\(e),\"state\":\"Review\",\"reason\":\"agent_review\"}",
+        "{\(e),\"state\":\"preview\",\"reason\":\"agent_review\"}",
+        "{\(e),\"state\":\"held\",\"reason\":\"agent_review\"}",
+        "{\(e),\"state\":\"error\",\"reason\":\"agent_review\"}",
+        "{\(e),\"state\":\"confirm\",\"reason\":\"agent_review\",\"kind\":\"submit\",\"token\":\"\(token)\"}",
+        "{\(e),\"state\":\"review\",\"reason\":\"agent_review\",\"kind\":\"submit\"}",
+        "{\(e),\"state\":\"review\",\"reason\":\"agent_review\",\"kind\":\"survey\"}",
+        "{\(e),\"state\":\"review\",\"reason\":\"agent_review\",\"token\":\"\(token)\"}",
+        "{\(e),\"state\":\"review\",\"reason\":\"agent_review\",\"label\":\"x\"}",
+        "{\(e),\"state\":\"review\",\"reason\":\"agent_review\",\"text\":\"echo\"}",
+        "{\(e),\"state\":\"review\",\"reason\":\"agent_review\",\"draft\":\"x\"}",
+        "{\(e),\"state\":\"review\",\"reason\":\"agent_review\",\"number\":1}",
+        "{\(e),\"state\":\"review\",\"reason\":\"agent_review\",\"amount\":1}",
+        "{\(e),\"state\":\"review\",\"reason\":\"agent_review\",\"window_frame\":[0,0,10,10]}",
+        "{\(e),\"state\":\"review\",\"reason\":\"agent_review\",\"target_frame\":[0,0,10,10]}",
+        "{\(e),\"state\":\"review\",\"reason\":\"agent_review\",\"reference\":\"\(reference1)\"}",
+        "{\(e),\"state\":\"review\",\"reason\":\"agent_review\",\"direction\":\"up\"}",
+        "{\(e),\"state\":\"review\",\"reason\":\"agent_review\",\"counts\":{}}",
+        "{\"state\":\"review\",\"reason\":\"agent_review\"}",
+        "[{\(e),\"state\":\"review\",\"reason\":\"agent_review\"}]",
+    ]
+    for text in junkReview { check(fault(text) == .malformedReply, "junk review refused: \(text.prefix(110))") }
+    check(fault("{\"epoch\":\"\(String(repeating: "c", count: 32))\",\"state\":\"review\",\"reason\":\"agent_review\"}")
+          == .staleReply, "stale review refused")
     check(fault(String(decoding: [0x7B, 0xFF, 0x7D], as: UTF8.self)) == .malformedReply, "invalid utf8")
     check(LiveChannelWire.parseReply(Data([0x7B, 0xFF, 0x7D]), epoch: epochA).failureValue == .malformedReply, "raw bytes")
 }
@@ -321,6 +361,10 @@ extension Result {
     expectFailure("card_preview", .unexpectedReply)               // nothing may replace a shown card
     expectFailure("press_preview", .unexpectedReply, press: true)  // stale preview after the press
     expectFailure("press_eof", .channelClosed, press: true)        // drop after press: controller shows uncertainty
+    // Agent review only right after the final, before any card.
+    expectFailure("early_review", .unexpectedReply, final: nil)    // review before any final
+    expectFailure("card_review", .unexpectedReply)                 // a review may not replace a shown card
+    expectFailure("press_review", .unexpectedReply, press: true)   // nor follow a press
 
     // Untrusted: never spawned, no data.
     expectFailure("marker_start", .launcherUntrusted, trustValue: trust("marker_start", resolveFails: true))
@@ -410,6 +454,29 @@ extension Result {
     check(allReaped(), "late child reaped")
 }
 
+/// A review after the final is terminal: one bare reply, no confirm frame ever
+/// written, every later line (card, preview, error) hidden, child reaped.
+@MainActor func reviewTerminal() {
+    let channel = LiveChannel(testingTrust: trust("review"), timing: fast)
+    let log = Recorder()
+    channel.begin(bundle: "com.example.app", pid: 4242, windowID: 77) { reply in
+        log.replies.append(reply)
+        if let t = reply.token { channel.confirm(token: t) }  // no card may appear; if one did, pressing is caught below
+    }
+    channel.partial("저번에 하던 거")
+    spin(3) { !log.replies.isEmpty }
+    channel.final("저번에 하던 거 이어서 해 줘")
+    spin(3) { log.states.contains("review") || log.states.contains("error") }
+    spin(0.8)
+    check(log.states == ["preview", "review"], "review is terminal: \(log.states) \(log.replies.map(\.reason))")
+    check(log.last?.reason == "agent_review" && log.last?.kind == nil && log.last?.token == nil
+          && log.last?.label == nil && log.last?.number == nil, "review carries nothing")
+    check(channel.testingEpoch == nil, "directive ended after review")
+    channel.confirm(token: token)  // no directive: ignored
+    check(!marker("review_confirm"), "no confirm frame ever reached the child")
+    check(allReaped(), "review child reaped")
+}
+
 @MainActor func hungChildAndBackpressure() {
     let channel = LiveChannel(testingTrust: trust("hung"), timing: fast)
     let log = Recorder()
@@ -465,6 +532,7 @@ MainActor.assumeIsolated {
     referenceFlow()
     secondFinal()
     lateMessagesHidden()
+    reviewTerminal()
     hungChildAndBackpressure()
     restartAndCancel()
 }

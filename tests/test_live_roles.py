@@ -802,8 +802,16 @@ class SessionTests(unittest.TestCase):
     def test_actions_on_a_kind_are_held_without_any_write(self):
         fields = page() + [el(30, 'AXTextField', '식비 금액', 400, 200, w=120, identifier='food', value='18000',
                               binding='b' * 64)]
-        for text in ('두 번째 체크박스 체크해줘', '첫 번째 버튼 눌러줘', '첫 번째 입력란에 5만 원 넣어줘', 'click the second button',
-                     '첫 번째 버튼 누르지 마', '아니 두 번째 링크 찾아줘'):
+        # An action on a kind Live has no local verb for goes to the agent's
+        # human-confirmed review: one bare review frame, no look, card or input.
+        for text in ('두 번째 체크박스 체크해줘', '첫 번째 버튼 눌러줘', '첫 번째 입력란에 5만 원 넣어줘', 'click the second button'):
+            with self.subTest(text=text):
+                driver, sent = self.run_session(fields, text)
+                self.assertEqual(sent, [{'epoch': EPOCH, 'state': 'review', 'reason': 'agent_review'}])
+                self.assertEqual((driver.observes, driver.acts), (0, 0))
+                self.assert_no_write(driver, sent)
+        # A negated action and a correction keep their local hold.
+        for text in ('첫 번째 버튼 누르지 마', '아니 두 번째 링크 찾아줘'):
             with self.subTest(text=text):
                 driver, sent = self.run_session(fields, text, text)
                 self.assertEqual(sent[-1]['state'], 'held')

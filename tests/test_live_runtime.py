@@ -709,8 +709,17 @@ class FinalRefusalTests(SessionHarness):
             pass
         cases = [(r, lr.HOLD_REPLY_REASONS[r]) for r in lr.HOLD_REPLY_REASONS]
         cases += [(r, 'needs_clarification') for r in (
-            '', 'unknown_flow', 'unsupported', 'malformed', 'empty', 'acknowledgement', 'deictic',
-            'row_label_unsupported', 'needs_clarification', 'row_required', 'negated ', 'NEGATED',
+            # ('deictic' and 'row_label_unsupported' unguarded go to agent review:
+            # test_form_holds_go_to_agent_review_only_unguarded.)
+            '', 'malformed', 'empty', 'acknowledgement', 'question', 'quoted',
+            # Near misses of the two exact classifier codes stay generic holds:
+            # only the exact 'unsupported' str goes to agent review (tested below).
+            'unsupported ', ' unsupported', 'Unsupported', 'UNSUPPORTED', 'unsupported\n', 'unsupported_intent',
+            'unsupported_x', 'unknown_flow ', 'Unknown_flow', 'unknown_flows', 'unknown', 'ｕnsupported',
+            Odd('unsupported'), Odd('unknown_flow'), b'unsupported', ['unknown_flow'], ('unsupported',),
+            'row_label_unsupported ', 'Row_label_unsupported', 'row_label', 'deictic ', 'Deictic', 'deictics',
+            Odd('deictic'), Odd('row_label_unsupported'), Odd('question'), b'deictic', ('quoted',),
+            'needs_clarification', 'row_required', 'negated ', 'NEGATED',
             'malformed_amount\n', SECRET_TEXT, 'x' * 5000, '\ud800', None, 7, ['negated'],
             {'negated': 1}, Odd('negated'),
             # Near misses of the two scroll/survey codes stay generic.
@@ -722,7 +731,11 @@ class FinalRefusalTests(SessionHarness):
             {'number_without_role': 1})]
         self.assertEqual(set(lr.HOLD_REPLY_REASONS.values()),
                          {'malformed_amount', 'row_required', 'negated', 'incomplete_correction',
-                          'scroll_unit_required', 'number_without_role'})
+                          'scroll_unit_required', 'number_without_role', 'unknown_flow'})
+        # A general instruction is no longer a hold: it has no held code at all.
+        self.assertNotIn('unsupported', lr.HOLD_REPLY_REASONS)
+        self.assertNotIn('unsupported_intent', lr.LIVE_HELD_ERRORS)
+        self.assertEqual(lr.HOLD_REPLY_REASONS['unknown_flow'], 'unknown_flow')
         self.assertEqual(lr.HOLD_REPLY_REASONS['scroll_unit_required'], 'scroll_unit_required')
         self.assertEqual(lr.HOLD_REPLY_REASONS['number_without_role'], 'number_without_role')
         for raw, reason in cases:
@@ -735,13 +748,155 @@ class FinalRefusalTests(SessionHarness):
                 self.assertEqual(driver.calls, [])
                 self.assertNotIn('secret', json.dumps(out))
 
+    def test_exact_unsupported_hold_goes_to_agent_review(self):
+        # Only the exact classifier code with nothing guarded, whatever benign fields it
+        # carries: three keys, nothing local.
+        for extra in ({}, dict(query=SECRET_TEXT, row=2, amount=5000, relative=True)):
+            with self.subTest(clean=sorted(extra)):
+                self.setUp()
+                driver = FakeDriver()
+                outcome, out = self.run_final(driver, {SECRET_TEXT: Intent('hold', reason='unsupported', **extra)})
+                self.assertEqual(out, [{'epoch': EPOCH, 'state': 'review', 'reason': 'agent_review'}])
+                self.assertEqual(outcome, ('review', 'agent_review'))
+                self.assertEqual(driver.calls, [])
+        # A submit guard or a correction keeps it a local, static hold (only exact False is
+        # unguarded), as for the form holds: no review, no words, nothing local.
+        for extra in (dict(corrected=True), dict(submit_forbidden=True), dict(corrected=True, submit_forbidden=True),
+                      dict(query=SECRET_TEXT, row=2, amount=5000, relative=True, corrected=True),
+                      dict(corrected=1), dict(submit_forbidden=None)):
+            with self.subTest(guarded=sorted(extra)):
+                self.setUp()
+                driver = FakeDriver()
+                outcome, out = self.run_final(driver, {SECRET_TEXT: Intent('hold', reason='unsupported', **extra)})
+                self.assertEqual(out, [{'epoch': EPOCH, 'state': 'held', 'reason': 'needs_clarification'}])
+                self.assertEqual(outcome, ('held', 'needs_clarification'))
+                self.assertEqual(driver.calls, [])
+                self.assertNotIn('secret', json.dumps(out))
+        # A saved-Flow phrase stays a Flow question even if the second look says "unsupported".
+        def flow_then_unsupported(text, *, final=True, flows=None):
+            return Intent('hold', reason='unsupported' if flows else 'unknown_flow')
+        self.setUp()
+        driver = FakeDriver()
+        s = self.session(driver, {})
+        s._classify, s._flow_names = flow_then_unsupported, lambda: ['경비 정산']
+        self.pipes.write(req('final', SECRET_TEXT))
+        self.assertEqual(s.run(), ('held', 'unknown_flow'))
+        self.assertEqual(self.pipes.replies(), [{'epoch': EPOCH, 'state': 'held', 'reason': 'unknown_flow'}])
+        self.assertEqual(driver.calls, [])
+        # The same code on another kind is never agent review.
+        self.setUp()
+        driver = FakeDriver()
+        outcome, out = self.run_final(driver, {SECRET_TEXT: Intent('undo', reason='unsupported')})
+        self.assertEqual(out, [{'epoch': EPOCH, 'state': 'held', 'reason': 'undo_unsupported'}])
+        self.assertEqual(driver.calls, [])
+
+    def test_form_holds_go_to_agent_review_only_unguarded(self):
+        # A row inside a name or a pointer with a kind is how a person speaks, not a
+        # danger: the agent reviews it. A submit guard or a correction keeps it held,
+        # and only an exact False counts as unguarded.
+        for raw in ('row_label_unsupported', 'deictic'):
+            for extra, state in (({}, 'review'), (dict(query=SECRET_TEXT, row=2, relative=True), 'review'),
+                                 (dict(corrected=True), 'held'), (dict(submit_forbidden=True), 'held'),
+                                 (dict(corrected=1), 'held'), (dict(submit_forbidden=None), 'held'),
+                                 (dict(corrected=True, submit_forbidden=True), 'held')):
+                with self.subTest(raw=raw, extra=sorted(extra), state=state):
+                    self.setUp()
+                    driver = FakeDriver()
+                    outcome, out = self.run_final(driver, {SECRET_TEXT: Intent('hold', reason=raw, **extra)})
+                    reason = 'agent_review' if state == 'review' else 'needs_clarification'
+                    self.assertEqual(out, [{'epoch': EPOCH, 'state': state, 'reason': reason}])
+                    self.assertEqual(outcome, (state, reason))
+                    self.assertEqual(driver.calls, [])
+                    self.assertNotIn('secret', json.dumps(out))
+        # A pointer word said alone gives an agent nothing to do: still the generic hold.
+        for text in ('여기', '이거?', ' 여기 ', '여기.', '그거', '지금', '뭐?'):
+            with self.subTest(bare=text):
+                self.setUp()
+                driver = FakeDriver()
+                outcome, out = self.run_final(driver, {text: Intent('hold', reason='deictic')}, text=text)
+                self.assertEqual(out, [{'epoch': EPOCH, 'state': 'held', 'reason': 'needs_clarification'}])
+                self.assertEqual(driver.calls, [])
+
+    def two_looks(self, first, under):
+        """A classifier answering ``first``, then ``under`` for the same words without "?" or quotes."""
+        seen = []
+
+        def classify(text, *, final=True):
+            seen.append((text, final))
+            if len(seen) > 1 and isinstance(under, Exception):
+                raise under
+            return first if len(seen) == 1 else under
+        return classify, seen
+
+    def test_question_and_quoted_forms_go_to_review_by_what_they_say(self):
+        """'question'/'quoted' hold an effectful sentence for its form only. The same words
+        without "?" or quotes decide: a read, a scroll or an amount the agent may draft for
+        review; a submit, undo, Flow, stop or any hold keeps the local held answer."""
+        review = (Intent('set_amount', row=2, amount=5000), Intent('set_amount', amount=50000),
+                  Intent('scroll'), Intent('locate', query='저장'), Intent('survey'))
+        held = (Intent('submit'), Intent('submit', row=2), Intent('undo'), Intent('flow', flow_name='월말 정산'),
+                Intent('stop'), Intent('hold', reason='unsupported'), Intent('hold', reason='negated'),
+                Intent('hold', reason='question'), Intent('hold', reason='quoted'),
+                Intent('hold', reason='split_number'), Intent('hold', reason='unknown_flow'),
+                Intent('set_amount', row=2, amount=5000, corrected=True),
+                Intent('set_amount', amount=5000, submit_forbidden=True),
+                Intent('locate', query='저장', submit_forbidden=None), Intent('scroll', corrected=1),
+                Intent('set_amount '), Intent('Scroll'), Intent('located'), None, RuntimeError('second look failed'))
+        text = '“' + SECRET_TEXT + '”？'
+        for raw in ('question', 'quoted'):
+            for under, state in [(u, 'review') for u in review] + [(u, 'held') for u in held]:
+                with self.subTest(raw=raw, under=repr(under)[:60], state=state):
+                    self.setUp()
+                    driver = FakeDriver()
+                    classify, seen = self.two_looks(Intent('hold', reason=raw), under)
+                    self.pipes.write(req('final', text))
+                    outcome = self.session(driver, classify=classify).run()
+                    out = self.pipes.replies()
+                    reason = 'agent_review' if state == 'review' else 'needs_clarification'
+                    self.assertEqual(out, [{'epoch': EPOCH, 'state': state, 'reason': reason}])
+                    self.assertEqual(outcome, (state, reason))
+                    self.assertEqual(driver.calls, [])          # nothing observed, offered or done
+                    self.assertNotIn('secret', json.dumps(out))
+                    # One second look, final, at the same words with the form marks dropped.
+                    self.assertEqual(len(seen), 2, seen)
+                    self.assertEqual(seen[0], (text, True))
+                    again, final = seen[1]
+                    self.assertIs(final, True)
+                    self.assertEqual(again.strip(), SECRET_TEXT)
+                    self.assertFalse(set(again) & set('?？"\'“”‘’「」『』`'), again)
+        # A question or quote that is already guarded or a correction is never looked at again.
+        for extra in (dict(corrected=True), dict(submit_forbidden=True), dict(submit_forbidden=None)):
+            with self.subTest(guarded=sorted(extra)):
+                self.setUp()
+                driver = FakeDriver()
+                classify, seen = self.two_looks(Intent('hold', reason='question', **extra),
+                                                Intent('set_amount', row=2, amount=5000))
+                self.pipes.write(req('final', text))
+                self.assertEqual(self.session(driver, classify=classify).run(), ('held', 'needs_clarification'))
+                self.assertEqual(len(seen), 1)
+                self.assertEqual(driver.calls, [])
+
+    def test_review_frame_is_exactly_three_keys(self):
+        fields = dict(label='저장', kind='submit', row=2, amount=5000, token='c' * 32, reference='d' * 64,
+                      target_frame=[1, 2, 3, 4], window_frame=[0, 0, 800, 600], counts={'button': 1})
+        self.assertEqual(lr.make_reply(EPOCH, 'review', 'agent_review', **fields),
+                         {'epoch': EPOCH, 'state': 'review', 'reason': 'agent_review'})
+        # Review carries only its one code; any other reason is an internal error, never a review.
+        for reason in ('unsupported_intent', 'target_not_found', 'agent_reviews', 'needs_clarification'):
+            with self.subTest(reason=reason):
+                self.assertEqual(lr.make_reply(EPOCH, 'review', reason, **fields),
+                                 {'epoch': EPOCH, 'state': 'error', 'reason': 'internal_error'})
+
     def test_scroll_without_amount_and_number_without_kind_hold_with_their_own_code(self):
         """Real classifier, real session: a scroll said without its amount and a
         number said without its kind each end on their own static code, never a
         card, a look or an act, never the generic row/amount guidance."""
         from haejo.live_intent import classify
-        cases = [('아래로 스크롤해 줘', 'scroll_unit_required'), ('위로 많이 스크롤해 줘', 'scroll_unit_required'),
-                 ('scroll down', 'scroll_unit_required'), ('2번 어디야', 'number_without_role'),
+        # A bare up/down scroll goes to agent review (see the test below); one with a
+        # count, a vague amount or a modifier keeps the static hold.
+        cases = [('아래로 3번 스크롤해 줘', 'scroll_unit_required'), ('위로 많이 스크롤해 줘', 'scroll_unit_required'),
+                 ('scroll down 3 times', 'scroll_unit_required'), ('scroll up a lot', 'scroll_unit_required'),
+                 ('2번 어디야', 'number_without_role'),
                  ('3번 보여 줘', 'number_without_role'), ('where is number 2', 'number_without_role')]
         for text, reason in cases:
             with self.subTest(text=text):
@@ -757,7 +912,8 @@ class FinalRefusalTests(SessionHarness):
         """Spoken path: partials first, then the ambiguous final. Whatever the
         partials previewed, the directive ends held with no card and no act."""
         from haejo.live_intent import classify
-        for partial, final, reason in (('아래로', '아래로 스크롤해 줘', 'scroll_unit_required'),
+        for partial, final, reason in (('아래로 3번', '아래로 3번 스크롤해 줘', 'scroll_unit_required'),
+                                       ('위로 많이', '위로 많이 스크롤해 줘', 'scroll_unit_required'),
                                        ('2번', '2번 어디야', 'number_without_role')):
             with self.subTest(final=final):
                 self.setUp()
@@ -770,6 +926,83 @@ class FinalRefusalTests(SessionHarness):
                 self.assertTrue(all(r['state'] in ('preview', 'located', 'held') for r in out), out)
                 self.assertFalse(any('token' in r or r['state'] == 'confirm' for r in out), out)
                 self.assertEqual(driver.acts(), [])
+
+    BARE_SCROLLS = ('아래로 스크롤해 줘', '위로 스크롤해 주세요', 'scroll down', 'scroll up',
+                    '아래로 스크롤해 주세요', '위로 스크롤해 줘', '아래로 스크롤해줘', 'Scroll Down')
+
+    def test_bare_scroll_direction_goes_to_agent_review(self):
+        """Real classifier, real session: an up/down scroll said with no amount is an
+        ordinary request the agent drafts and the person reviews; nothing local runs."""
+        from haejo.live_intent import classify
+        for text in self.BARE_SCROLLS:
+            with self.subTest(text=text):
+                intent = classify(text, final=True)
+                self.assertEqual((intent.kind, intent.reason), ('hold', 'scroll_unit_required'))
+                self.setUp()
+                driver = FakeDriver()
+                outcome, out = self.run_final(driver, None, text=text, classify=classify)
+                self.assertEqual(out, [{'epoch': EPOCH, 'state': 'review', 'reason': 'agent_review'}])
+                self.assertEqual(outcome, ('review', 'agent_review'))
+                self.assertEqual(driver.calls, [])
+                self.assertNotIn(text, json.dumps(out, ensure_ascii=False))
+        # After partials the final is still review, with no card and no act.
+        for partial, final in (('아래로', '아래로 스크롤해 줘'), ('scroll', 'scroll up')):
+            with self.subTest(final=final):
+                self.setUp()
+                driver = FakeDriver()
+                self.pipes.write(req('partial', partial), req('final', final))
+                outcome = self.session(driver, classify=classify).run()
+                out = self.pipes.replies()
+                self.assertEqual(outcome, ('review', 'agent_review'))
+                self.assertEqual(out[-1], {'epoch': EPOCH, 'state': 'review', 'reason': 'agent_review'})
+                self.assertFalse(any('token' in r or r['state'] == 'confirm' for r in out), out)
+                self.assertEqual(driver.acts(), [])
+
+    def test_only_the_bare_scroll_direction_leaves_the_scroll_hold(self):
+        """Every other scroll_unit_required sentence keeps the static hold, and a
+        guard or an odd reason or text keeps even the bare one held."""
+        from haejo.live_intent import classify
+        held = ('아래로 3번 스크롤해 줘', '위로 많이 스크롤해 줘', '아래로 10퍼센트 스크롤해 줘', '아래로 좀 스크롤해 줘',
+                '조금 더 아래로 스크롤해 줘', '맨 아래로 스크롤', '밑으로 스크롤해 줘', '아래로 스크롤', '아래로 스크롤해',
+                'scroll down 3 times', 'scroll up a lot', 'please scroll down', 'scroll down please',
+                '아래로 스크롤해 줘?', '"아래로 스크롤해 줘"', '아래로 스크롤해 줘!', '아래로, 스크롤해 줘',
+                '아래로 스크롤해 줘 아니 위로 스크롤해 줘', '아래로 스크롤하지 마',
+                'scroll down no scroll up', "don't scroll down", '아래로 스크롤해 줘 제출해 줘')
+        unit_held = []
+        for text in held:
+            with self.subTest(text=text):
+                intent = classify(text, final=True)
+                self.assertFalse(lr._form_review(intent, text, classify))
+                self.setUp()
+                driver = FakeDriver()
+                outcome, out = self.run_final(driver, None, text=text, classify=classify)
+                self.assertFalse(any('token' in r or r['state'] == 'confirm' for r in out), out)
+                self.assertEqual(driver.acts(), [])
+                if (intent.kind, intent.reason) == ('hold', 'scroll_unit_required'):
+                    unit_held.append(text)
+                    self.assertEqual(out, [{'epoch': EPOCH, 'state': 'held', 'reason': 'scroll_unit_required'}])
+                    self.assertEqual(outcome, ('held', 'scroll_unit_required'))
+                    self.assertEqual(driver.calls, [])
+        for text in ('아래로 3번 스크롤해 줘', '위로 많이 스크롤해 줘', 'scroll down 3 times', '아래로 스크롤해 줘?',
+                     '"아래로 스크롤해 줘"', '아래로 스크롤해 줘!'):
+            self.assertIn(text, unit_held)
+        for text in ('아래로 스크롤해 줘 아니 위로 스크롤해 줘', '아래로 스크롤하지 마', "don't scroll down"):
+            intent = classify(text, final=True)
+            self.assertEqual(intent.kind, 'hold', text)
+            self.assertNotEqual(intent.reason, 'unsupported', text)
+        class Odd(str):
+            pass
+        for text in self.BARE_SCROLLS[:4]:
+            for intent in (Intent('hold', reason='scroll_unit_required', corrected=True),
+                           Intent('hold', reason='scroll_unit_required', submit_forbidden=True),
+                           Intent('hold', reason=Odd('scroll_unit_required')),
+                           Intent('hold', reason='scroll_unit_required '), Intent('scroll', reason='scroll_unit_required')):
+                with self.subTest(text=text, intent=intent):
+                    self.assertFalse(lr._form_review(intent, text, classify))
+            self.assertTrue(lr._form_review(Intent('hold', reason='scroll_unit_required'), text, classify))
+        for text in (None, b'scroll down', '아래로 스크롤해 줘' + ' ' * 40, '아래로\x00스크롤해 줘'):
+            with self.subTest(text=repr(text)):
+                self.assertFalse(lr._form_review(Intent('hold', reason='scroll_unit_required'), text, classify))
 
     def test_missing_hold_reason_is_generic(self):
         @dataclass(frozen=True)
@@ -964,13 +1197,90 @@ class RealClassifierSelectorTests(SessionHarness):
                 self.assertEqual(reply, {'epoch': EPOCH, 'state': 'held', 'reason': reason})
                 self.assertEqual(driver.calls, [])        # no observation, no act, nothing guessed
 
+    def test_unsupported_goes_to_review_and_unknown_flow_says_so(self):
+        # A sentence Live has no local kind for goes to agent review; a saved-Flow
+        # phrase with no such saved name (no store) keeps its own static hold.
+        # Either way nothing is observed or done.
+        for text, state, reason in (('날씨 알려줘', 'review', 'agent_review'),
+                                    ('금액 5천에서 6천 사이로', 'review', 'agent_review'),
+                                    ('저장 버튼 눌러 줘', 'review', 'agent_review'),
+                                    ('이 페이지를 요약해 줘', 'review', 'agent_review'),
+                                    ('결제 플로우 실행해 줘', 'held', 'unknown_flow')):
+            with self.subTest(text=text):
+                self.setUp()
+                reply, driver = self.held_reply(text)
+                self.assertEqual(reply, {'epoch': EPOCH, 'state': state, 'reason': reason})
+                self.assertEqual(driver.calls, [])
+
     def test_other_holds_stay_generic(self):
-        # Not on the list (unsupported, unknown flow without a store): the generic code.
-        for text in ('날씨 알려줘', '금액 5천에서 6천 사이로', '결제 플로우 실행해 줘'):
+        # Not on the list (an acknowledgement, a bare pointer word): the generic code.
+        for text in ('네', '여기'):
             with self.subTest(text=text):
                 self.setUp()
                 reply, driver = self.held_reply(text)
                 self.assertEqual(reply, {'epoch': EPOCH, 'state': 'held', 'reason': 'needs_clarification'})
+                self.assertEqual(driver.calls, [])
+
+    # Spoken finals the local grammar holds only for their form ("?" from a rising tone,
+    # quotes, a row inside a name, a pointer with a kind), each with the classifier's code.
+    FORM_REVIEW_FINALS = (('맨 위로 스크롤해 줘?', 'question'), ('맨 위로 가 줘？', 'question'),
+                          ('scroll to the top?', 'question'), ('금액을 5만 원으로 바꿔 줘?', 'question'),
+                          ('"맨 위로 스크롤해 줘"', 'quoted'), ('‘아래로 조금 스크롤해 줘’', 'quoted'),
+                          ('“금액을 5만 원으로 바꿔 줘”', 'quoted'),
+                          ('두 번째 줄 제출 버튼 어디야', 'row_label_unsupported'),
+                          ('이 링크 어디야', 'deictic'))
+    # The same forms around a submit, an undo, a guard, a negation or a correction: held as before.
+    FORM_HELD_FINALS = (('제출해?', 'question', 'needs_clarification'),
+                        ('"제출해 줘"', 'quoted', 'needs_clarification'),
+                        ("'두 번째 줄 제출해 줘'", 'quoted', 'needs_clarification'),
+                        ('되돌려?', 'question', 'needs_clarification'),
+                        ('「되돌려 줘」', 'quoted', 'needs_clarification'),
+                        ('제출하지 마 금액을 5만 원으로 바꿔 줘?', 'question', 'needs_clarification'),
+                        ('금액을 5만 원으로 바꾸지 마?', 'negated', 'negated'),
+                        ('2번 행 금액을 3000원으로 아니?', 'incomplete_correction', 'incomplete_correction'),
+                        ('여기', 'deictic', 'needs_clarification'),
+                        ('이거?', 'deictic', 'needs_clarification'))
+
+    def test_spoken_form_holds_go_to_agent_review(self):
+        from haejo.live_intent import classify
+        for text, code in self.FORM_REVIEW_FINALS:
+            with self.subTest(text=text):
+                intent = classify(text, final=True)
+                self.assertEqual((intent.kind, intent.reason, intent.corrected, intent.submit_forbidden),
+                                 ('hold', code, False, False))
+                self.setUp()
+                reply, driver = self.held_reply(text)
+                self.assertEqual(reply, {'epoch': EPOCH, 'state': 'review', 'reason': 'agent_review'})
+                self.assertEqual(driver.calls, [])        # no look, no card, no input
+
+    def test_spoken_form_holds_around_submit_undo_and_guards_stay_held(self):
+        from haejo.live_intent import classify
+        for text, code, reason in self.FORM_HELD_FINALS:
+            with self.subTest(text=text):
+                self.assertEqual((classify(text, final=True).kind, classify(text, final=True).reason),
+                                 ('hold', code))
+                self.setUp()
+                reply, driver = self.held_reply(text)
+                self.assertEqual(reply, {'epoch': EPOCH, 'state': 'held', 'reason': reason})
+                self.assertEqual(driver.calls, [])
+
+    def test_joined_digit_dates_and_line_counts_review_but_amount_ranges_hold(self):
+        # Digits joined by "-" or "~" are classified by what they qualify: a date
+        # ("2026-12-22") or a line count ("2~3줄") is an ordinary request handed to agent
+        # review with no observation or action, the same as a Korean date ("12월 22일").
+        # The same joined shape on an amount ("3천~5천원") stays an exact malformed-amount
+        # hold, also with no driver calls.
+        for text in ('2026-12-22 일정 알려줘', '이 페이지를 2~3줄로 요약해 줘', '12월 22일 일정 알려줘'):
+            with self.subTest(text=text):
+                self.setUp()
+                reply, driver = self.held_reply(text)
+                self.assertEqual(reply, {'epoch': EPOCH, 'state': 'review', 'reason': 'agent_review'})
+                self.assertEqual(driver.calls, [])
+        for text in ('2번 행 금액을 3천~5천원으로', '금액 3천~5천 사이로'):
+            with self.subTest(text=text):
+                self.setUp()
+                reply, driver = self.held_reply(text)
+                self.assertEqual(reply, {'epoch': EPOCH, 'state': 'held', 'reason': 'malformed_amount'})
                 self.assertEqual(driver.calls, [])
 
     def test_partial_row_preview_yields_frame(self):
@@ -1665,6 +1975,351 @@ class TerminalOrderTests(unittest.TestCase):
         self.assertFalse(channel.flush())
         self.assertEqual([(r['state'], r['reason']) for r in pipes.replies()],
                          [('preview', 'target_preview'), ('verified', 'readback_verified')])
+
+
+class RecordedOutcomeTests(unittest.TestCase):
+    """Real classifier and selector, fake driver, through run_live: a hold or a
+    stop is recorded as itself, never as done, and names only a fixed code."""
+    argv = [SAFARI, '4242', '77']
+
+    def setUp(self):
+        from haejo.live_intent import classify
+        from haejo.live_screen import select
+        self.real = dict(classify=classify, select=select)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = tmp.name
+        self.flows = os.path.join(tmp.name, 'absent-flows')   # never the user's library
+
+    def run_text(self, messages, *, driver=None, log=None, **kw):
+        driver = FakeDriver(two_rows()) if driver is None else driver
+        results = []
+
+        class Log:
+            def task_result(self, result):
+                results.append(dict(result))
+        pipes = Pipes(); self.addCleanup(pipes.close)
+        pipes.write(*messages)
+        with mock.patch.dict(os.environ, ENV):
+            code = lr.run_live(self.argv, make_driver=lambda argv: driver, read_fd=pipes.in_r,
+                               write_fd=pipes.out_w, preflight=lambda: {'verdict': 'ready'}, platform='darwin',
+                               log=log or Log(), flow_directory=self.flows, **{**self.real, **kw})
+        out = pipes.replies()
+        if log is None:
+            self.assertEqual(len(results), 1, results)
+        return code, out, (results[0] if results else None), driver
+
+    def assertNothingDone(self, out, driver):
+        self.assertEqual(driver.acts(), [])
+        self.assertFalse(any(r['state'] in ('confirm', 'verified', 'dispatched') or 'token' in r for r in out), out)
+
+    # Actual typed finals and their speech-recognizer forms (spacing, punctuation,
+    # politeness endings), plus general variations Live has no local kind for.
+    REVIEW_FINALS = ('저장 버튼 눌러 줘', '이 페이지를 요약해 줘',
+                     '저장 버튼 눌러줘', '저장 버튼 눌러 줘.', '저장 버튼 눌러 주세요', '저장버튼 눌러줘',
+                     '이 페이지 요약해 줘', '이 페이지를 요약해줘.', '이 페이지를 요약해 주세요',
+                     '날씨 알려줘', '이 메일에 답장해 줘', '화면 내용 정리해 줘')
+
+    def test_general_instructions_go_to_agent_review(self):
+        reviewed = []
+        for text in self.REVIEW_FINALS:
+            with self.subTest(text=text):
+                intent = self.real['classify'](text, final=True)
+                code, out, result, driver = self.run_text([req('final', text)])
+                if (intent.kind, getattr(intent, 'reason', None)) != ('hold', 'unsupported'):
+                    # A variation the classifier gives a local kind keeps that path: never review.
+                    self.assertNotEqual(out[-1]['state'], 'review', (text, out))
+                    self.assertNotEqual(result['status'], 'review', (text, result))
+                    self.assertNothingDone(out, driver)
+                    continue
+                reviewed.append(text)
+                # Exactly three keys: no label, kind, frame, token, target or result.
+                self.assertEqual(out, [{'epoch': EPOCH, 'state': 'review', 'reason': 'agent_review'}])
+                # Waiting for the agent: neither done, failed, held nor sent; no error code.
+                self.assertEqual(result, {'status': 'review', 'stage': 'live', 'target': SAFARI})
+                self.assertEqual(code, 0)
+                # Only run_live's own window scope and lease release: no screen read, no input.
+                self.assertLessEqual(set(driver.names()), {'scope_window', 'release_targets'}, driver.calls)
+                self.assertNothingDone(out, driver)
+                self.assertNotIn(text, json.dumps([out, result], ensure_ascii=False))
+        self.assertIn('저장 버튼 눌러 줘', reviewed)
+        self.assertIn('이 페이지를 요약해 줘', reviewed)
+
+    def test_actual_samples_are_classified_unsupported(self):
+        # The two reported preview.10 finals must reach review, not a grammar exception.
+        for text in ('저장 버튼 눌러 줘', '이 페이지를 요약해 줘'):
+            with self.subTest(text=text):
+                intent = self.real['classify'](text, final=True)
+                self.assertEqual((intent.kind, intent.reason), ('hold', 'unsupported'))
+
+    def test_review_after_partials_is_still_review_and_reads_nothing_more(self):
+        # Partials may preview (a look); the final itself adds no look, card or input.
+        text = '저장 버튼 눌러 줘'
+        code, out, result, driver = self.run_text([req('partial', '저장'), req('partial', '저장 버튼'),
+                                                   req('final', text)])
+        looks = len(driver.observes())
+        self.assertEqual(out[-1], {'epoch': EPOCH, 'state': 'review', 'reason': 'agent_review'})
+        self.assertTrue(all(r['state'] == 'preview' for r in out[:-1]), out)
+        self.assertEqual(result, {'status': 'review', 'stage': 'live', 'target': SAFARI})
+        self.assertEqual(code, 0)
+        self.assertNothingDone(out, driver)
+        self.assertLessEqual(looks, 2)
+        self.assertNotIn(text, json.dumps([out, result], ensure_ascii=False))
+
+    def test_review_is_one_terminal_frame(self):
+        # A second final after review is never read: one directive, one terminal frame.
+        code, out, result, driver = self.run_text([req('final', '이 페이지를 요약해 줘'),
+                                                   req('final', '저장 버튼 찾아 줘')])
+        self.assertEqual(out, [{'epoch': EPOCH, 'state': 'review', 'reason': 'agent_review'}])
+        self.assertEqual((driver.observes(), driver.acts()), ([], []))
+        self.assertEqual(result, {'status': 'review', 'stage': 'live', 'target': SAFARI})
+
+    def test_local_reads_and_safety_are_never_review(self):
+        # A local locate miss keeps its held code; negations, stops and Flow misses keep theirs.
+        cases = (('저장 버튼 찾아 줘', None), ('없는버튼 찾아 줘', 'held'), ('제출하지 마', 'held'),
+                 ('저장 버튼 누르지 마', None), ('멈춰', 'stopped'), ('결제 플로우 실행해 줘', 'held'),
+                 ('네', 'held'), ('여기', 'held'))
+        for text, state in cases:
+            with self.subTest(text=text):
+                code, out, result, driver = self.run_text([req('final', text)])
+                self.assertNotEqual(out[-1]['state'], 'review', out)
+                self.assertNotEqual(result['status'], 'review', result)
+                if state is not None:
+                    self.assertEqual(out[-1]['state'], state, out)
+                self.assertNothingDone(out, driver)
+
+    def test_spoken_question_and_quote_receipts_say_review_and_no_words(self):
+        for text in ('맨 위로 스크롤해 줘?', '“금액을 5만 원으로 바꿔 줘”', '두 번째 줄 제출 버튼 어디야', '이 링크 어디야'):
+            with self.subTest(text=text):
+                code, out, result, driver = self.run_text([req('final', text)])
+                self.assertEqual(out, [{'epoch': EPOCH, 'state': 'review', 'reason': 'agent_review'}])
+                self.assertEqual(result, {'status': 'review', 'stage': 'live', 'target': SAFARI})
+                self.assertEqual(code, 0)
+                self.assertLessEqual(set(driver.names()), {'scope_window', 'release_targets'}, driver.calls)
+                self.assertNothingDone(out, driver)
+                self.assertNotIn(text, json.dumps([out, result], ensure_ascii=False))
+
+    def test_saved_flow_question_or_quote_stays_a_flow_hold(self):
+        # A Flow phrase is never handed on, even when its second look is a question or quoted.
+        for text in ('월말 정산 플로우 실행해 줘?', "'월말 정산' 플로우 실행해 줘"):
+            with self.subTest(text=text):
+                with mock.patch('haejo.live_flow.live_names', return_value=['월말 정산']) as listed:
+                    code, out, result, driver = self.run_text([req('final', text)])
+                self.assertEqual(listed.call_count, 1)
+                self.assertEqual(out[-1], {'epoch': EPOCH, 'state': 'held', 'reason': 'needs_clarification'})
+                self.assertEqual(result['status'], 'held', result)
+                self.assertEqual(driver.observes(), [])
+                self.assertNothingDone(out, driver)
+
+    def test_unknown_flow_after_lookup_is_held_as_unknown_flow(self):
+        with mock.patch('haejo.live_flow.live_names', return_value=['경비 정산']) as listed:
+            code, out, result, driver = self.run_text([req('final', '결제 플로우 실행해 줘')])
+        self.assertEqual(listed.call_count, 1)                  # looked up first, then still unknown
+        self.assertEqual((out[-1]['state'], out[-1]['reason']), ('held', 'unknown_flow'))
+        self.assertEqual(result, {'status': 'held', 'stage': 'live', 'error': 'unknown_flow', 'target': SAFARI})
+        self.assertEqual(driver.observes(), [])
+        self.assertNothingDone(out, driver)
+
+    def test_valid_locate_is_done_without_error(self):
+        code, out, result, driver = self.run_text([req('final', '저장 버튼 찾아 줘')])
+        self.assertEqual((out[-1]['state'], out[-1]['reason'], out[-1]['label']), ('located', 'target_located', '저장'))
+        self.assertEqual(result, {'status': 'done', 'stage': 'live', 'target': SAFARI})
+        self.assertEqual(code, 0)
+        self.assertNothingDone(out, driver)
+
+    def test_stop_is_recorded_stopped_without_error(self):
+        for messages, reason in (([req('partial', '저장'), req('final', '멈춰')], 'user_stop'),
+                                 ([req('final', '그만해 줘')], 'user_stop'),
+                                 ([], 'input_closed')):
+            with self.subTest(reason=reason, n=len(messages)):
+                code, out, result, driver = self.run_text(messages)
+                self.assertEqual((out[-1]['state'], out[-1]['reason']), ('stopped', reason))
+                self.assertEqual(result, {'status': 'stopped', 'stage': 'live', 'target': SAFARI})
+                self.assertEqual(code, 0)
+                self.assertNothingDone(out, driver)
+
+    def test_bare_agent_cancel_word_stops_without_review(self):
+        # The agent panel's own cancel words, said alone: Live stops; no panel, nothing seen.
+        for text in ('취소', '취소해', '취소해 줘', '취소해요', '취소해 주세요', ' 취소해 주세요. ', '취소!', '취소.'):
+            with self.subTest(text=text):
+                code, out, result, driver = self.run_text([req('final', text)])
+                self.assertEqual(out, [{'epoch': EPOCH, 'state': 'stopped', 'reason': 'user_stop'}])
+                self.assertEqual(result, {'status': 'stopped', 'stage': 'live', 'target': SAFARI})
+                self.assertEqual(code, 0)
+                self.assertEqual((driver.observes(), driver.acts()), ([], []))
+                self.assertLessEqual(set(driver.names()), {'scope_window', 'release_targets'}, driver.calls)
+                self.assertNothingDone(out, driver)
+        # Undo, a question, quotes, a negation, a named button and other requests keep their paths.
+        self.assertEqual(self.run_text([req('final', '실행 취소')])[1][-1]['reason'], 'undo_unsupported')
+        for text in ('실행 취소', '취소?', '“취소”', '취소하지 마', '취소 버튼 눌러 줘', '예약 취소해 줘',
+                     '이 페이지를 요약해 줘'):
+            with self.subTest(kept=text):
+                code, out, result, driver = self.run_text([req('final', text)])
+                self.assertNotEqual(out[-1]['state'], 'stopped', out)
+                self.assertNotEqual(result['status'], 'stopped', result)
+                self.assertNothingDone(out, driver)
+
+    def test_submit_guarded_general_request_stays_held_locally(self):
+        # "제출하지 마" is never forwarded inside a request for the agent: a static local hold.
+        for text in ('제출하지 마, 다른 탭 열어 줘', '제출하지 마 이 페이지를 요약해 줘'):
+            with self.subTest(text=text):
+                code, out, result, driver = self.run_text([req('final', text)])
+                self.assertEqual(out, [{'epoch': EPOCH, 'state': 'held', 'reason': 'needs_clarification'}])
+                self.assertEqual(result, {'status': 'held', 'stage': 'live', 'error': 'needs_clarification',
+                                          'target': SAFARI})
+                self.assertEqual(code, 0)
+                self.assertEqual((driver.observes(), driver.acts()), ([], []))
+                self.assertNothingDone(out, driver)
+                self.assertNotIn(text, json.dumps([out, result], ensure_ascii=False))
+
+    def test_real_receipt_for_cancel_and_guarded_request_keeps_no_words(self):
+        from haejo import activity
+        for text, status, held_error in (('취소해 줘', 'stopped', None),
+                                         ('제출하지 마, 다른 탭 열어 줘', 'held', 'needs_clarification')):
+            with self.subTest(text=text):
+                code, out, rows = self.real_log_rows(text, expected_held_error=held_error)
+                self.assertEqual(out[-1]['state'], status, out)
+                results = [r for r in rows if r.get('event') == 'task_result']
+                self.assertEqual(len(results), 1, rows)
+                self.assertEqual(results[0]['status'], status)
+                self.assertFalse([r for r in rows if r.get('event') in ('access_start', 'access_end')], rows)
+                payload = json.dumps(rows, ensure_ascii=False)
+                for leaked in (text, '취소', '제출', '탭', EPOCH):
+                    self.assertNotIn(leaked, payload)
+                root = Path(self.tmp) / 'logs'
+                paths = sorted(root.glob('*.jsonl'))
+                self.assertEqual(len(paths), 1, paths)
+                run = activity.parse_run(paths[0].stem, paths[0].read_bytes(), 0)
+                self.assertEqual((run['command'], run['status']), ('live', status), run)
+                for path in paths:
+                    path.unlink()
+
+    def test_safety_and_unclear_holds_keep_their_codes(self):
+        cases = (('제출하지 마', 'negated'), ('이 액수 입력하지 마', 'negated'), ('아니요', 'negated'),
+                 ('5000원', 'row_required'), ('2번 행 금액을 3000원으로 아니', 'incomplete_correction'),
+                 ('금액을 오 만원으로', 'malformed_amount'), ('네', 'needs_clarification'),
+                 ('여기', 'needs_clarification'), ('아래로 3번 스크롤해 줘', 'scroll_unit_required'),
+                 ('위로 많이 스크롤해 줘', 'scroll_unit_required'))
+        for text, reason in cases:
+            with self.subTest(text=text):
+                code, out, result, driver = self.run_text([req('final', text)])
+                self.assertEqual((out[-1]['state'], out[-1]['reason']), ('held', reason))
+                self.assertEqual(result, {'status': 'held', 'stage': 'live', 'error': reason, 'target': SAFARI})
+                self.assertEqual(code, 0)
+                self.assertNothingDone(out, driver)
+
+    def test_submit_outside_the_fixture_stays_held(self):
+        # Only the Safari fixture may submit; any other app holds before any look.
+        self.argv = ['com.example.App', '4242', '77']
+        code, out, result, driver = self.run_text([req('final', '1번 행 제출해줘')])
+        self.assertEqual((out[-1]['state'], out[-1]['reason']), ('held', 'submit_not_supported'))
+        self.assertEqual(result, {'status': 'held', 'stage': 'live', 'error': 'submit_not_supported',
+                                  'target': 'com.example.App'})
+        self.assertEqual(driver.observes(), [])
+        self.assertNothingDone(out, driver)
+
+    def test_unlisted_held_reason_never_reaches_the_record(self):
+        listed = sorted(lr.LIVE_HELD_ERRORS)
+        for reason, expected in ([(r, r) for r in listed] +
+                                 [(raw, lr.HELD_LOG_FALLBACK) for raw in (
+                                     'secret_code', 'helper_said_this', 'target_not_found ', 'Negated', '',
+                                     SECRET_TEXT, 'x' * 70, None, 7, type('S', (str,), {})('negated'))]):
+            with self.subTest(reason=repr(reason)[:40]):
+                self.assertEqual(lr.held_log_error(reason), expected)
+                with mock.patch.object(lr.LiveSession, 'run', return_value=('held', reason)):
+                    code, out, result, driver = self.run_text([])
+                self.assertEqual(result, {'status': 'held', 'stage': 'live', 'error': expected, 'target': SAFARI})
+                self.assertEqual(code, 0)
+        self.assertNotIn(lr.HELD_LOG_FALLBACK, listed)
+        for code_ in listed + [lr.HELD_LOG_FALLBACK]:
+            self.assertRegex(code_, r'^[a-z][a-z0-9_]{0,63}$')
+
+    def test_stopped_never_records_its_reason(self):
+        for reason in ('user_stop', 'superseded', 'secret_code', SECRET_TEXT):
+            with self.subTest(reason=reason[:20]):
+                with mock.patch.object(lr.LiveSession, 'run', return_value=('stopped', reason)):
+                    code, out, result, driver = self.run_text([])
+                self.assertEqual(result, {'status': 'stopped', 'stage': 'live', 'target': SAFARI})
+                self.assertEqual(code, 0)
+
+    def test_failures_unchanged(self):
+        with mock.patch.object(lr.LiveSession, 'run', return_value=('error', 'token_invalid')):
+            code, out, result, _ = self.run_text([])
+        self.assertEqual((code, result), (1, {'status': 'failed', 'stage': 'live', 'error': 'token_invalid',
+                                              'target': SAFARI}))
+
+    def real_log_rows(self, text, expected_held_error=None):
+        from haejo.access_log import AccessLog
+        root = Path(self.tmp) / 'logs'
+        log = AccessLog('live', root=root)
+        try:
+            code, out, _, driver = self.run_text([req('final', text)], log=log)
+            if expected_held_error is None:
+                self.assertFalse(log.failure_recorded)
+            else:
+                # A held result carries its static code, which AccessLog records as the last failure.
+                self.assertTrue(log.failure_recorded)
+                self.assertEqual(log.last_failure, {'error': expected_held_error, 'stage': 'live'})
+        finally:
+            log.finish(0); log.close()
+        return code, out, [json.loads(line) for p in root.glob('*.jsonl') for line in p.read_text().splitlines()]
+
+    def test_real_access_log_receipt_says_review_and_no_words(self):
+        from haejo import activity
+        for text in ('저장 버튼 눌러 줘', '이 페이지를 요약해 줘'):
+            with self.subTest(text=text):
+                code, out, rows = self.real_log_rows(text)
+                results = [r for r in rows if r.get('event') == 'task_result']
+                self.assertEqual(len(results), 1, rows)
+                self.assertEqual(results[0]['status'], 'review')
+                self.assertNotIn('error', results[0])
+                # No helper access was recorded: nothing local ran for it.
+                self.assertFalse([r for r in rows if r.get('event') in ('access_start', 'access_end')], rows)
+                payload = json.dumps(rows, ensure_ascii=False)
+                for leaked in (text, '저장', '버튼', '페이지', '요약', EPOCH):
+                    self.assertNotIn(leaked, payload)
+                # The activity report shows it as waiting for review: not completed, failed or held.
+                root = Path(self.tmp) / 'logs'
+                paths = sorted(root.glob('*.jsonl'))
+                self.assertEqual(len(paths), 1, paths)
+                run = activity.parse_run(paths[0].stem, paths[0].read_bytes(), 0)
+                self.assertEqual((run['command'], run['status'], run['error']), ('live', 'review', ''), run)
+                for path in paths:
+                    path.unlink()
+
+    def test_bare_scroll_direction_is_review_in_status_and_activity(self):
+        from haejo import activity
+        for text in ('아래로 스크롤해 줘', '위로 스크롤해 주세요', 'scroll down', 'scroll up'):
+            with self.subTest(text=text):
+                code, out, result, driver = self.run_text([req('final', text)])
+                self.assertEqual(out, [{'epoch': EPOCH, 'state': 'review', 'reason': 'agent_review'}])
+                self.assertEqual(result, {'status': 'review', 'stage': 'live', 'target': SAFARI})
+                self.assertEqual(code, 0)
+                self.assertEqual((driver.observes(), driver.acts()), ([], []))
+                self.assertLessEqual(set(driver.names()), {'scope_window', 'release_targets'}, driver.calls)
+                self.assertNothingDone(out, driver)
+                self.assertNotIn(text, json.dumps([out, result], ensure_ascii=False))
+                code, out, rows = self.real_log_rows(text)
+                results = [r for r in rows if r.get('event') == 'task_result']
+                self.assertEqual(len(results), 1, rows)
+                self.assertEqual(results[0]['status'], 'review')
+                self.assertNotIn('error', results[0])
+                self.assertFalse([r for r in rows if r.get('event') in ('access_start', 'access_end')], rows)
+                payload = json.dumps(rows, ensure_ascii=False)
+                for leaked in (text, '스크롤', 'scroll_unit_required', EPOCH):
+                    self.assertNotIn(leaked, payload)
+                root = Path(self.tmp) / 'logs'
+                paths = sorted(root.glob('*.jsonl'))
+                self.assertEqual(len(paths), 1, paths)
+                run = activity.parse_run(paths[0].stem, paths[0].read_bytes(), 0)
+                self.assertEqual((run['command'], run['status'], run['error']), ('live', 'review', ''), run)
+                for path in paths:
+                    path.unlink()
+        # A scroll with a count still holds with its own static code in the record.
+        code, out, result, driver = self.run_text([req('final', '아래로 3번 스크롤해 줘')])
+        self.assertEqual((out[-1]['state'], out[-1]['reason']), ('held', 'scroll_unit_required'))
+        self.assertEqual(result, {'status': 'held', 'stage': 'live', 'error': 'scroll_unit_required', 'target': SAFARI})
+        self.assertNothingDone(out, driver)
 
 
 class AccessLogTests(unittest.TestCase):

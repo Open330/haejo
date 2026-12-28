@@ -86,8 +86,18 @@ func windowScopeActionProblem(_ msg:[String:Any], _ scope:ParallelWindowScope) -
     // Live's approved scroll writes this area's own bar once, native or web
     // (liveScrollAct checks area, bar and binding again before the write).
     if name==HaejoLiveScroll.actionName { return role==HaejoLiveScroll.areaRole ? nil : "window_scope_requires_app" }
-    // Scrolling writes this window's own scroll bar value.
-    if name=="scroll" { return web ? nil : "window_scope_requires_app" }
+    // Scrolling writes this window's own scroll bar value. Outside a page:
+    // only the one vertical bar of the native scroll area that governs the
+    // observed element, proved inside this exact window (act() proves it again
+    // right before the write).
+    if name=="scroll" {
+        if web { return nil }
+        guard WindowScopedNativeScroll.parametersAllowed(action) else { return "window_scope_requires_app" }
+        guard windowScopeNativeScrollBar(element,window:window,pid:scope.pid) != nil else {
+            return windowScopeScrollStop() ?? "window_scope_requires_app"
+        }
+        return nil
+    }
     if name=="select_option" {
         return web && role=="AXPopUpButton" ? nil : "window_scope_requires_app"
     }
@@ -111,6 +121,240 @@ func windowScopeActionProblem(_ msg:[String:Any], _ scope:ParallelWindowScope) -
     }
     return nil
 }
+
+// MARK: - Window-scoped native scroll
+//
+// A real-Mac run (round 8) pinned `--window-id` to a fixture window and asked
+// for an accessibility scroll of its own NSScrollView; the scope refused every
+// non-page scroll. The one shape allowed now: the vertical scroll bar of the
+// scroll area that encloses the observed element, a direct child of that area,
+// enabled, with a writable 0...1 value, in the pinned window and owned by the
+// pinned process. No pointer, point, wheel, horizontal bar, title match or
+// fallback; anything unproved keeps the old refusal.
+
+// BEGIN WindowScopedNativeScroll
+// Foundation only, so a test can compile this section alone with synthetic nodes.
+
+/// One child scroll bar of the candidate area, as read.
+struct ScopedScrollBarRead<Node> {
+    let node: Node
+    let owned: Bool
+    let parentIsArea: Bool
+    let orientation: String?
+    /// nil when AXEnabled was missing or not a boolean.
+    let enabled: Bool?
+    let settable: Bool
+    /// nil when AXValue was missing or not a number.
+    let value: Double?
+}
+
+/// One ancestor-walk step: the node's role, whether the pinned process owns
+/// it, and its parent (nil when it has none or the read failed).
+struct ScopedScrollNodeRead<Node> {
+    let role: String
+    let owned: Bool
+    let parent: Node?
+}
+
+enum WindowScopedNativeScroll {
+    static let keys: Set<String> = ["name", "element_index", "direction", "pages"]
+    static let maxAncestors = 12
+    /// Direct children of the area read at most, the same bound as
+    /// `HaejoLiveScroll.maxChildren` (LiveDirective.swift); kept as its own
+    /// constant so this section compiles alone. A real AppKit NSScrollView of
+    /// 40 text rows plus its vertical bar has 41 children.
+    static let maxChildren = 160
+    /// Scroll bars among those children judged at most; more is refused.
+    static let maxScrollBars = 40
+    /// Reaching one of these before a scroll area means the element is not
+    /// inside one in this window.
+    static let boundaries: Set<String> = ["AXWindow", "AXSheet", "AXApplication", "AXWebArea",
+                                          "AXMenu", "AXMenuBar", "AXPopover"]
+
+    /// Only the element, an up/down direction (absent means down, as the
+    /// scroll branch reads it) and a whole page count 1...10.
+    static func parametersAllowed(_ action: [String: Any]) -> Bool {
+        guard action["name"] as? String == "scroll", Set(action.keys).isSubset(of: keys),
+              action["element_index"] != nil else { return false }
+        if let raw = action["direction"] {
+            guard let direction = raw as? String, direction == "up" || direction == "down" else { return false }
+        }
+        if let raw = action["pages"] {
+            guard let number = raw as? NSNumber, CFGetTypeID(number) == CFNumberGetTypeID(),
+                  !CFNumberIsFloatType(unsafeBitCast(number, to: CFNumber.self)),
+                  number.doubleValue >= 1, number.doubleValue <= 10 else { return false }
+        }
+        return true
+    }
+
+    /// The first scroll area at or above `element`, every step owned and
+    /// readable, no cycle, no boundary crossed, within the step budget.
+    static func area<Node>(from element: Node, read: (Node) -> ScopedScrollNodeRead<Node>?,
+                           same: (Node, Node) -> Bool) -> Node? {
+        var node = element
+        var seen: [Node] = []
+        while seen.count < maxAncestors {
+            guard !seen.contains(where: { same($0, node) }), let step = read(node),
+                  step.owned, !step.role.isEmpty, !boundaries.contains(step.role) else { return nil }
+            if step.role == "AXScrollArea" { return node }
+            seen.append(node)
+            guard let parent = step.parent else { return nil }
+            node = parent
+        }
+        return nil
+    }
+
+    /// Every scroll bar of the area well formed; exactly one vertical, and
+    /// that one enabled, writable and at a value in 0...1.
+    static func bar<Node>(_ reads: [ScopedScrollBarRead<Node>]) -> Node? {
+        guard reads.count <= maxScrollBars,
+              reads.allSatisfy({ $0.owned && $0.parentIsArea &&
+                  ($0.orientation == "AXVerticalOrientation" || $0.orientation == "AXHorizontalOrientation") })
+        else { return nil }
+        let vertical = reads.filter { $0.orientation == "AXVerticalOrientation" }
+        guard vertical.count == 1, let bar = vertical.first, bar.enabled == true, bar.settable,
+              let value = bar.value, value.isFinite, value >= 0, value <= 1 else { return nil }
+        return bar.node
+    }
+
+    /// The area's direct children, at most `maxChildren`: every role readable
+    /// (one unreadable refuses all), only `AXScrollBar` children read further
+    /// and judged by `bar`. The node returned is the one `bar` proved.
+    static func scan<Node>(_ kids: [Node], role: (Node) -> String?,
+                           read: (Node) -> ScopedScrollBarRead<Node>) -> Node? {
+        guard kids.count <= maxChildren else { return nil }
+        var reads: [ScopedScrollBarRead<Node>] = []
+        for kid in kids {
+            guard let kidRole = role(kid) else { return nil }
+            guard kidRole == "AXScrollBar" else { continue }
+            reads.append(read(kid))
+        }
+        return bar(reads)
+    }
+
+    /// The final-write rule: the bar proved again just before the write must
+    /// be the very bar the earlier proof returned; nothing else is written.
+    static func sameBar<Node>(proved: Node, again: Node?, same: (Node, Node) -> Bool) -> Bool {
+        guard let again else { return false }
+        return same(proved, again)
+    }
+}
+// END WindowScopedNativeScroll
+
+/// Why a bar proof ended early, so a stop is never reported as a scope limit.
+/// Stop first: callerGone is the session's cancelled(), which includes it.
+func windowScopeScrollStop() -> String? {
+    abortState.isStopped ? "aborted_by_user" : NativeApproval.callerGone() ? "client_disconnected" : nil
+}
+
+/// The vertical bar a window-scoped native scroll may write, or nil.
+func windowScopeNativeScrollBar(_ element:AXUIElement,window:AXUIElement,pid:pid_t) -> AXUIElement? {
+    guard pid>0 else { return nil }
+    func owned(_ node:AXUIElement) -> Bool {
+        var owner:pid_t=0
+        return AXUIElementGetPid(node,&owner) == .success && owner==pid
+    }
+    func node(_ raw:CFTypeRef?) -> AXUIElement? {
+        guard let raw,CFGetTypeID(raw)==AXUIElementGetTypeID() else { return nil }
+        return (raw as! AXUIElement)
+    }
+    func role(_ node:AXUIElement) -> String? {
+        // Stop or a gone caller ends the walk and the scan: an unreadable
+        // role refuses all (area/scan), so no further AX reads follow.
+        guard !abortState.isStopped,!NativeApproval.callerGone() else { return nil }
+        guard let raw=attr(node,kAXRoleAttribute as String),CFGetTypeID(raw)==CFStringGetTypeID() else { return nil }
+        return raw as? String
+    }
+    guard let area=WindowScopedNativeScroll.area(from:element,read:{ here in
+              role(here).map { ScopedScrollNodeRead(role:$0,owned:owned(here),parent:node(attr(here,kAXParentAttribute as String))) }
+          },same:{ CFEqual($0,$1) }),
+          let areaWindow=node(attr(area,kAXWindowAttribute as String)),CFEqual(areaWindow,window),
+          (try? documentValidateElement(area,window:window)) != nil,
+          let kids=comboBoxChildren(area,WindowScopedNativeScroll.maxChildren) else { return nil }
+    let found=WindowScopedNativeScroll.scan(kids,role:{ role($0) },read:{ kid in
+        var settable=DarwinBoolean(false)
+        let writable=AXUIElementIsAttributeSettable(kid,kAXValueAttribute as CFString,&settable) == .success && settable.boolValue
+        let value=attr(kid,kAXValueAttribute as String).flatMap { raw -> Double? in
+            CFGetTypeID(raw)==CFNumberGetTypeID() ? (raw as? NSNumber)?.doubleValue : nil
+        }
+        let enabled=attr(kid,kAXEnabledAttribute as String).flatMap { raw -> Bool? in
+            CFGetTypeID(raw)==CFBooleanGetTypeID() ? (raw as? Bool) : nil
+        }
+        return ScopedScrollBarRead(node:kid,owned:owned(kid),
+                                   parentIsArea:node(attr(kid,kAXParentAttribute as String)).map { CFEqual($0,area) } ?? false,
+                                   orientation:attr(kid,kAXOrientationAttribute as String) as? String,
+                                   enabled:enabled,settable:writable,value:value)
+    })
+    guard let bar=found,
+          (try? documentValidateElement(bar,window:window)) != nil else { return nil }
+    // A scroll bar named directly must be that bar, not the area's other one.
+    if role(element)=="AXScrollBar" && !CFEqual(element,bar) { return nil }
+    return bar
+}
+
+/// act()'s recheck for a window-scoped native scroll, after the preflight's
+/// window listing and right before the scroll branch: the same process
+/// instance, the pinned window listed exactly once, no sheet or modal, the
+/// element still in it, and the bar proved again. `proved` gets that bar, the
+/// only one windowScopeNativeScrollWrite may write.
+func windowScopeNativeScrollRecheck(_ element:AXUIElement,_ action:[String:Any],_ scope:ParallelWindowScope,
+                                    proved:inout AXUIElement?) -> String? {
+    proved=nil
+    guard WindowScopedNativeScroll.parametersAllowed(action) else { return "window_scope_requires_app" }
+    guard nativeProcessStartIdentity(scope.pid)==scope.start else { return "window_scope_changed" }
+    var diagnostic=WindowListingDiagnostic()
+    let windows=realWindows(of:AXUIElementCreateApplication(scope.pid),diagnostic:&diagnostic)
+    let matches=windows.filter { nativeWindowID($0)==scope.id }
+    guard diagnostic.status=="ok",matches.count==1,CFEqual(matches[0],scope.window) else { return "window_scope_lost" }
+    if windows.contains(where: {
+        (attr($0,kAXModalAttribute as String) as? Bool)==true ||
+        !(attr($0,"AXSheets") as? [AXUIElement] ?? []).isEmpty
+    }) { return "window_scope_requires_app" }
+    guard (try? documentValidateElement(element,window:scope.window)) != nil else { return "window_scope_changed" }
+    guard let bar=windowScopeNativeScrollBar(element,window:scope.window,pid:scope.pid) else {
+        return windowScopeScrollStop() ?? "window_scope_requires_app"
+    }
+    proved=bar
+    return nil
+}
+
+/// act()'s single write for a window-scoped native scroll. It writes only the
+/// bar the recheck proved, never a bar found by the legacy `scrollBar(near:)`
+/// search or any other lookup. Just before the write: the same process
+/// instance, the element still in the pinned window, and the bar proved again
+/// and equal to `bar`; anything else refuses with nothing sent.
+func windowScopeNativeScrollWrite(_ obsID:String,_ element:AXUIElement,_ action:[String:Any],
+                                  _ scope:ParallelWindowScope,bar:AXUIElement) -> [String:Any] {
+    guard WindowScopedNativeScroll.parametersAllowed(action),
+          let direction=(action["direction"] ?? "down") as? String,direction=="up" || direction=="down",
+          let pages=(action["pages"] ?? NSNumber(value:1)) as? NSNumber else { return parallelRefusal("window_scope_requires_app") }
+    if abortState.isStopped {
+        return ["type":"error","error":"aborted_by_user","effect":"not_started","detail":"사용자가 중단했습니다"]
+    }
+    guard nativeProcessStartIdentity(scope.pid)==scope.start,
+          (try? documentValidateElement(element,window:scope.window)) != nil,
+          WindowScopedNativeScroll.sameBar(proved:bar,
+                                           again:windowScopeNativeScrollBar(element,window:scope.window,pid:scope.pid),
+                                           same:{ CFEqual($0,$1) }) else { return parallelRefusal(windowScopeScrollStop() ?? "window_scope_changed") }
+    guard let raw=attr(bar,kAXValueAttribute as String),CFGetTypeID(raw)==CFNumberGetTypeID(),
+          let current=(raw as? NSNumber)?.doubleValue,current.isFinite,current>=0,current<=1 else {
+        return parallelRefusal(windowScopeScrollStop() ?? "window_scope_changed")
+    }
+    let step=0.1*pages.doubleValue*(direction=="up" ? -1:1)
+    let wanted=min(1.0,max(0.0,current+step))
+    // Last guard, after every AX read and right before the only write: stop
+    // or a gone caller (the bar proof above may have ended on either) sends
+    // nothing.
+    if let stop=windowScopeScrollStop() { return parallelRefusal(stop) }
+    let scrolled=AXUIElementSetAttributeValue(bar,kAXValueAttribute as CFString,wanted as CFTypeRef)
+    guard scrolled == .success else {
+        // A setter can take effect before its reply times out.
+        return ["type":"error","error":"action_failed","effect":"unknown",
+                "detail":"스크롤에 실패했습니다 (\(scrolled.rawValue))"]
+    }
+    return ["type":"acted","action":"scroll","obs_id":obsID,"note":"not verified — observe again"]
+}
+
 final class ParallelSession {
     private var targets=HaejoScopeLease()
     private var scope:ParallelWindowScope?
@@ -584,4 +828,349 @@ func parallelTabSelect(_ request:[String:Any]) -> [String:Any] {
     refusal["effect"]=attempts.contains { $0["result"] as? String=="not_selected" } ? "unknown" : "not_started"
     refusal["attempts"]=attempts
     return refusal.merging(extra) { current,_ in current }
+}
+
+// MARK: - Live tab continuity (read-only, `--live-tab-watch`)
+//
+// One question, asked twice: is the person still looking at the same Safari
+// tab and document they were looking at when the check began? The guard runs
+// only inside an authenticated launcher connection (HaejoHelper.swift,
+// serveLauncher) and answers with single bytes; nothing it reads leaves this
+// process, is logged or is written anywhere.
+
+// BEGIN LiveTabIdentity
+// Pure and standard-library only, so a test can compile this section alone
+// with synthetic nodes. `same` is the identity test for a node (CFEqual for
+// AXUIElement in the helper).
+
+/// The whole wire: one ASCII byte each way.
+enum LiveTabByte {
+    static let begin: UInt8 = 0x42        // 'B' launcher -> helper, before any probing
+    static let ready: UInt8 = 0x52        // 'R' baseline captured
+    static let check: UInt8 = 0x43        // 'C' launcher -> helper, one recheck
+    static let same: UInt8 = 0x59         // 'Y'
+    static let changed: UInt8 = 0x4E      // 'N'
+    static let unverifiable: UInt8 = 0x55 // 'U'
+}
+
+enum LiveTabVerdict: Equatable {
+    case same, changed, unverifiable
+    var byte: UInt8 {
+        switch self {
+        case .same: return LiveTabByte.same
+        case .changed: return LiveTabByte.changed
+        case .unverifiable: return LiveTabByte.unverifiable
+        }
+    }
+}
+
+struct LiveTabRequest: Equatable {
+    let bundle: String
+    let pid: Int32
+    let windowID: UInt32
+}
+
+/// A tab button as the scan saw it; `selected` nil when its state was not
+/// stated. No title is ever part of this.
+struct LiveTabButton<Node> {
+    let node: Node
+    let selected: Bool?
+}
+
+/// What one bounded walk of the window's chrome found. `complete` is false
+/// when any budget ran out or any read failed: an incomplete walk proves
+/// neither "one page" nor "no tab bar".
+struct LiveTabScan<Node> {
+    var complete: Bool
+    var webAreas: [Node]
+    var tabBars: [[LiveTabButton<Node>]]
+}
+
+enum LiveTabStrip<Node> {
+    /// A complete walk found no tab bar: a true single page.
+    case single
+    case tabs(selected: Node, index: Int, count: Int)
+}
+
+struct LiveTabPage<Node> {
+    let processStart: Double
+    let windowID: UInt32
+    let window: Node
+    let webArea: Node
+    /// Full document URL, fragment included; helper memory only.
+    let url: String
+    let strip: LiveTabStrip<Node>
+}
+
+enum LiveTabRead<Node> {
+    case page(LiveTabPage<Node>)
+    /// Provably not the original target any more (process ended or replaced,
+    /// another app or window in front, window gone).
+    case moved
+    /// Could not be read well enough to say anything.
+    case unreadable
+}
+
+enum LiveTabIdentity {
+    static let flag = "--live-tab-watch"
+    static let bundles: Set<String> = ["com.apple.Safari", "com.apple.SafariTechnologyPreview"]
+    static let beginTimeout: Double = 3
+    static let absoluteDeadline: Double = 100
+    static let maxTabs = 256
+    static let maxURLBytes = 8192
+
+    /// `--live-tab-watch <bundle> <pid> <windowID>`, flag exactly once and
+    /// last (exact suffix, nothing after the window id), canonical positive
+    /// decimals only (no sign, no leading zero).
+    static func parse(_ argv: [String]) -> LiveTabRequest? {
+        guard argv.filter({ $0 == flag }).count == 1,
+              let i = argv.firstIndex(of: flag), argv.count == i + 4,
+              bundles.contains(argv[i + 1]),
+              let pid = decimal(argv[i + 2], max: UInt64(Int32.max)),
+              let window = decimal(argv[i + 3], max: UInt64(UInt32.max)) else { return nil }
+        return LiveTabRequest(bundle: argv[i + 1], pid: Int32(pid), windowID: UInt32(window))
+    }
+
+    static func decimal(_ text: String, max: UInt64) -> UInt64? {
+        let bytes = Array(text.utf8)
+        guard !bytes.isEmpty, bytes.count <= 10, bytes[0] != 0x30,
+              bytes.allSatisfy({ $0 >= 0x30 && $0 <= 0x39 }) else { return nil }
+        var value: UInt64 = 0
+        for b in bytes { value = value * 10 + UInt64(b - 0x30) }
+        return value >= 1 && value <= max ? value : nil
+    }
+
+    /// A page address we can compare: http(s) or file, bounded, no whitespace
+    /// or controls. Kept whole — fragments are not ignored.
+    static func url(_ raw: String?) -> String? {
+        guard let raw, !raw.isEmpty, raw.utf8.count <= maxURLBytes,
+              !raw.unicodeScalars.contains(where: { $0.value <= 0x20 || $0.value == 0x7F }) else { return nil }
+        let lower = raw.lowercased()
+        guard ["http://", "https://", "file://"].contains(where: { lower.hasPrefix($0) && lower.count > $0.count })
+        else { return nil }
+        return raw
+    }
+
+    /// Exactly one tab bar with one, unambiguous selected tab; no tab bar at
+    /// all only after a complete walk. Anything else is nil (unreadable).
+    static func strip<Node>(_ bars: [[LiveTabButton<Node>]], complete: Bool,
+                            same: (Node, Node) -> Bool) -> LiveTabStrip<Node>? {
+        guard complete else { return nil }
+        if bars.isEmpty { return .single }
+        guard bars.count == 1, let bar = bars.first, !bar.isEmpty, bar.count <= maxTabs,
+              bar.allSatisfy({ $0.selected != nil }) else { return nil }
+        let chosen = bar.indices.filter { bar[$0].selected == true }
+        guard chosen.count == 1 else { return nil }
+        for a in bar.indices { for b in bar.indices where b > a { if same(bar[a].node, bar[b].node) { return nil } } }
+        return .tabs(selected: bar[chosen[0]].node, index: chosen[0], count: bar.count)
+    }
+
+    /// Assemble one read from verified process/window facts plus a scan.
+    /// Missing or ambiguous page facts make the read unreadable.
+    static func read<Node>(processStart: Double?, windowID: UInt32, window: Node,
+                           scan: LiveTabScan<Node>, rawURL: String?,
+                           same: (Node, Node) -> Bool) -> LiveTabRead<Node> {
+        guard let processStart, processStart.isFinite, processStart > 0, windowID != 0,
+              scan.complete, scan.webAreas.count == 1,
+              let address = url(rawURL),
+              let tabs = strip(scan.tabBars, complete: scan.complete, same: same) else { return .unreadable }
+        return .page(LiveTabPage(processStart: processStart, windowID: windowID, window: window,
+                                 webArea: scan.webAreas[0], url: address, strip: tabs))
+    }
+
+    /// One read against the baseline.
+    ///  - N: anything provably different (process, window, URL, selected tab,
+    ///    tab position/count, tab bar appearing or disappearing).
+    ///  - Y: everything equal AND the same web-area identity.
+    ///  - U: unreadable, or equal facts with a different web area (a reload,
+    ///    or a single page whose identity cannot be confirmed).
+    static func compare<Node>(_ base: LiveTabPage<Node>, _ now: LiveTabRead<Node>,
+                              same: (Node, Node) -> Bool) -> LiveTabVerdict {
+        let page: LiveTabPage<Node>
+        switch now {
+        case .unreadable: return .unverifiable
+        case .moved: return .changed
+        case .page(let p): page = p
+        }
+        guard page.processStart == base.processStart, page.windowID == base.windowID,
+              same(page.window, base.window), page.url == base.url else { return .changed }
+        switch (base.strip, page.strip) {
+        case (.single, .single):
+            break
+        case let (.tabs(s0, i0, c0), .tabs(s1, i1, c1)):
+            guard same(s0, s1), i0 == i1, c0 == c1 else { return .changed }
+        default:
+            return .changed
+        }
+        return same(page.webArea, base.webArea) ? .same : .unverifiable
+    }
+
+    /// Two consecutive reads that agree completely, or no baseline.
+    static func baseline<Node>(_ first: LiveTabRead<Node>, _ second: LiveTabRead<Node>,
+                               same: (Node, Node) -> Bool) -> LiveTabPage<Node>? {
+        guard case .page(let page) = first, compare(page, second, same: same) == .same else { return nil }
+        return page
+    }
+
+    /// The one recheck: two reads, each held to the baseline. Any provable
+    /// change wins; Y only when both reads say Y.
+    static func verdict<Node>(_ base: LiveTabPage<Node>, _ first: LiveTabRead<Node>,
+                              _ second: LiveTabRead<Node>, same: (Node, Node) -> Bool) -> LiveTabVerdict {
+        let a = compare(base, first, same: same), b = compare(base, second, same: same)
+        if a == .changed || b == .changed { return .changed }
+        return a == .same && b == .same ? .same : .unverifiable
+    }
+}
+// END LiveTabIdentity
+
+/// Bounded, read-only reads of the target window for the tab guard. Reads
+/// no titles, descriptions or text values; never descends into page content.
+struct LiveTabProbe {
+    let request: LiveTabRequest
+    static let readBudget: Double = 1.5
+    static let maxNodes = 800
+    static let maxDepth = 16
+    static let maxChildren = 256
+    static let maxWebAreas = 4
+
+    private static func now() -> Double { ProcessInfo.processInfo.systemUptime }
+
+    private static func copy(_ node: AXUIElement, _ name: String, until: Double) -> (AXError, CFTypeRef?) {
+        let left = until - now()
+        guard left > 0 else { return (.cannotComplete, nil) }
+        _ = AXUIElementSetMessagingTimeout(node, Float(min(0.25, left)))
+        var value: CFTypeRef?
+        let error = AXUIElementCopyAttributeValue(node, name as CFString, &value)
+        return (error, value)
+    }
+
+    /// ok=true with nil means "has none"; ok=false means a failed read.
+    private static func text(_ node: AXUIElement, _ name: String, until: Double) -> (ok: Bool, value: String?) {
+        let (error, value) = copy(node, name, until: until)
+        switch error {
+        case .success:
+            guard let value else { return (true, nil) }
+            guard CFGetTypeID(value) == CFStringGetTypeID() else { return (false, nil) }
+            return (true, value as? String)
+        case .noValue, .attributeUnsupported: return (true, nil)
+        default: return (false, nil)
+        }
+    }
+
+    private static func children(_ node: AXUIElement, until: Double) -> [AXUIElement]? {
+        let (error, value) = copy(node, kAXChildrenAttribute as String, until: until)
+        switch error {
+        case .success:
+            guard let value else { return [] }
+            guard CFGetTypeID(value) == CFArrayGetTypeID(), let list = value as? [AnyObject],
+                  list.count <= maxChildren,
+                  list.allSatisfy({ CFGetTypeID($0) == AXUIElementGetTypeID() }) else { return nil }
+            return list.map { $0 as! AXUIElement }
+        case .noValue, .attributeUnsupported: return []
+        default: return nil
+        }
+    }
+
+    /// Breadth-first over the window's chrome. Web areas are collected, not
+    /// entered; a "TabBar?" group yields its direct tab buttons, whose state
+    /// comes from the identifier only (no title, no value).
+    static func scan(_ window: AXUIElement, until: Double) -> LiveTabScan<AXUIElement> {
+        var result = LiveTabScan<AXUIElement>(complete: false, webAreas: [], tabBars: [])
+        var queue: [(AXUIElement, Int)] = [(window, 0)]
+        var head = 0
+        while head < queue.count {
+            guard now() < until, head < maxNodes else { return result }
+            let (node, depth) = queue[head]; head += 1
+            let role = text(node, kAXRoleAttribute as String, until: until)
+            guard role.ok else { return result }
+            if role.value == "AXWebArea" {
+                result.webAreas.append(node)
+                if result.webAreas.count > maxWebAreas { return result }
+                continue
+            }
+            let identifier = text(node, kAXIdentifierAttribute as String, until: until)
+            guard identifier.ok, let kids = children(node, until: until) else { return result }
+            if identifier.value?.hasPrefix("TabBar?") == true {
+                var buttons: [LiveTabButton<AXUIElement>] = []
+                for kid in kids {
+                    let kidRole = text(kid, kAXRoleAttribute as String, until: until)
+                    let kidID = text(kid, kAXIdentifierAttribute as String, until: until)
+                    guard kidRole.ok, kidID.ok else { return result }
+                    guard kidRole.value == "AXRadioButton", let id = kidID.value, id.hasPrefix("TabBarTab") else { continue }
+                    let selected: Bool? = id.contains("isActive=true") ? true : (id.contains("isActive=false") ? false : nil)
+                    buttons.append(LiveTabButton(node: kid, selected: selected))
+                }
+                result.tabBars.append(buttons)
+                continue
+            }
+            if kids.isEmpty { continue }
+            guard depth < maxDepth, queue.count + kids.count <= maxNodes * 4 else { return result }
+            for kid in kids { queue.append((kid, depth + 1)) }
+        }
+        result.complete = true
+        return result
+    }
+
+    private enum ServerWindow { case ok, gone, unknown }
+
+    /// The window server still has this id as the target's on-screen
+    /// layer-0 window (ids and flags only).
+    private func serverWindow() -> ServerWindow {
+        guard let entries = CGWindowListCopyWindowInfo([.optionIncludingWindow], request.windowID)
+                as? [[String: Any]] else { return .unknown }
+        guard let entry = entries.first(where: {
+            ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value == request.windowID
+        }) else { return .gone }
+        guard (entry[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == request.pid,
+              (entry[kCGWindowLayer as String] as? NSNumber)?.intValue == 0,
+              (entry[kCGWindowIsOnscreen as String] as? Bool) == true else { return .gone }
+        return .ok
+    }
+
+    /// nil when the target is the regular frontmost app with the exact bundle.
+    private func front() -> LiveTabRead<AXUIElement>? {
+        guard let app = NSRunningApplication(processIdentifier: request.pid), !app.isTerminated else { return .moved }
+        guard app.bundleIdentifier == request.bundle, app.activationPolicy == .regular else { return .moved }
+        guard let pid = nativeFrontmostProcessPID() else { return .unreadable }
+        return pid == request.pid ? nil : .moved
+    }
+
+    func read() -> LiveTabRead<AXUIElement> {
+        let until = Self.now() + Self.readBudget
+        let pid = request.pid
+        guard let start = nativeProcessStartIdentity(pid) else {
+            return nativeProcessInstanceEnded(pid, expectedStart: nil) ? .moved : .unreadable
+        }
+        if let early = front() { return early }
+        switch serverWindow() {
+        case .ok: break
+        case .gone: return .moved
+        case .unknown: return .unreadable
+        }
+        let app = AXUIElementCreateApplication(pid)
+        let (error, raw) = Self.copy(app, kAXFocusedWindowAttribute as String, until: until)
+        guard error == .success, let raw, CFGetTypeID(raw) == AXUIElementGetTypeID() else { return .unreadable }
+        let window = raw as! AXUIElement
+        guard Self.text(window, kAXRoleAttribute as String, until: until).value == kAXWindowRole as String
+        else { return .unreadable }
+        _ = AXUIElementSetMessagingTimeout(window, Float(max(0.01, min(0.25, until - Self.now()))))
+        guard let id = nativeWindowID(window) else { return .unreadable }
+        guard id == request.windowID else { return .moved }
+        let scan = Self.scan(window, until: until)
+        var rawURL: String?
+        if scan.complete, scan.webAreas.count == 1 {
+            let (urlError, value) = Self.copy(scan.webAreas[0], "AXURL", until: until)
+            if urlError == .success, let value {
+                if CFGetTypeID(value) == CFURLGetTypeID() { rawURL = (value as! CFURL as URL).absoluteString }
+                else if CFGetTypeID(value) == CFStringGetTypeID() { rawURL = value as? String }
+            }
+        }
+        // The person may have switched during the walk: hold the read to the
+        // same process, front app and window after it, inside the budget.
+        guard Self.now() < until, nativeProcessStartIdentity(pid) == start else { return .unreadable }
+        if let late = front() { return late }
+        guard serverWindow() == .ok else { return .unreadable }
+        return LiveTabIdentity.read(processStart: start, windowID: id, window: window, scan: scan,
+                                    rawURL: rawURL, same: { CFEqual($0, $1) })
+    }
 }

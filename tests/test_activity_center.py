@@ -98,6 +98,147 @@ print("task-groups-pass")
             self.assertEqual(0,result.returncode,result.stderr)
             self.assertIn('task-groups-pass',result.stdout)
 
+    def test_live_held_and_stopped_are_neither_completed_nor_failed(self):
+        with tempfile.TemporaryDirectory() as folder:
+            folder=Path(folder); product=folder/'Haejo'; logs=product/'Logs'; logs.mkdir(parents=True)
+            def write(index, command, exit_code=0, failed_read=False, **result):
+                rows=[dict(schema=1,event='command_start',command=command,at=f'2026-12-21T01:{index:02d}:00.000000+00:00',elapsed_ms=0)]
+                if failed_read:
+                    rows += [dict(schema=1,event='access_start',operation='observe',target='com.apple.Safari',elapsed_ms=5),
+                             dict(schema=1,event='access_end',operation='observe',type='error',elapsed_ms=9)]
+                rows += [dict(schema=1,event='task_result',target='com.apple.Safari',stage='live',**result),
+                         dict(schema=1,event='command_end',exit_code=exit_code,elapsed_ms=10)]
+                (logs/(f'haejo-20261221T01{index:02d}00000000Z-'+format(index,'x')*32+'.jsonl')).write_text(''.join(json.dumps(r)+'\n' for r in rows))
+            write(1,'live',failed_read=True,status='held',error='needs_clarification')
+            write(2,'live',status='stopped')
+            write(3,'live',status='held',error='Weird <b>spoken</b> text')    # malformed code: never shown
+            write(4,'live',status='done')                                       # legacy Live record
+            write(5,'run',failed_read=True,status='held')                       # not Live: keeps its old meaning
+            write(6,'live',1,status='held',error='dispatch_unknown')            # nonzero stays a failure
+            write(7,'live',status='HELD')
+            write(8,'run',1,status='failed',error='target_changed')
+            write(9,'live',status=['held'])
+            source=(ROOT/'setup/ActivityCenter.swift').read_text().replace('private ', '')
+            (folder/'ActivityCenter.swift').write_text(source)
+            (folder/'main.swift').write_text(r'''
+import AppKit
+let app=NSApplication.shared; app.setActivationPolicy(.prohibited)
+let root=URL(fileURLWithPath:CommandLine.arguments[1])
+let store=ActivityStore(root:root)
+let groups=try! store.groups()
+assert(groups.count==9, "\(groups.count)")
+func g(_ c:Character)->ActivityGroup { groups.first{$0.records[0].url.lastPathComponent.hasSuffix(String(repeating:c,count:32)+".jsonl")}! }
+let held=g("1"), stopped=g("2"), odd=g("3"), legacy=g("4"), other=g("5"), broke=g("6"), upper=g("7"), plain=g("8"), listed=g("9")
+assert(held.status=="보류" && !held.failed && held.complete && held.settledWithoutAction, held.status)
+assert(held.title=="Haejo Live 요청")
+assert(held.records[0].errorMessage==activityLiveHolds["needs_clarification"])
+assert(held.records[0].steps[0].outcome=="실패", "a hold is not a successful retry")
+assert(stopped.status=="중단" && !stopped.failed && stopped.complete && stopped.settledWithoutAction)
+assert(stopped.records[0].errorMessage=="요청을 멈췄어요.")
+assert(odd.status=="보류" && odd.records[0].errorMessage=="요청을 보류했어요. 다시 말씀해 주세요.")
+assert(activityLiveMessage("scroll_area_hidden",outcome:"held")==activityLiveHolds["scroll_incomplete"])
+assert(activityLiveMessage("user_stop",outcome:"stopped")=="말씀하신 대로 멈췄어요.")
+for (_, text) in activityLiveHolds.merging(activityLiveStops,uniquingKeysWith:{a,_ in a}) { assert(!text.contains("오류") && !text.contains("실패"), text) }
+assert(legacy.status=="완료" && legacy.records[0].errorMessage==nil && !legacy.settledWithoutAction)
+assert(other.status=="완료" && other.records[0].steps[0].outcome=="다시 확인" && !other.settledWithoutAction)
+assert(broke.status=="실패" && broke.failed && broke.records[0].errorMessage==activityLiveFailures["dispatch_unknown"])
+assert(upper.status=="완료" && listed.status=="완료" && listed.records[0].resultStatus=="")
+assert(plain.status=="실패" && plain.records[0].errorMessage=="누르려던 항목이 도중에 바뀌어 멈췄어요.")
+let center=ActivityCenter(store:store,refreshAutomatically:false)
+try! center.snapshot(to:root.appendingPathComponent("snapshot"))
+assert(center.filtered.count==9)
+for (i, r) in center.filtered.enumerated() {
+  let cell=center.tableView(center.table,viewFor:nil,row:i) as! NSTableCellView
+  let mark=cell.subviews.compactMap{$0 as? NSTextField}.first{$0.stringValue==r.status}!
+  if r.settledWithoutAction { assert(mark.textColor == .secondaryLabelColor, r.status) }
+  if r.status=="완료" { assert(mark.textColor == .systemGreen) }
+  if r.failed { assert(mark.textColor == .systemRed) }
+}
+assert(center.summary.stringValue.contains("실패 2개"), center.summary.stringValue)
+func texts(_ group:ActivityGroup) -> [NSTextField] { center.showDetail(group); return center.detail.arrangedSubviews.compactMap{$0 as? NSTextField} }
+let heldTexts=texts(held)
+assert(heldTexts.contains{$0.stringValue=="Safari · 보류"})
+let reason=heldTexts.first{$0.stringValue==activityLiveHolds["needs_clarification"]}!
+assert(reason.textColor == .secondaryLabelColor)
+assert(!heldTexts.contains{$0.stringValue.contains("오류 코드") || $0.stringValue.contains("needs_clarification")})
+let oddTexts=texts(odd).map{$0.stringValue}
+assert(!oddTexts.contains{$0.contains("Weird") || $0.contains("<b>") || $0.contains("오류 코드")}, "\(oddTexts)")
+assert(texts(broke).contains{$0.stringValue==activityLiveFailures["dispatch_unknown"]})
+center.filter.selectedSegment=1;center.applyFilter()
+assert(Set(center.filtered.map{$0.key})==Set([broke.key,plain.key]))
+print("live-outcomes-pass")
+''')
+            binary=folder/'check'
+            built=subprocess.run(['swiftc','ActivityCenter.swift','main.swift','-o',str(binary)],cwd=folder,capture_output=True,text=True,timeout=120)
+            self.assertEqual(0,built.returncode,built.stderr)
+            result=subprocess.run([str(binary),str(product)],capture_output=True,text=True,timeout=30)
+            self.assertEqual(0,result.returncode,result.stderr)
+            self.assertIn('live-outcomes-pass',result.stdout)
+
+    def test_live_review_is_a_neutral_agent_review_never_done_sent_or_refused(self):
+        with tempfile.TemporaryDirectory() as folder:
+            folder=Path(folder); product=folder/'Haejo'; logs=product/'Logs'; logs.mkdir(parents=True)
+            def write(index, command, exit_code=0, failed_read=False, **result):
+                rows=[dict(schema=1,event='command_start',command=command,at=f'2026-12-21T02:{index:02d}:00.000000+00:00',elapsed_ms=0)]
+                if failed_read:
+                    rows += [dict(schema=1,event='access_start',operation='observe',target='com.apple.Safari',elapsed_ms=5),
+                             dict(schema=1,event='access_end',operation='observe',type='error',elapsed_ms=9)]
+                rows += [dict(schema=1,event='task_result',target='com.apple.Safari',**result),
+                         dict(schema=1,event='command_end',exit_code=exit_code,elapsed_ms=10)]
+                (logs/(f'haejo-20261221T02{index:02d}00000000Z-'+format(index,'x')*32+'.jsonl')).write_text(''.join(json.dumps(r)+'\n' for r in rows))
+            write(1,'live',failed_read=True,status='review',stage='live')               # the hand-off
+            write(2,'live',status='review',stage='dispatch')                            # wrong stage: not a review
+            write(3,'live',status='review',stage='live',error='agent_review')           # carries a code: not a review
+            write(4,'run',status='review',stage='live')                                 # not Live
+            write(5,'live',1,status='review',stage='live')                              # nonzero stays a failure
+            write(6,'live',status='REVIEW',stage='live')
+            write(7,'live',status='review')                                             # no stage
+            write(8,'live',status='review',stage=['live'])
+            source=(ROOT/'setup/ActivityCenter.swift').read_text().replace('private ', '')
+            (folder/'ActivityCenter.swift').write_text(source)
+            (folder/'main.swift').write_text(r'''
+import AppKit
+let app=NSApplication.shared; app.setActivationPolicy(.prohibited)
+let root=URL(fileURLWithPath:CommandLine.arguments[1])
+let store=ActivityStore(root:root)
+let groups=try! store.groups()
+assert(groups.count==8, "\(groups.count)")
+func g(_ c:Character)->ActivityGroup { groups.first{$0.records[0].url.lastPathComponent.hasSuffix(String(repeating:c,count:32)+".jsonl")}! }
+let review=g("1")
+assert(activityLiveReviewStatus=="에이전트 검토")
+assert(review.status=="에이전트 검토" && !review.failed && review.complete && review.settledWithoutAction, review.status)
+assert(review.records[0].liveOutcome=="review" && review.records[0].resultStatus=="review")
+assert(review.records[0].errorMessage==activityLiveReviewMessage)
+for word in ["완료","보냈","전송","실패","거절","거부","보류","오류"] { assert(!activityLiveReviewMessage.contains(word), word) }
+assert(review.records[0].steps[0].outcome=="실패", "a review is not a successful retry")
+for c in ["2","3","4","6","7","8"] as [Character] {
+  let other=g(c)
+  assert(other.records[0].liveOutcome==nil && other.status != "에이전트 검토" && !other.settledWithoutAction, "\(c) \(other.status)")
+  assert(other.records[0].errorMessage != activityLiveReviewMessage)
+}
+assert(g("5").status=="실패" && g("5").failed)
+let center=ActivityCenter(store:store,refreshAutomatically:false)
+for (i, r) in center.filtered.enumerated() where r.key==review.key {
+  let cell=center.tableView(center.table,viewFor:nil,row:i) as! NSTableCellView
+  let mark=cell.subviews.compactMap{$0 as? NSTextField}.first{$0.stringValue=="에이전트 검토"}!
+  assert(mark.textColor == .secondaryLabelColor)
+}
+center.showDetail(review)
+let shown=center.detail.arrangedSubviews.compactMap{$0 as? NSTextField}
+assert(shown.contains{$0.stringValue=="Safari · 에이전트 검토"}, "\(shown.map{$0.stringValue})")
+assert(shown.first{$0.stringValue==activityLiveReviewMessage}!.textColor == .secondaryLabelColor)
+assert(!shown.contains{$0.stringValue.contains("오류 코드") || $0.stringValue.contains("agent_review") || $0.stringValue == "완료"})
+center.filter.selectedSegment=1;center.applyFilter()
+assert(!center.filtered.contains{$0.key==review.key}, "a review is not a failure")
+print("live-review-pass")
+''')
+            binary=folder/'check'
+            built=subprocess.run(['swiftc','ActivityCenter.swift','main.swift','-o',str(binary)],cwd=folder,capture_output=True,text=True,timeout=120)
+            self.assertEqual(0,built.returncode,built.stderr)
+            result=subprocess.run([str(binary),str(product)],capture_output=True,text=True,timeout=30)
+            self.assertEqual(0,result.returncode,result.stderr)
+            self.assertIn('live-review-pass',result.stdout)
+
     def test_native_reader_filters_settings_and_private_deletion(self):
         with tempfile.TemporaryDirectory() as folder:
             folder=Path(folder); product=folder/'Haejo'; logs=product/'Logs'; logs.mkdir(parents=True)

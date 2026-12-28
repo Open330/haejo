@@ -30,6 +30,80 @@ class KeychainErrorMappingTests(unittest.TestCase):
             self.assertEqual(reason, recovery(code)['reason'])
 
 
+class DoctorKeychainLineTests(unittest.TestCase):
+    """doctor --check over ssh: the session's own lock flag is not the desktop's."""
+    SSH = {'SSH_CONNECTION': '10.0.0.2 50000 10.0.0.1 22', 'SSH_TTY': '/dev/ttys009'}
+
+    def check(self, state, env):
+        from haejo.credential_diagnostics import keychain_check
+        return keychain_check(state, environ=env)
+
+    def test_ssh_shell_reports_session_limit_not_locked(self):
+        check, line = self.check({'available': False, 'gui_session': False, 'unlocked': False}, self.SSH)
+        self.assertEqual('outside_screen_session', check['status'])
+        self.assertTrue(check['remote'])
+        self.assertFalse(check['available'])
+        self.assertIn('SSH', line)
+        self.assertIn('알 수 없어요', line)
+        self.assertIn('Mac에서 연 터미널', line)
+        self.assertNotIn('잠겨 있어요', line)
+        self.assertNotIn('unlock-keychain', line)
+
+    def test_real_lock_in_screen_session_is_still_reported_locked(self):
+        check, line = self.check({'available': False, 'gui_session': True, 'unlocked': False}, {})
+        self.assertEqual('locked', check['status'])
+        self.assertIn('잠겨 있어요', line)
+
+    def test_ssh_does_not_hide_a_lock_seen_from_the_screen_session(self):
+        # A tmux server started on the desktop keeps graphic access when attached over ssh.
+        check, _ = self.check({'available': False, 'gui_session': True, 'unlocked': False}, self.SSH)
+        self.assertEqual('locked', check['status'])
+
+    def test_usable_keychain_over_ssh_stays_available(self):
+        check, line = self.check({'available': True, 'gui_session': False, 'unlocked': True}, self.SSH)
+        self.assertEqual('available', check['status'])
+        self.assertTrue(line.startswith('✓'))
+
+    def test_unreadable_state_is_unknown_not_locked(self):
+        check, line = self.check(None, self.SSH)
+        self.assertEqual('unknown', check['status'])
+        self.assertIsNone(check['available'])
+        self.assertNotIn('잠겨', line)
+
+    def test_runtime_hint_outside_screen_session_gives_no_unlock_command(self):
+        hint = recovery('keychain_session_unavailable')['hint']
+        self.assertNotIn('unlock-keychain', hint)
+        self.assertIn('Mac에서 연 터미널', hint)
+
+    def test_doctor_over_ssh_keeps_exit_status_and_never_reads_items(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from haejo import onboard
+        checks = [onboard.Check('accessibility', True, 'Accessibility', '', '')]
+        helper = {'built': True, 'trusted': True, 'channel': 'launcher', 'name': 'Haejo Helper'}
+        workspace = SimpleNamespace(runningApplications=lambda: [SimpleNamespace(activationPolicy=lambda: 0)])
+        appkit = SimpleNamespace(NSWorkspace=SimpleNamespace(sharedWorkspace=lambda: workspace))
+        lines = []
+        state = {'available': False, 'gui_session': False, 'unlocked': False}
+        with patch.object(onboard, 'check_all', return_value=checks), \
+             patch.object(onboard, 'helper_status', return_value=helper), \
+             patch.object(onboard, 'run_helper_onboarding', return_value=True), \
+             patch('haejo.session.lock_state', return_value={'locked': False}), \
+             patch('haejo.credential_vault.keychain_state', return_value=state), \
+             patch('haejo.credential_vault.KeychainVault', side_effect=AssertionError('item read')), \
+             patch('sys.platform', 'darwin'), \
+             patch.dict('os.environ', self.SSH), \
+             patch.dict('sys.modules', {'AppKit': appkit}):
+            report = onboard.status()
+            ok = onboard.run(interactive=False, narrate=lines.append)
+        self.assertTrue(report['ok'])
+        self.assertTrue(ok)
+        self.assertEqual('outside_screen_session', report['checks']['keychain']['status'])
+        text = '\n'.join(lines)
+        self.assertNotIn('unlock-keychain', text)
+        self.assertNotIn('키체인이 잠긴', text)
+
+
 class _FakeSecurity:
     """SessionGetInfo / SecKeychain* stand-ins; writes through ctypes byref."""
     def __init__(self, attributes, flags):
