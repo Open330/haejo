@@ -78,3 +78,34 @@ assert.deepEqual(checkPage('#noop', 1), ['1페이지', '1페이지'])
 assert.deepEqual(checkPage('#rollback', 1), ['2페이지', '1페이지'])
 assert.deepEqual(checkPage('#duplicate', 1), ['2페이지', '2페이지', '2페이지'])
 console.log('Requested text fixture checks passed')
+
+const installCover = require('./cover')
+for (const changeText of [false, true]) {
+  const status = {}, shields = [], timers = []
+  const section = {scrollTop:0, addEventListener(name, handler) {
+    assert.equal(name, 'scroll')
+    this.scroll = handler
+  }}
+  const nodes = {section, header:{append() {}}, '#bottom': {
+    getBoundingClientRect: () => ({left:4, top:8, width:80, height:30})
+  }}
+  installCover({
+    querySelector: key => nodes[key],
+    createElement: tag => tag === 'output' ? status : {style:{}},
+    body: {append: shield => shields.push(shield)}
+  }, (fn, ms) => { assert.equal(ms, 3000); timers.push(fn) }, changeText)
+  section.scroll()
+  assert.equal(timers.length, 0)
+  section.scrollTop = 600
+  section.scroll()
+  section.scroll()
+  assert.equal(status.value, changeText ? 'cover' : 'ready')
+  assert.equal(timers.length, 1)
+  assert.equal(shields.length, 0)
+  timers[0]()
+  assert.equal(status.value, 'blocked')
+  assert.equal(shields.length, 1)
+  assert.equal(shields[0].style.top, '8px')
+  assert.equal(shields[0].style.width, '80px')
+}
+console.log('Cover-only and visible-change controls passed')
