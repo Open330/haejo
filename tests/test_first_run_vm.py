@@ -4,6 +4,7 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('first_run_vm', ROOT / 'setup/first_run_vm/check.py')
@@ -127,6 +128,30 @@ class FirstRunVMTests(unittest.TestCase):
         result = subprocess.run(['swiftc', '-typecheck', str(ROOT / 'setup/first_run_vm/ocr.swift')],
                                 capture_output=True, text=True, timeout=120)
         self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_every_command_is_refused_outside_a_vm(self):
+        self.vm.ssh_base = ['/bin/sh', '-c']   # this machine in place of the VM
+        real = check.run
+        for present, expected in (('0', 'REFUSED: not a VM\n'), ('1', 'ran\n')):
+            def fake(args, **kw):
+                self.assertIn('/usr/sbin/sysctl -n kern.hv_vmm_present', args[-1])
+                return real([*args[:-1], args[-1].replace('/usr/sbin/sysctl -n kern.hv_vmm_present', f'echo {present}')], **kw)
+            with mock.patch.object(check, 'run', fake):
+                result = self.vm.sh('echo ran', check=False)
+            self.assertEqual(expected, result.stdout)
+            self.assertEqual(present == '0', result.returncode != 0)
+
+    def test_security_section_is_scrolled_to_when_the_pane_opens_at_its_top(self):
+        top = [line('Privacy & Security', 560, 700), line('Privacy & Security', 940, 150)]
+        there = top + [line('Allow applications from', 940, 800)]
+        screens, sent = [top, top, there], []
+        self.vm.screen = lambda label: (screens.pop(0), Path('shot.png'))
+        self.vm._vncdo = lambda *c, **kw: sent.append(c)
+        with mock.patch.object(check.time, 'sleep'):
+            hits, _, _ = self.vm.security_section('privacy-security')
+        self.assertEqual('Allow applications from', hits[0]['text'])
+        self.assertEqual(2, len(sent))
+        self.assertEqual(('move', 1240, 665), sent[0][:3])   # over the pane, not the sidebar
 
 
 if __name__ == '__main__':

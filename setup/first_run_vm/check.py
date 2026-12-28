@@ -141,6 +141,11 @@ def run(args, **kw):
     return subprocess.run(args, capture_output=True, text=True, **kw)
 
 
+# Every command below runs behind this line: it resets permissions and changes
+# system policy, which must never happen on a person's own Mac.
+VM_ONLY = '[ "$(/usr/sbin/sysctl -n kern.hv_vmm_present)" = 1 ] || { echo "REFUSED: not a VM"; exit 1; }; '
+
+
 class VM:
     installed = '/Applications/Haejo.app'
     app_list = False   # set once 27.3's app-control pane was seen
@@ -230,7 +235,7 @@ expect eof
         raise Failed('ssh into the VM failed')
 
     def sh(self, command, check=True, timeout=120):
-        result = run(self.ssh_base + [command], timeout=timeout)
+        result = run(self.ssh_base + [VM_ONLY + command], timeout=timeout)
         if check and result.returncode:
             raise Failed(f'{command!r} failed: {result.stdout[-300:]}{result.stderr[-300:]}')
         return result
@@ -350,13 +355,32 @@ expect eof
                                'error': str(error)[:500]})
             raise
 
+    def security_section(self, label, timeout=40):
+        """Wait for "Allow applications from". macOS 27.3 ignores the ?Security
+        anchor and opens the pane at its top, so scroll down to the section."""
+        deadline = time.monotonic() + timeout
+        while True:
+            lines, path = self.screen(label)
+            if self.find(lines, PASSWORD_PROMPT):   # it can come late here too
+                self.answer_password(label)
+                continue
+            hits = self.find(lines, r'Allow applications from')
+            if hits:
+                return hits, lines, path
+            if time.monotonic() > deadline:
+                raise Failed(f'the Security section is not on screen ({path.name})')
+            title = self.find(lines, r'^Privacy & Security$', exact=True)
+            if title:   # the pane's own title is the rightmost one; the sidebar has the same words
+                pane = max(title, key=lambda l: l['x'])
+                self._vncdo('move', pane['cx'] + 200, pane['cy'] + 500, *(['click', 5] * 6))
+            time.sleep(1.5)
+
     def gatekeeper_default(self):
         """The image ships with Gatekeeper off; a Mac ships with App Store and
         identified developers. Turning it on from the CLI leaves App Store only."""
         self.sh(f'echo {PASSWORD} | sudo -S spctl --global-enable')
-        # The ?Security anchor scrolls the pane to "Allow applications from".
         self.sh('open "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Security"')
-        allow, lines, path = self.wait_for(r'Allow applications from', 'privacy-security', timeout=90)
+        allow, lines, path = self.security_section('privacy-security', timeout=90)
         if self.find(lines, r'App Store (&|and) Known Developers'):
             return {'already': True}
         value = [l for l in self.find(lines, r'^App Store$', exact=True) if abs(l['cy'] - allow[0]['cy']) < 30]
@@ -377,7 +401,7 @@ expect eof
                 time.sleep(1)
             # Read the setting back from a freshly opened Security section.
             self.sh('open "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Security"')
-            _, lines, path = self.wait_for(r'Allow applications from', f'policy-check-{attempt}', timeout=30)
+            _, lines, path = self.security_section(f'policy-check-{attempt}', timeout=30)
             if any(re.search(r'Known Developers', t) for t in row_value(lines)):
                 break
             allow = self.find(lines, r'Allow applications from')
