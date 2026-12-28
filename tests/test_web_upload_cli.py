@@ -101,6 +101,186 @@ class WebUploadCLIDiagnosticTests(unittest.TestCase):
         self.assertIn('Do not resend', result['next'])
 
 
+class _Request:
+    def __init__(self, method, url):
+        self.method, self.url = method, url
+
+
+class _Route:
+    def __init__(self, method, url):
+        self.request = _Request(method, url)
+        self.outcome = None
+    def continue_(self):
+        self.outcome = 'continued'
+    def abort(self, reason):
+        self.outcome = ('aborted', reason)
+
+
+class _Socket:
+    def __init__(self, url):
+        self.url, self.closed = url, False
+    def close(self):
+        self.closed = True
+
+
+class SubmitGuardUnitTests(unittest.TestCase):
+    """Dummy inputs and mock routes only; no browser, page or network."""
+    SUBMIT = {'url': 'https://upload.invalid/api/send', 'method': 'POST'}
+
+    def guard(self):
+        return web_upload_cli.SubmitGuard(dict(self.SUBMIT))
+
+    def test_redaction_keeps_only_origin_and_path(self):
+        redact = web_upload_cli._redact_location
+        cases = {
+            'https://user:hunter2@upload.invalid:8443/a/b?token=SECRET#frag-SECRET': 'https://upload.invalid:8443/a/b',
+            'http://UPLOAD.invalid/x?q=1': 'http://upload.invalid/x',
+            'wss://socket.invalid/live?session=SECRET': 'wss://socket.invalid/live',
+            'http://[::1]:9/p#SECRET': 'http://[::1]:9/p',
+            'data:text/plain;base64,U0VDUkVU': 'data:',
+            'blob:https://upload.invalid/uuid-SECRET': 'blob:',
+            'javascript:alert(SECRET)': 'javascript:',
+            'http://upload.invalid:99999/p': 'unknown:',
+            '': 'unknown:',
+            None: 'unknown:',
+        }
+        for url, expected in cases.items():
+            with self.subTest(url=url):
+                self.assertEqual(expected, redact(url))
+                self.assertNotIn('SECRET', redact(url)); self.assertNotIn('hunter2', redact(url))
+        self.assertEqual(len('https://upload.invalid') + 256,
+                         len(redact('https://upload.invalid/' + 'p' * 1000)))
+
+    def test_read_requests_and_the_registered_submit_continue(self):
+        guard = self.guard()
+        routes = [_Route(m, 'https://other.invalid/x?y=1') for m in ('GET', 'HEAD', 'OPTIONS')]
+        routes += [_Route('POST', 'https://UPLOAD.invalid:443/api/send'), _Route('POST', 'https://upload.invalid/api/send')]
+        for route in routes:
+            guard.route(route)
+        self.assertEqual(['continued'] * 5, [r.outcome for r in routes])
+        self.assertEqual(2, guard.submitted); self.assertEqual([], guard.blocked)
+
+    def test_refused_branches_abort_and_log_only_redacted_location(self):
+        guard = self.guard()
+        refused = [('POST', 'https://upload.invalid/api/other?k=SECRET'),
+                   ('PUT', 'https://upload.invalid/api/send'),
+                   ('DELETE', 'https://upload.invalid/api/send'),
+                   ('PATCH', 'https://elsewhere.invalid/api/send#SECRET'),
+                   ('POST', 'https://user:SECRET@upload.invalid/api/send'),
+                   ('POST', 'data:text/plain,SECRET')]
+        routes = [_Route(m, u) for m, u in refused]
+        for route in routes:
+            guard.route(route)
+        self.assertTrue(all(r.outcome == ('aborted', 'blockedbyclient') for r in routes))
+        self.assertEqual(0, guard.submitted)
+        self.assertEqual(['https://upload.invalid/api/other', 'https://upload.invalid/api/send',
+                          'https://upload.invalid/api/send', 'https://elsewhere.invalid/api/send',
+                          'https://upload.invalid/api/send', 'data:'], [b['url'] for b in guard.blocked])
+        self.assertNotIn('SECRET', json.dumps(guard.blocked))
+
+    def test_websocket_is_closed_without_connecting_and_logged_redacted(self):
+        guard, socket = self.guard(), _Socket('wss://socket.invalid/live?session=SECRET')
+        guard.socket(socket)
+        self.assertTrue(socket.closed)
+        self.assertEqual([{'method': 'WEBSOCKET', 'url': 'wss://socket.invalid/live'}], guard.blocked)
+
+    def test_install_requires_websocket_routing(self):
+        class OldContext:
+            def __init__(self): self.routes = []
+            def route(self, *args): self.routes.append(args)
+        old = OldContext()
+        with self.assertRaises(ConfigurationRefused) as raised:
+            self.guard().install(old)
+        self.assertEqual('submit_guard_requires_websocket_routing', str(raised.exception))
+        self.assertEqual([], old.routes, 'nothing is half-installed')
+        class Context(OldContext):
+            def route_web_socket(self, *args): self.routes.append(('ws',) + args)
+        current, guard = Context(), self.guard()
+        guard.install(current)
+        self.assertEqual([('**/*', guard.route), ('ws', '**/*', guard.socket)], current.routes)
+
+    def test_report_without_blocked_requests_is_unchanged(self):
+        output = {'ok': True, 'confirmed_receipts': 1}
+        self.assertEqual({'ok': True, 'confirmed_receipts': 1}, self.guard().report(dict(output)))
+
+    def test_blocked_request_after_confirmed_delivery_is_not_success(self):
+        guard = self.guard()
+        guard.route(_Route('POST', 'https://upload.invalid/api/send'))
+        guard.route(_Route('POST', 'https://upload.invalid/leak?x=SECRET'))
+        output = guard.report({'ok': True, 'confirmed_receipts': 1})
+        self.assertFalse(output['ok']); self.assertEqual('unregistered_request_blocked', output['error'])
+        self.assertEqual(1, output['confirmed_receipts']); self.assertEqual(1, output['registered_submits'])
+        self.assertIn('Do not resend', output['next']); self.assertIn('delivered', output['next'])
+        self.assertNotIn('SECRET', json.dumps(output))
+
+    def test_blocked_request_without_delivery_keeps_reconcile_advice(self):
+        guard = self.guard()
+        guard.socket(_Socket('ws://socket.invalid/'))
+        output = guard.report({'ok': False, 'next': web_upload_cli._RECONCILE_UPLOAD})
+        self.assertIn('blocked it in the browser', output['next'])
+        self.assertTrue(output['next'].endswith(web_upload_cli._RECONCILE_UPLOAD))
+        self.assertNotIn('error', output)
+
+    def test_execute_refuses_before_navigation_when_guard_cannot_install(self):
+        class Page:
+            class context:
+                route = staticmethod(lambda *a: None)
+        class Browser:
+            visited = []
+            def __init__(self): self._page = Page()
+            def goto(self, url): self.visited.append(url)
+            def close(self): pass
+        registration = web_upload_cli.Registration(
+            'owned', 'https://upload.invalid/', BrowserUploadScope('https://upload.invalid', Selector(title='a'),
+                Selector(title='a'), (BrowserUploadFile('a.txt', b'dummy', 'text/plain'),)),
+            {'request_id': 'r', 'inbox_url': 'https://upload.invalid/inbox/r', 'headers': {},
+             'submit': dict(self.SUBMIT)}, {}, Selector(title='Send'), 1.0)
+        with patch('haejo.browser.BrowserDriver', Browser):
+            with self.assertRaises(ConfigurationRefused) as raised:
+                web_upload_cli.execute(registration, confirm=lambda review: self.fail('no approval prompt'))
+        self.assertEqual('submit_guard_requires_websocket_routing', str(raised.exception))
+        self.assertEqual([], Browser.visited)
+
+
+class SubmitRegistrationUnitTests(unittest.TestCase):
+    """Configuration checks with dummy files; runs without Playwright."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(); self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        attachment = self.root / 'dummy.txt'; attachment.write_bytes(b'dummy')
+        self.config = {'version': 1, 'url': 'https://upload.invalid/', 'scopes': {'owned': {
+            'opener': {'title': 'attachments'}, 'chooser': {'title': 'attachments'},
+            'files': [{'path': str(attachment), 'filename': 'dummy.txt', 'mime_type': 'text/plain'}],
+            'receipt': {'account': 'a', 'recipient': 'r', 'text': 't', 'request_id': 'id',
+                'request_control': {'role': 'button', 'title': 'Send'}, 'request_attribute': 'data-request',
+                'fields': {n: {'title': n} for n in ('account', 'recipient', 'body')},
+                'inbox_url': 'https://upload.invalid/inbox/id', 'headers': {}, 'timeout_seconds': 1}}}}
+
+    def load(self, submit):
+        self.config['scopes']['owned']['receipt']['submit'] = submit
+        path = self.root / 'registration.json'
+        path.unlink(missing_ok=True)
+        path.write_text(json.dumps(self.config)); path.chmod(0o600)
+        return load_registration(path, 'owned')
+
+    def test_submit_is_canonicalized(self):
+        registration = self.load({'url': 'HTTPS://UPLOAD.invalid:443/send', 'method': 'PUT'})
+        self.assertEqual({'url': 'https://upload.invalid/send', 'method': 'PUT'}, registration.receipt['submit'])
+
+    def test_invalid_submit_is_refused(self):
+        for submit in ({'url': 'https://upload.invalid/send', 'method': 'GET'},
+                       {'url': 'https://upload.invalid/send', 'method': 'post'},
+                       {'url': 'https://upload.invalid/send#x', 'method': 'POST'},
+                       {'url': 'https://user:pw@upload.invalid/send', 'method': 'POST'},
+                       {'url': 'ftp://upload.invalid/send', 'method': 'POST'},
+                       {'url': 'https://upload.invalid/send'},
+                       {'url': 'https://upload.invalid/send', 'method': 'POST', 'extra': 1},
+                       ['https://upload.invalid/send', 'POST'], None):
+            with self.subTest(submit=submit), self.assertRaises(ConfigurationRefused):
+                self.load(submit)
+
+
 @unittest.skipUnless(importlib.util.find_spec('playwright'), 'optional Playwright required')
 class WebUploadCLITests(unittest.TestCase):
     def setUp(self):
@@ -176,6 +356,69 @@ class WebUploadCLITests(unittest.TestCase):
         self.assertEqual(result,json.loads(report.read_text()))
         self.assertEqual(0o600,report.stat().st_mode & 0o777)
         self.assertEqual(self.fixture.attachment_payload,self.fixture.messages[self.fixture.request_id]['attachments'])
+
+    def register_submit(self, path='/send', method='POST'):
+        self.config['scopes']['owned']['receipt']['submit'] = {'url': self.fixture.origin + path, 'method': method}
+        self.write_config()
+
+    def serve_page_sending_to(self, path):
+        handler = self.fixture.server.RequestHandlerClass
+        original = handler.reply
+        def reply(h, code, value, content_type='application/json'):
+            if content_type == 'text/html':
+                value = value.replace("fetch('/send'", f"fetch('{path}'")
+            return original(h, code, value, content_type)
+        handler.reply = reply
+        self.addCleanup(setattr, handler, 'reply', original)
+
+    def test_registered_submit_destination_delivers_once_and_is_reviewed(self):
+        self.register_submit()
+        reviews = []
+        real = web_upload_cli.execute
+        def spy(registration, *, confirm, **kwargs):
+            return real(registration, confirm=lambda review: reviews.append(review) or confirm(review), **kwargs)
+        with patch.object(web_upload_cli, 'execute', spy):
+            code, result = self.run_cli('--yes')
+        self.assertEqual(0, code, result)
+        self.assertEqual(1, result['confirmed_receipts']); self.assertEqual(1, self.fixture.posts)
+        self.assertNotIn('blocked_requests', result)
+        self.assertEqual({'url': self.fixture.origin + '/send', 'method': 'POST'}, reviews[0]['submit'])
+
+    def test_changed_same_origin_submit_path_is_blocked_before_transmit(self):
+        self.register_submit()
+        self.serve_page_sending_to('/send-elsewhere')
+        code, result = self.run_cli('--yes')
+        self.assertEqual(1, code)
+        self.assertEqual(0, self.fixture.posts, 'an unregistered destination must receive nothing')
+        self.assertEqual([{'method': 'POST', 'url': self.fixture.origin + '/send-elsewhere'}], result['blocked_requests'])
+        self.assertEqual(0, result['registered_submits'])
+        self.assertIn('blocked it in the browser', result['next']); self.assertIn('Do not resend', result['next'])
+
+    def test_changed_submit_method_is_blocked(self):
+        self.register_submit(method='PUT')
+        code, result = self.run_cli('--yes')
+        self.assertEqual(1, code); self.assertEqual(0, self.fixture.posts)
+        self.assertEqual('POST', result['blocked_requests'][0]['method'])
+
+    def test_unregistered_submit_keeps_previous_after_the_fact_check(self):
+        self.serve_page_sending_to('/send-elsewhere')
+        code, result = self.run_cli('--yes')
+        self.assertEqual(1, code); self.assertEqual(1, self.fixture.posts)
+        self.assertNotIn('blocked_requests', result)
+        self.assertEqual(web_upload_cli._RECONCILE_UPLOAD, result['next'])
+
+    def test_invalid_submit_destination_refuses_before_browser(self):
+        for submit in ({'url': self.fixture.origin + '/send', 'method': 'GET'},
+                       {'url': self.fixture.origin + '/send#x', 'method': 'POST'},
+                       {'url': self.fixture.origin + '/send'},
+                       {'url': self.fixture.origin + '/send', 'method': 'POST', 'extra': 1}):
+            with self.subTest(submit=submit):
+                self.config['scopes']['owned']['receipt']['submit'] = submit
+                self.write_config()
+                with patch('haejo.browser.BrowserDriver', side_effect=AssertionError('no browser')):
+                    code, result = self.run_cli('--yes')
+                self.assertEqual(1, code); self.assertEqual('web_upload_refused', result['error'])
+        self.assertEqual(0, self.fixture.posts)
 
     def test_equivalent_loopback_urls_deliver_exactly_once(self):
         # Both navigation and the authenticated inbox use their canonical URL.
