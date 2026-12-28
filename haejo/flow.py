@@ -846,10 +846,27 @@ class Capture:
         if self.field is None:
             return None
         if self.many:
-            found = self.field.resolve_all(tree)
-            found = found[-self.limit:] if self.tail else found[:self.limit]
-            vals = [self._one(tree, i) for i in found]
-            vals = [v for v in vals if v]
+            # `limit` counts answers, not matches. Calendar repeats an event as
+            # two more texts inside it: they used up the limit, so eight events
+            # were answered as four, and a holiday's icon read as an event.
+            lines = tree.splitlines()
+            at = {}
+            for n, line in enumerate(lines):
+                if _NODE_LINE.match(line):
+                    at.setdefault(int(line.split(None, 1)[0]), n)
+            vals, end = [], 0          # `end`: past the last answer's own subtree
+            for start in (at[i] for i in self.field.resolve_all(tree)):
+                if start < end:
+                    continue
+                base, value, n = len(lines[start]) - len(lines[start].lstrip()), None, start
+                while n < len(lines) and (n == start or not lines[n].strip()
+                                          or len(lines[n]) - len(lines[n].lstrip()) > base):
+                    value = value or Selector._attr(lines[n], self.attribute)
+                    n += 1
+                if value:
+                    vals.append(value)
+                    end = n
+            vals = vals[-self.limit:] if self.tail else vals[:self.limit]
             return vals if (vals or self.empty_ok) else None
         try:
             idx, _ = self.field.resolve(tree)

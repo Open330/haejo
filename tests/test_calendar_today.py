@@ -43,6 +43,9 @@ def tree(korean, view, today_events=(), present=True):
                 out += [f'            {n} StaticText  Value: {event} 시작',
                         f'              {n + 1} StaticText  Value: {event}']
                 n += 2
+                if '하루 종일' in event:
+                    out.append(f'              {n} Image  Description: Holiday')
+                    n += 1
     out.append(f'      {n} Button  Title: 오늘, Identifier: today-button')
     return '\n'.join(out)
 
@@ -74,7 +77,8 @@ class CalendarTodayTests(unittest.TestCase):
     def test_every_view_in_both_languages_read_only_today(self):
         for korean in (True, False):
             for view in VIEWS:
-                for events in (('점심. 정오', '치과. 오후 3시'), ()):
+                for events in (('점심. 정오', '치과. 오후 3시'), ('새해. 하루 종일', '치과. 오후 3시'),
+                               tuple(f'일정 {n}. 오후' for n in range(20)), ()):
                     with self.subTest(korean=korean, view=view, events=events):
                         result, app = self.run_on(tree(korean, view, events))
                         self.assertTrue(result.ok, result.log)

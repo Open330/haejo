@@ -259,7 +259,7 @@ def calendar_today() -> Flow:
     def read(today: Selector, names: list, role: str, intent: str, skip: Postcondition) -> Step:
         return Step("read", today, intent_text=intent, safety=LOOK, skip_if=skip,
                     postcondition=Postcondition(field=today, contains="List"),
-                    captures=[Capture(name="오늘 일정", many=True, limit=12, empty_ok=True,
+                    captures=[Capture(name="오늘 일정", many=True, limit=50, empty_ok=True,
                                       field=Selector(role=role, ancestor=names, in_focused_window=True),
                                       attribute="Description")])
 
