@@ -60,11 +60,12 @@ final class CommandPanel: NSPanel {
         reset("대상 앱을 앞에 두세요. 클릭과 입력은 확인을 눌러야 실행됩니다.")
     }
 
-    private func tell(_ message: String) {
+    private func tell(_ message: String, announce: Bool = true) {
         status.stringValue = message
         status.setAccessibilityValue(message)
         DirectTrace(id: session.generation, phase: "status").log("revision=\(revision) value_changed")
         NSAccessibility.post(element: status, notification: .valueChanged)
+        guard announce else { return }
         NSAccessibility.post(element: panel, notification: .announcementRequested,
             userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.high.rawValue])
     }
@@ -313,6 +314,13 @@ final class CommandPanel: NSPanel {
         }
     }
 
+    private func showProgress(_ progress: DirectReadback.Progress, pid: pid_t) {
+        guard !Task.isCancelled, progress.isCurrent(revision: revision, checkingResult: session.checkingResult),
+              NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return }
+        // Do not queue an interim high-priority announcement behind a later stop.
+        tell("입력값이 일치했습니다. 변경이 유지되는지 확인 중입니다.", announce: false)
+    }
+
     private func verify(_ target: DirectAX, value: String, trace: DirectTrace) {
         let version = revision
         let enabled = DirectOptions.current.enabled
@@ -321,11 +329,14 @@ final class CommandPanel: NSPanel {
         worker = Task {
             let check = Task.detached {
                 var readback = DirectReadback(requireStableTail: enabled)
-                for delay in [80, 160, 320, 500] {
+                for delay in DirectReadback.delays {
                     try await Task.sleep(for: .milliseconds(delay))
                     let exact = try target.verifyValue(value)
                     trace.log("readback=\(exact)")
                     if readback.observe(exact) { return true }
+                    if let progress = readback.takeProgress(revision: version) {
+                        await self.showProgress(progress, pid: target.pid)
+                    }
                 }
                 return readback.confirmedAtEnd
             }
