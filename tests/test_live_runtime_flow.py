@@ -122,7 +122,8 @@ class FlowCardTests(FlowHarness):
         driver = self.driver()
         s = self.session(driver, flow_directory=absent)
         self.assertTrue(s._handle(req('final', PHRASE)))
-        self.assertEqual((s.outcome), ('held', 'needs_clarification'))
+        # The saved names were looked up (none): the flow name is said as unknown.
+        self.assertEqual((s.outcome), ('held', 'unknown_flow'))
         self.assertFalse(os.path.exists(os.path.dirname(absent)))
         self.assertEqual(driver.calls, [])
 

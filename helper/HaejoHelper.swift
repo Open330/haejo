@@ -3765,6 +3765,20 @@ func act(_ obsID: String, _ target: String, _ action: [String: Any],
         }
     }
 
+    // A window-scoped scroll outside a page: proved again after the
+    // preflight's window listing, then written to that very proved bar and
+    // nothing else (ParallelWindows.swift, windowScopeNativeScrollRecheck and
+    // windowScopeNativeScrollWrite). It never reaches the legacy scroll
+    // branch's own bar search; page and unscoped scrolls still do.
+    if name == "scroll", let scope = ParallelWindowState.shared.current, let scoped = element(),
+       webAreaAncestor(scoped) == nil {
+        guard scope.pid == p else { return parallelRefusal("window_scope_changed") }
+        var provedBar: AXUIElement? = nil
+        if let problem = windowScopeNativeScrollRecheck(scoped, action, scope, proved: &provedBar) { return parallelRefusal(problem) }
+        guard let provedBar else { return parallelRefusal("window_scope_requires_app") }
+        return windowScopeNativeScrollWrite(obsID, scoped, action, scope, bar: provedBar)
+    }
+
     switch name {
     case "window_input":
         let input: NativeOpaqueWindowInput
@@ -9547,6 +9561,9 @@ let rendezvousDeadline: TimeInterval = 20
         note("haejo-helper: 런처에 연결하지 못했습니다")
         exit(4)
     }
+    // Haejo Live tab continuity: a read-only one-shot on this authenticated
+    // connection, never a normal session (ParallelWindows.swift).
+    if CommandLine.arguments.contains(LiveTabIdentity.flag) { liveTabWatch(conn) }
     // Fresh state for the one connection we serve, and the abort is part of
     // that state: it holds for the rest of the run the user stopped, and a NEW
     // launcher run — a new person, a new intention — starts clean. That is the
@@ -9581,6 +9598,84 @@ let rendezvousDeadline: TimeInterval = 20
     // LaunchServices there is no parent whose death would have said so.
     close(conn)
     exit(0)
+}
+
+enum LiveTabWireEvent: Equatable { case byte(UInt8), eof, timeout, failed }
+
+/// One byte from the guard's socket, or why not, by a monotonic deadline.
+/// `until == nil` only peeks at what is already waiting.
+@Sendable func liveTabReceive(_ fd: Int32, until: Double?) -> LiveTabWireEvent {
+    while true {
+        var ms: Int32 = 0
+        if let until {
+            let left = until - ProcessInfo.processInfo.systemUptime
+            guard left > 0 else { return .timeout }
+            ms = Int32(min(left * 1000 + 1, 60_000))
+        }
+        var entry = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+        let ready = poll(&entry, 1, ms)
+        if ready < 0 { if errno == EINTR { continue }; return .failed }
+        if ready == 0 { if until == nil { return .timeout }; continue }
+        if entry.revents & Int16(POLLNVAL) != 0 { return .failed }
+        var byte: UInt8 = 0
+        let n = read(fd, &byte, 1)
+        if n == 1 { return .byte(byte) }
+        if n == 0 { return .eof }
+        if errno == EINTR { continue }
+        return .failed
+    }
+}
+
+@Sendable func liveTabSend(_ fd: Int32, _ byte: UInt8) -> Bool {
+    var value = byte
+    while true {
+        let n = write(fd, &value, 1)
+        if n == 1 { return true }
+        if n < 0 && errno == EINTR { continue }
+        return false
+    }
+}
+
+/// `--live-tab-watch`: B -> baseline -> R|U, then C -> recheck -> Y|N|U, once.
+/// Nothing is probed before the B; nothing read is sent, logged or written.
+/// EOF, a wrong byte, or the absolute deadline ends it without a verdict.
+@Sendable func liveTabWatch(_ conn: Int32) -> Never {
+    var on: Int32 = 1
+    _ = setsockopt(conn, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+    let started = ProcessInfo.processInfo.systemUptime
+    let end = started + LiveTabIdentity.absoluteDeadline
+    // Backstop for an AX call that ignores its timeout: the process, and with
+    // it the socket, goes at the absolute deadline whatever is running.
+    DispatchQueue.global().asyncAfter(deadline: .now() + LiveTabIdentity.absoluteDeadline) { _exit(6) }
+    func finish(_ byte: UInt8?, _ code: Int32) -> Never {
+        if let byte { _ = liveTabSend(conn, byte) }
+        close(conn)
+        exit(code)
+    }
+    func live() -> Bool { ProcessInfo.processInfo.systemUptime < end }
+    let same: (AXUIElement, AXUIElement) -> Bool = { CFEqual($0, $1) }
+    guard liveTabReceive(conn, until: min(end, started + LiveTabIdentity.beginTimeout)) == .byte(LiveTabByte.begin)
+    else { finish(nil, 5) }
+    guard let request = LiveTabIdentity.parse(CommandLine.arguments) else { finish(LiveTabByte.unverifiable, 0) }
+    let probe = LiveTabProbe(request: request)
+    let first = probe.read()
+    usleep(120_000)
+    let second = probe.read()
+    guard live() else { finish(nil, 5) }
+    guard let base = LiveTabIdentity.baseline(first, second, same: same) else { finish(LiveTabByte.unverifiable, 0) }
+    // Nothing may arrive before R: a C sent early checked nothing we showed.
+    switch liveTabReceive(conn, until: nil) {
+    case .timeout: break
+    case .byte: finish(LiveTabByte.unverifiable, 5)
+    case .eof, .failed: finish(nil, 5)
+    }
+    guard liveTabSend(conn, LiveTabByte.ready) else { finish(nil, 5) }
+    guard liveTabReceive(conn, until: end) == .byte(LiveTabByte.check) else { finish(nil, 5) }
+    let again = probe.read()
+    usleep(120_000)
+    let last = probe.read()
+    guard live() else { finish(nil, 5) }
+    finish(LiveTabIdentity.verdict(base, again, last, same: same).byte, 0)
 }
 
 /// Write the whole frame: a single write() can be partial, and without the loop

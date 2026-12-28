@@ -198,6 +198,19 @@ enum LiveText {
         return nil
     }
 
+    /// Longest final the agent panel may review instead (same scalar count),
+    /// never sent to the runtime and never cut.
+    static let reviewLimit = 2000
+
+    /// A final past `inputLimit` that is otherwise clean, whole, up to
+    /// `reviewLimit`; nil for anything else (malformed, empty, short or longer).
+    static func reviewInput(_ text: String) -> String? {
+        guard case .failure(.tooLong) = check(text) else { return nil }
+        let cleaned = display(text, limit: Int.max)
+        guard (inputLimit + 1...reviewLimit).contains(cleaned.unicodeScalars.count) else { return nil }
+        return cleaned
+    }
+
     /// Exactly haejo/live_intent.py's _STOP: whole utterances that mean "stop".
     static let stopWords: Set<String> = ["멈춰", "멈춰줘", "멈춰요", "멈춰주세요", "그만", "그만해", "그만해줘", "그만해요",
                                          "그만해주세요", "중지", "중지해", "중지해줘", "정지", "정지해", "정지해줘",
@@ -1162,13 +1175,20 @@ enum LiveNotice: Equatable {
     /// A survey the runtime refused, with its static reason code.
     case surveyHeld(String)
     case target(LiveTargetIssue), speech(String), error(String)
+    /// A general request for the agent: nothing was done on screen, and the
+    /// words may be reviewed in the agent panel. Never a refusal or a result.
+    case agentReview
 
     static let noResend = "Haejo는 자동으로 다시 보내지 않아요."
     static let checkWindow = "이전 요청을 보낸 창을 먼저 확인해 주세요."
     static let repinHint = "작업할 창을 맨 앞에 두고 ‘대상 지정’을 눌러 주세요."
     /// A request the runtime could not read as one action: read-only examples
     /// in the grammar, nothing that changes a value.
-    static let clarify = "무엇을 할지 알아듣지 못했어요. “저장 버튼 어디야?”나 ‘이 화면에 뭐가 있어?’처럼 다시 말해 주세요."
+    /// No blame on speech recognition: the words arrived, they just did not
+    /// name one action Live can do.
+    static let clarify = "어떤 작업인지 하나로 정하지 못해 아무것도 하지 않았어요. “저장 버튼 어디야?”처럼 화면에 보이는 이름으로 물어봐 주세요."
+    /// Live is local only: a refused request went to no agent either.
+    static let noAgent = "에이전트에게도 보내지 않았어요."
     /// Several items of one name, a field or a control: rows for a table,
     /// the survey's numbers for controls (the grammar has no "second 저장").
     static let ambiguousTarget = "같은 이름이 여러 개예요. 줄 번호를 말하거나 ‘버튼에 번호 붙여줘’로 번호를 먼저 붙여 보세요."
@@ -1180,7 +1200,7 @@ enum LiveNotice: Equatable {
         case .surveyMarksEnded: return .neutral
         case .verified, .located, .scrollVerified: return .success
         case .ready, .preparing, .listening, .finalizing, .thinking, .editing, .confirm, .working, .stopped, .needText,
-             .referenceExpired, .held("already_at_top"), .held("already_at_bottom"):
+             .referenceExpired, .held("already_at_top"), .held("already_at_bottom"), .agentReview:
             return .neutral
         default: return .warning
         }
@@ -1258,6 +1278,7 @@ enum LiveNotice: Equatable {
         case .target(let issue): return Self.targetText(issue)
         case .speech(let reason): return Self.speechText(reason)
         case .error(let reason): return Self.reasonText(reason) ?? "요청을 처리하지 못했어요. 다시 말하거나 입력해 주세요."
+        case .agentReview: return "에이전트에게 맡길 요청이에요. 라이브는 화면에서 아무것도 하지 않았어요."
         }
     }
 
@@ -1279,21 +1300,44 @@ enum LiveNotice: Equatable {
     }
 
     static func speechText(_ reason: String) -> String {
+        // Every case says what happened and what to do next. Nothing here
+        // opens Settings or starts listening again; the user presses again.
         switch reason {
-        case "microphone_denied", "microphone_restricted":
-            return "마이크를 쓸 수 없어요. 아래 입력창에 적어서 지시할 수 있어요."
+        // microphone_denied has no retry wording: it also follows an unverified earlier result.
+        case "microphone_denied":
+            return "Haejo의 마이크 사용이 꺼져 있어요. 시스템 설정 > 개인정보 보호 및 보안 > 마이크에서 Haejo를 켜 주세요. 켜기 전에도 아래 입력창은 쓸 수 있어요."
+        case "microphone_restricted":
+            return "이 Mac의 관리 정책으로 마이크가 제한돼 있어 켤 수 없어요. 아래 입력창에 적어서 지시해 주세요."
         case "microphone_usage_description_missing":
-            return "이 빌드에서는 마이크를 쓸 수 없어요. 아래 입력창을 이용해 주세요."
-        case "microphone_unavailable", "audio_interrupted":
-            return "마이크 입력이 끊겼어요. 다시 누르거나 아래에 적어 주세요."
+            return "이 빌드에는 마이크 사용 설명이 없어 마이크를 쓸 수 없어요. 아래 입력창을 이용해 주세요."
+        case "released_during_permission":
+            return "마이크 허용 창이 떠 있는 동안 손을 떼서 이번 말은 듣지 않았어요. 허용했다면 다시 누른 채로 말해 주세요."
+        case "permission_timeout":
+            return "마이크 허용 창의 답을 기다리다 멈췄어요. 창에서 고른 뒤 다시 누른 채로 말해 주세요."
+        case "prepare_timeout":
+            return "받아쓰기 준비가 오래 걸려 멈췄어요. 아무것도 보내지 않았어요. 잠시 뒤 다시 누르거나 아래에 적어 주세요."
+        case "released_early":
+            return "듣기 준비가 끝나기 전에 손을 뗐어요. 듣기 시작한 뒤 말하고 손을 떼 주세요."
+        case "microphone_unavailable":
+            return "마이크 입력 장치를 쓸 수 없어요. 마이크 연결이나 입력 장치를 확인한 뒤 다시 누르거나 아래에 적어 주세요."
+        case "audio_interrupted":
+            return "듣는 중에 오디오 장치가 바뀌어 멈췄어요. 다시 누르거나 아래에 적어 주세요."
+        case "no_audio_input":
+            return "마이크에서 소리가 전혀 들어오지 않았어요. 입력 장치를 확인한 뒤 다시 누르거나 아래에 적어 주세요."
+        case "silent_input":
+            return "마이크 소리가 완전히 무음으로 들어왔어요. 마이크 음소거나 입력 음량을 확인한 뒤 다시 눌러 주세요."
         case "model_unavailable":
-            return "한국어 받아쓰기를 아직 쓸 수 없어요. 아래 입력창에 적어 주세요."
-        case "released_early": return "버튼을 누른 채로 말한 뒤 손을 떼 주세요."
-        case "no_speech": return "말소리를 듣지 못했어요. 다시 눌러 말해 주세요."
+            return "이 Mac에 한국어 받아쓰기가 준비돼 있지 않아요. 아래 입력창에 적어 주세요."
+        case "no_speech": return "말소리를 알아듣지 못했어요. 다시 눌러 말하거나 아래에 적어 주세요."
         case "unfinalized_speech":
             return "말을 끝까지 알아듣지 못해 아무것도 보내지 않았어요. 다시 눌러 말하거나 적어 주세요."
-        case "timeout", "too_long", "overflow": return "말이 길어 멈췄어요. 짧게 나눠 말해 주세요."
-        default: return "받아쓰기를 하지 못했어요. 아래 입력창에 적어 주세요."
+        case "timeout":
+            return "말을 마무리하는 데 오래 걸려 아무것도 보내지 않았어요. 다시 눌러 말하거나 아래에 적어 주세요."
+        case "too_long": return "너무 오래 눌러 멈췄어요. 아무것도 보내지 않았어요. 짧게 나눠 말해 주세요."
+        case "overflow": return "받아쓴 말이 너무 길어 멈췄어요. 짧게 나눠 말해 주세요."
+        case "analyzer_failed":
+            return "받아쓰기 중에 문제가 생겨 아무것도 보내지 않았어요. 다시 누르거나 아래 입력창에 적어 주세요."
+        default: return "받아쓰기를 하지 못했어요. 다시 누르거나 아래 입력창에 적어 주세요."
         }
     }
 
@@ -1347,8 +1391,15 @@ enum LiveNotice: Equatable {
             return "창 내용을 모두 읽지 못해 아무것도 바꾸지 않았어요."
         case "target_changed", "window_scope_unavailable":
             return "대상 창이나 칸이 바뀌어 멈췄어요. 화면을 확인하고 다시 말해 주세요."
-        case "unsupported_intent", "unknown_flow", "undo_unsupported", "flow_unsupported", "live_unsupported":
-            return "지원하지 않는 요청이에요. 금액 바꾸기나 위치 찾기를 말해 주세요."
+        // Understood but outside local Live: say so plainly, never "misheard".
+        case "unsupported_intent":
+            return "이 작업은 로컬 라이브에서 지원하지 않아 실행하지 않았어요. " + noAgent
+        case "unknown_flow":
+            return "말한 이름과 정확히 같은 저장된 Flow가 하나로 정해지지 않아 실행하지 않았어요. "
+                + "저장한 Flow 이름을 그대로 말해 주세요. " + noAgent
+        case "undo_unsupported": return "되돌리기는 로컬 라이브에서 지원하지 않아 실행하지 않았어요. " + noAgent
+        case "flow_unsupported": return "이 Flow는 로컬 라이브에서 실행할 수 없어 실행하지 않았어요. " + noAgent
+        case "live_unsupported": return "이 창은 로컬 라이브에서 지원하지 않아 아무것도 하지 않았어요. " + noAgent
         case "submit_forbidden", "conflicting_submit":
             return "제출은 확인 카드의 버튼으로만 할 수 있어요. 금액과 제출을 따로 말해 주세요."
         case "submit_not_supported":
@@ -1658,6 +1709,84 @@ struct LiveTimings: Equatable {
     /// directive, an early microphone failure, a takeover, editing) is shown.
     var unresolvedNotice: LiveNotice? { unresolved }
     private var reference: LocateReference?
+    /// The exact final of this directive: recorded right before it is handed
+    /// to the runtime (a synchronous reply may end the directive inside that
+    /// call), or kept here whole when it is only for agent review. RAM only,
+    /// never logged; gone with the directive.
+    private var finalText: String?
+    /// This directive's final came from the talk control: pressed, explicitly
+    /// released while listening, then finalized (never an early final, typed
+    /// words or a local long-text review). Provenance only, never consent.
+    private var finalReleased = false
+    /// The review id whose final was such released speech; nil otherwise.
+    private var releasedReview: UInt64?
+
+    /// A finished directive's final that the agent panel may review, the
+    /// generation it finished in and the window it was said for. Never an
+    /// approval: reviewing it only fills a draft.
+    struct AgentReview: Equatable {
+        let text: String
+        let id: UInt64
+        let target: LiveTarget
+    }
+    private var agentReview: AgentReview?
+    /// Set by the controller while an agent panel can review: a clean final
+    /// past the runtime's bound then ends locally for review instead of being
+    /// refused, and a legacy "unsupported" hold reads as a neutral review.
+    var offersAgentReview = false
+
+    /// The endings an agent may review: the runtime's own review, a legacy
+    /// hold as outside local Live, or a read-only location question that
+    /// named nothing in the window. Nothing else (safety holds, ambiguity,
+    /// partials, errors, unknown outcomes) ever qualifies.
+    static func reviewable(_ notice: LiveNotice) -> Bool {
+        notice == .agentReview || notice == .held("unsupported_intent") || readOnlyMiss(notice)
+    }
+
+    /// A location question (read-only) whose words matched no item: exactly
+    /// these two codes. Never a generic held miss (it may have been a write),
+    /// an ambiguous or partial match, a found item, a safety hold or a flow.
+    static func readOnlyMiss(_ notice: LiveNotice) -> Bool {
+        notice == .locateHeld("target_not_found") || notice == .locateHeld("not_found")
+    }
+
+    /// The review of the directive that just finished, while nothing moved on:
+    /// same generation, nothing in flight or unverified, the same window still
+    /// pinned and the shown words its own. Nil otherwise.
+    var pendingReview: AgentReview? {
+        guard let review = agentReview, review.id == generation, phase == .finished, !isBusy, unresolved == nil,
+              targetIssue == nil, let target, target.sameWindow(as: review.target), caption == review.text,
+              Self.reviewable(notice) else { return nil }
+        return review
+    }
+
+    /// The pending review once more, with the pinned window re-read now (a
+    /// changed window drops the target and yields nil). Begins, sends and
+    /// confirms nothing; the review stays for the manual button.
+    func takeReview(_ expected: AgentReview) -> AgentReview? {
+        guard pendingReview == expected, let fresh = freshTarget(), fresh.sameWindow(as: expected.target),
+              pendingReview == expected else { return nil }
+        return AgentReview(text: expected.text, id: expected.id, target: fresh)
+    }
+
+    /// The pinned window re-read now, for words the person typed and handed
+    /// to the agent panel by hand: the same window (bundle, pid, window id)
+    /// while nothing is in flight, waiting or unverified; nil otherwise, also
+    /// when the re-read fails or is ambiguous. Read only: the pin, notice and
+    /// timers stay as they are; nothing begins, is sent or confirmed.
+    func typedPinnedWindow() -> LiveTarget? {
+        guard let pinned = target, targetIssue == nil, !isBusy, card == nil, unresolved == nil,
+              case .success(let fresh) = environment.resolveTarget(), fresh.sameWindow(as: pinned) else { return nil }
+        return fresh
+    }
+
+    /// The pending review `expected` is this directive's standalone pressed
+    /// and released speech. Read only; false for typed, early, long or stale.
+    func releasedSpeech(_ expected: AgentReview) -> Bool {
+        guard let id = releasedReview, pendingReview == expected else { return false }
+        return id == expected.id
+    }
+
     /// Facts of the current voice press only; nil for typed directives.
     private var voice: LiveVoiceEvidence?
     private var cancelReference: (@MainActor () -> Void)?
@@ -1748,6 +1877,27 @@ struct LiveTimings: Equatable {
         changed()
     }
 
+    /// The home hand-off's pin. Ends anything in flight first, like pin().
+    /// With `expected`, only that exact window (same bundle, pid and window
+    /// id) is pinned; with nil, or any other front window, nothing is pinned
+    /// and `issue` asks the person to choose a window and press 대상 지정.
+    func pin(expecting expected: LiveTarget?, otherwise issue: LiveTargetIssue = .changed) {
+        forgetReference()
+        focus = nil
+        settleAll()
+        target = nil; caption = ""; timings = LiveTimings()
+        if let expected, case .success(let fresh) = environment.resolveTarget(), fresh.sameWindow(as: expected) {
+            target = fresh; targetIssue = nil
+            notice = unresolved ?? .ready
+            restartIdle()
+        } else {
+            targetIssue = issue
+            notice = unresolved ?? .target(issue)
+            stopIdle()
+        }
+        changed()
+    }
+
     /// Mouse or key down on the talk control.
     func pressBegan() {
         // The old directive ends before the microphone starts.
@@ -1790,6 +1940,10 @@ struct LiveTimings: Equatable {
         if settleAll() { notice = .uncertain; return changed() }
         switch LiveText.check(text) {
         case .failure(let problem):
+            if problem == .tooLong, let long = reviewableLong(text) {
+                timings = LiveTimings()
+                return reviewLocally(long)
+            }
             notice = Self.notice(for: problem)
             return changed()
         case .success(let clean):
@@ -1951,6 +2105,8 @@ struct LiveTimings: Equatable {
         cancelArm?(); cancelArm = nil
         stopWait()
         card = nil; preview = nil; voice = nil
+        finalText = nil; agentReview = nil
+        finalReleased = false; releasedReview = nil
         begun = false; finalSent = false; cardOffered = false; sentKind = nil; previewsClosed = false
         localScroll = nil; sentScroll = nil
         localMarksAsked = false
@@ -1997,6 +2153,8 @@ struct LiveTimings: Equatable {
         cancelArm?(); cancelArm = nil
         stopWait()
         card = nil; voice = nil
+        finalText = nil; agentReview = nil
+        finalReleased = false; releasedReview = nil
         begun = false; finalSent = false; cardOffered = false; sentKind = nil; previewsClosed = false
         let scrolled = sentScroll
         localScroll = nil; sentScroll = nil
@@ -2164,12 +2322,51 @@ struct LiveTimings: Equatable {
         unresolved = nil
         phase = .thinking; notice = .thinking
         let current = generation
+        // Recorded before it goes out: a synchronous reply may end it in there.
+        finalText = text
         environment.channel.final(text)
         // A synchronous reply may already have ended this directive or shown a
         // card with its own timers; no reply deadline after either.
         guard current == generation, phase == .thinking else { return }
         armDeadline(Self.replyDeadline)
         armWait(since: handed)
+    }
+
+    /// A clean final past the runtime's bound, kept whole, while an agent panel
+    /// can review it and no earlier result is unverified; nil otherwise (then
+    /// it is refused as too long, as before).
+    private func reviewableLong(_ text: String) -> String? {
+        guard offersAgentReview, unresolved == nil, target != nil else { return nil }
+        return LiveText.reviewInput(text)
+    }
+
+    /// Ends the directive here on a long final for agent review. Nothing is
+    /// handed to the runtime; the whole text is kept, never cut.
+    private func reviewLocally(_ text: String) {
+        forgetReference()
+        caption = text
+        guard freshTarget() != nil else { return changed() }
+        finalText = text
+        finalReleased = false             // a local long-text fallback is never released speech
+        endForReview(.agentReview)
+        restartIdle()
+        changed()
+    }
+
+    /// Ends this directive with `outcome` and keeps its final for agent review
+    /// only when it was this directive's whole final, no card was offered or
+    /// pressed, and nothing taken back while speaking is missing from it.
+    private func endForReview(_ outcome: LiveNotice) {
+        let text = finalText
+        var whole = sentKind == nil && !cardOffered
+        if let voice, LiveVoiceCheck.surveyDoubt(voice) != nil { whole = false }
+        let released = finalReleased && voice != nil
+        finish(outcome, keepHighlight: false)
+        guard whole, let text, let target, targetIssue == nil, unresolved == nil else { return }
+        agentReview = AgentReview(text: text, id: generation, target: target)
+        releasedReview = released ? generation : nil
+        // A legacy hold reads as a neutral review while an agent panel can take it.
+        if offersAgentReview, outcome == .held("unsupported_intent") { notice = .agentReview }
     }
 
     private func speech(_ event: LiveSpeechEvent, _ current: UInt64) {
@@ -2208,6 +2405,10 @@ struct LiveTimings: Equatable {
             guard listeningPhases.contains(phase) else { return }
             switch LiveText.check(text) {
             case .failure(let problem):
+                if problem == .tooLong, let long = reviewableLong(text) {
+                    voice?.noteFinal(long)
+                    return reviewLocally(long)
+                }
                 caption = LiveText.display(text, limit: 2000)
                 return settle(problem == .empty ? .speech("no_speech") : Self.notice(for: problem))
             case .success(let clean):
@@ -2215,6 +2416,8 @@ struct LiveTimings: Equatable {
                 if LiveText.isExactStop(clean) { return stopLocally() }
                 caption = clean
                 voice?.noteFinal(clean)
+                // Released speech only: the press ended while listening, before this final.
+                finalReleased = phase == .finalizing && timings.released != nil && voice != nil
                 guard ensureBegun() else { return changed() }
                 sendFinal(clean)
             }
@@ -2319,7 +2522,24 @@ struct LiveTimings: Equatable {
             let heldNotice: LiveNotice = localScroll != nil ? .held(reply.reason)
                 : reply.kind == "locate" ? .locateHeld(reply.reason)
                 : reply.kind == "survey" ? .surveyHeld(reply.reason) : .held(reply.reason)
-            finish(heldNotice, keepHighlight: false)
+            // Only a hold of this directive's own handed-over final may be reviewed.
+            guard finalSent, Self.reviewable(heldNotice) else {
+                finish(heldNotice, keepHighlight: false)
+                break
+            }
+            endForReview(heldNotice)
+        case "review":
+            // A general request for the agent: the runtime did nothing on screen.
+            // Exactly the bare frame, only as the answer to this directive's own
+            // final; anything riding along or any other moment is refused.
+            let bare = LiveReply(state: "review", reason: "agent_review", kind: nil, token: nil, label: nil, amount: nil,
+                                 previous: nil, row: nil, windowFrame: nil, targetFrame: nil, number: nil)
+            guard reply == bare, finalSent, !cardOffered, sentKind == nil, phase == .thinking, finalText != nil else {
+                return settle(.protocolError)
+            }
+            // Words taken back while speaking never go on, not even for review.
+            if let voice, let doubt = LiveVoiceCheck.surveyDoubt(voice) { return settle(.voiceDoubt(doubt)) }
+            endForReview(.agentReview)
         case "verified":
             // A pressed scroll is verified only by its own exact readback.
             if let plan = sentScroll {
@@ -2904,6 +3124,8 @@ final class LiveConfirmControl: LivePointerControl {
     private let chipIcon = NSImageView()
     private let phaseChip = liveLabel("", size: 11, weight: .semibold, color: liveMuted)
     private let appIcon = NSImageView()
+    // Avoid re-querying Launch Services on each speech partial or countdown tick.
+    private var iconOwner: (pid: pid_t, bundle: String)?
     private let targetLabel = liveLabel("", size: 12, weight: .semibold)
     private let repinButton = LiveFirstMouseButton(title: "대상 지정", target: nil, action: nil)
     private let closeButton = LiveFirstMouseButton(image: NSImage(systemSymbolName: "xmark", accessibilityDescription: "닫기") ?? NSImage(),
@@ -2935,6 +3157,80 @@ final class LiveConfirmControl: LivePointerControl {
     private let holdControl = LiveHoldControl(title: "누르고 말하기", symbol: "mic.fill")
     private let stopButton = LiveFirstMouseButton(title: "중단", target: nil, action: nil)
     private let keyHint = liveLabel("", size: 11, color: liveMuted)
+    /// Opens the agent panel for review with a draft; shown only when installed.
+    private let agentButton = LiveFirstMouseButton(title: "에이전트…", target: nil, action: nil)
+    /// Gap between the key hint and the agent button in the footer.
+    private static let footerGap: CGFloat = 8
+    /// Least slack a footnote keeps on its one line beside the agent button.
+    private static let hintSlack: CGFloat = 8
+    /// The agent button's fixed width: its longer title whole, measured once.
+    private var agentWidth: CGFloat = 0
+    /// The short title's own widths, with and without its symbol, measured
+    /// once. Used only for a no-target hint that cannot fit beside `agentWidth`.
+    private var agentShortWidth: CGFloat = 0
+    private var agentBareWidth: CGFloat = 0
+    private var agentWidthConstraint: NSLayoutConstraint?
+    /// One-line widths of the fixed footer hints, each measured once. Keys are
+    /// this file's own hint lines only, never a draft, caption or target.
+    private var hintWidths: [String: CGFloat] = [:]
+    private static let agentSymbol = NSImage(systemSymbolName: "text.bubble", accessibilityDescription: nil)
+    private static let agentLongTitle = "에이전트로 보내기…"
+    private static let agentShortTitle = "에이전트…"
+    /// The footer was laid out with the button (the hook was installed before the panel).
+    private var agentReserved = false
+
+    /// Installed by the menu app: opens the agent panel with `draft` for
+    /// review. It never sends; nil hides the agent button.
+    var onAgentRequest: ((String) -> Void)?
+    /// Installed by the menu app: the agent panel is recording or sending, so
+    /// no press, directive or space talk starts here meanwhile.
+    var isAgentBusy: (() -> Bool)?
+    /// A press, directive or card of this panel is in flight.
+    var isBusy: Bool { session?.isBusy == true || keyTalking || holdControl.isPressed }
+    /// Installed by the menu app before show(): receives a finished final the
+    /// agent panel may review, with the window it was said for, at most once
+    /// per directive and only after the panel rendered that ending. It fills
+    /// a draft for review only; nothing here sends or confirms. Nil keeps the
+    /// manual agent button as the only way.
+    var onAutomaticAgentReview: ((String, LiveTarget) -> Void)?
+    /// True only while onAutomaticAgentReview runs for a final that was this
+    /// directive's standalone pressed-and-released speech; false at every other
+    /// moment (typed, early final, long-text fallback, manual button). It is
+    /// provenance for the hook to read synchronously, never consent to send.
+    private(set) var routingReleasedSpeech = false
+    /// Runs a scheduled review after the current render (the field already
+    /// cleared). The main actor's next turn by default; offscreen tests
+    /// replace it to run the real callback at a moment of their choosing.
+    var deferReview: (@escaping @MainActor @Sendable () -> Void) -> Void = { action in
+        Task { @MainActor in action() }
+    }
+    /// The session review last scheduled: each finished directive goes at most once.
+    private var routedReview: UInt64?
+    /// Bumped by every show and close, so nothing scheduled before crosses them.
+    private var routeEpoch: UInt64 = 0
+    /// The session review whose final was taken as reviewable, so words the
+    /// person typed afterwards void it for good.
+    private var reviewSeen: UInt64?
+    /// That final, kept only while it stands as reviewable outside local Live
+    /// and the person typed nothing over it. Memory only, never logged.
+    private var reviewedFinal: String?
+
+    /// Installed by the menu app: a valid directive (a press that began
+    /// listening, by pointer or space, or a typed final the session took)
+    /// started for this exact pinned regular window, so a passive continuity
+    /// check may begin. Called at most once per directive, never on show,
+    /// pin or a refused press. It reads nothing and grants nothing here.
+    var onBeginWindowCheck: ((LiveTarget) -> Void)?
+    /// Installed by the menu app: the check begun above is over (stop,
+    /// cancel, takeover, lost or changed window, sleep or lock, re-pin,
+    /// failure, a local ending or close). Not called when an automatic agent
+    /// review takes it over: onAutomaticAgentReview receives that window.
+    var onEndWindowCheck: (() -> Void)?
+    /// The window the current check was begun for; nil while none is running.
+    private var windowCheck: LiveTarget?
+    /// The review id scheduled for automatic routing and not yet routed; it
+    /// keeps the check running across the deferred hand-over only.
+    private var routePending: UInt64?
 
     init(root: URL) {
         self.root = root
@@ -2950,12 +3246,30 @@ final class LiveConfirmControl: LivePointerControl {
             panel.orderFrontRegardless()
             return
         }
+        routeEpoch &+= 1
         let session = self.session ?? makeSession()
         let panel = self.panel ?? makePanel()
         installWatchers()
-        session.pin()   // onChange lays out the hidden panel before it appears
+        switch Self.pinRequest {
+        case .front: session.pin()   // onChange lays out the hidden panel before it appears
+        case .exact(let expected): session.pin(expecting: expected)
+        case .prompt(let issue): session.pin(expecting: nil, otherwise: issue)
+        }
         panel.orderFrontRegardless()
         render()        // announce a missing target or unresolved result once visible
+    }
+
+    /// How show() pins: the front window (menu and every ordinary show), only
+    /// an exact expected window, or nothing with a "choose a window" prompt.
+    /// Changed only by the home hand-off, for exactly one show, via pinning.
+    enum PinRequest: Equatable { case front, exact(LiveTarget), prompt(LiveTargetIssue) }
+    private static var pinRequest: PinRequest = .front
+    /// Runs `body` (one show) with `request`, then restores the previous one.
+    static func pinning(_ request: PinRequest, _ body: () -> Void) {
+        let prior = pinRequest
+        pinRequest = request
+        defer { pinRequest = prior }
+        body()
     }
 
     /// A menu reselect never re-pins or ends work in flight on an open panel.
@@ -2971,7 +3285,12 @@ final class LiveConfirmControl: LivePointerControl {
         keyTalking = false; spaceHeld = false
         holdControl.cancelPress()
         confirmControl.bind(nil); confirmControl.isEnabled = false
+        reviewedFinal = nil
+        routeEpoch &+= 1
+        routePending = nil
+        endWindowCheck()
         session?.close()
+        iconOwner = nil
         clearDraft()
         panel?.orderOut(nil)
     }
@@ -3192,7 +3511,12 @@ final class LiveConfirmControl: LivePointerControl {
         field.delegate = self
         field.setAccessibilityLabel("지시 입력")
         // A pointer press takes over; a still-held space no longer finishes it.
-        holdControl.onPress = { [weak self] in self?.keyTalking = false; self?.session?.pressBegan() }
+        // Never while the agent panel records or sends: one microphone, one operation.
+        holdControl.onPress = { [weak self] in
+            guard let self, self.isAgentBusy?() != true else { return }
+            self.keyTalking = false; self.session?.pressBegan()
+            self.beginWindowCheckIfLive()
+        }
         holdControl.onRelease = { [weak self] in self?.session?.pressEnded() }
         stopButton.target = self
         stopButton.action = #selector(stopButtonPressed)
@@ -3206,7 +3530,59 @@ final class LiveConfirmControl: LivePointerControl {
         field.setContentHuggingPriority(.defaultLow, for: .horizontal)
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         holdControl.setContentHuggingPriority(.required, for: .horizontal)
-        fit(keyHint, inset: 2 * Self.edge)
+        // Footer: the key hint at the left, the agent button at the bottom right.
+        // Without the menu app's hook the key hint sits in the stack as before,
+        // with its old width, and the button is not laid out at all.
+        let offersAgent = onAgentRequest != nil
+        agentReserved = offersAgent
+        agentButton.target = self
+        agentButton.action = #selector(agentPressed)
+        agentButton.bezelStyle = .rounded
+        agentButton.controlSize = .small
+        agentButton.font = .systemFont(ofSize: 11)
+        agentButton.imagePosition = .imageLeading
+        agentButton.image = Self.agentSymbol
+        agentButton.refusesFirstResponder = true
+        // One fixed width for both titles, so neither truncates and the hint
+        // never moves when the title changes.
+        agentButton.title = Self.agentLongTitle
+        let heldWidth = agentButton.intrinsicContentSize.width
+        agentButton.title = Self.agentShortTitle
+        agentWidth = offersAgent ? ceil(max(heldWidth, agentButton.intrinsicContentSize.width)) : 0
+        agentShortWidth = offersAgent ? min(agentWidth, ceil(agentButton.intrinsicContentSize.width)) : 0
+        agentButton.image = nil
+        agentBareWidth = offersAgent ? min(agentShortWidth, ceil(agentButton.intrinsicContentSize.width)) : 0
+        agentButton.image = Self.agentSymbol
+        fit(keyHint, inset: offersAgent ? 2 * Self.edge + agentWidth + Self.footerGap : 2 * Self.edge)
+        agentButton.isHidden = !offersAgent
+        let footer: NSView
+        if offersAgent {
+            // Every frame fixed by explicit constraints: no stack, no ambiguity.
+            let row = NSView()
+            row.translatesAutoresizingMaskIntoConstraints = false
+            for view in [keyHint, agentButton] as [NSView] {
+                view.translatesAutoresizingMaskIntoConstraints = false
+                row.addSubview(view)
+            }
+            fit(row, inset: 2 * Self.edge)
+            let snug = row.heightAnchor.constraint(equalToConstant: 0)
+            snug.priority = .defaultLow
+            let agentWide = agentButton.widthAnchor.constraint(equalToConstant: agentWidth)
+            agentWidthConstraint = agentWide
+            NSLayoutConstraint.activate([
+                keyHint.leadingAnchor.constraint(equalTo: row.leadingAnchor),
+                keyHint.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+                agentButton.trailingAnchor.constraint(equalTo: row.trailingAnchor),
+                agentButton.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+                agentWide,
+                row.heightAnchor.constraint(greaterThanOrEqualTo: keyHint.heightAnchor),
+                row.heightAnchor.constraint(greaterThanOrEqualTo: agentButton.heightAnchor),
+                snug,
+            ])
+            footer = row
+        } else {
+            footer = keyHint
+        }
 
         updateKeyHint(panelKey: false)
 
@@ -3214,7 +3590,10 @@ final class LiveConfirmControl: LivePointerControl {
         // repin and close. Approve and talk are never key views. AppKit
         // skips hidden and disabled ones; the buttons take focus only while the
         // panel is already key, so a click on them never makes the panel key.
-        let traversal: [NSView] = [field] + suggestButtons + [cardCancel, stopButton, repinButton, closeButton]
+        // The agent button joins only when offered, so without the hook the
+        // loop is exactly the old one.
+        let agentStop: [NSView] = offersAgent ? [agentButton] : []
+        let traversal: [NSView] = [field] + suggestButtons + [cardCancel, stopButton, repinButton, closeButton] + agentStop
         for (index, view) in traversal.enumerated() { view.nextKeyView = traversal[(index + 1) % traversal.count] }
         for (name, key) in [(NSWindow.didBecomeKeyNotification, true), (NSWindow.didResignKeyNotification, false)] {
             keyTraversalObservers.append(NotificationCenter.default.addObserver(forName: name, object: panel, queue: .main) { [weak self] _ in
@@ -3223,7 +3602,7 @@ final class LiveConfirmControl: LivePointerControl {
         }
 
         // Suggestions sit right above the field they fill; the talk control never moves for them.
-        stack.setViews([header, checkWindow, priorResult, caption, surveyLine, previewLine, cardView, noticeRow, suggestRow, inputRow, keyHint],
+        stack.setViews([header, checkWindow, priorResult, caption, surveyLine, previewLine, cardView, noticeRow, suggestRow, inputRow, footer],
                        in: .leading)
         stack.setCustomSpacing(14, after: header)
         // The notice is hidden under a card: the card's button keeps 40 pt from talk.
@@ -3250,10 +3629,7 @@ final class LiveConfirmControl: LivePointerControl {
         guard asksResultCheck(session), session.unresolvedNotice != session.notice else { return nil }
         switch session.notice {
         case .editing: return "새로 입력하기 시작해 듣고 있던 말은 보내지 않았어요."
-        case .speech("released_early"): return "버튼을 일찍 놓아 새 요청은 보내지 않았어요."
-        case .speech("microphone_unavailable"), .speech("audio_interrupted"): return "새 요청을 듣는 중에 마이크 입력이 끊겼어요."
-        case .speech("no_speech"): return "말소리를 듣지 못해 새 요청은 보내지 않았어요."
-        case .speech("unfinalized_speech"): return "말을 끝까지 알아듣지 못해 새 요청은 보내지 않았어요."
+        case .speech(let reason): return speechFollowUp(reason)
         case .malformedInput: return "보이지 않는 제어 문자가 섞여 새 요청은 보내지 않았어요."
         case .needText: return "새 입력이 비어 있어요."
         case .tooLong: return "새 입력이 200자를 넘었어요."
@@ -3263,8 +3639,36 @@ final class LiveConfirmControl: LivePointerControl {
         }
     }
 
+    /// Every speech failure over an unverified earlier result: only the new
+    /// request is named, device/settings advice stays, and nothing invites a
+    /// retry ("다시"), says "nothing was sent" or implies the earlier action
+    /// was undone. Idle speech notices keep their full text (speechText).
+    static func speechFollowUp(_ reason: String) -> String {
+        switch reason {
+        case "microphone_denied": return "새 요청은 듣지 못했어요. " + LiveNotice.speechText(reason)
+        case "microphone_restricted": return "관리 정책으로 마이크가 제한돼 새 요청은 듣지 못했어요."
+        case "microphone_usage_description_missing": return "이 빌드에서는 마이크를 쓸 수 없어 새 요청은 듣지 못했어요."
+        case "released_during_permission": return "마이크 허용 창이 떠 있는 동안 손을 떼 새 요청은 듣지 않았어요."
+        case "permission_timeout": return "마이크 허용 창의 답을 기다리다 새 요청 듣기를 멈췄어요."
+        case "prepare_timeout": return "받아쓰기 준비가 오래 걸려 새 요청은 보내지 않았어요."
+        case "released_early": return "버튼을 일찍 놓아 새 요청은 보내지 않았어요."
+        case "microphone_unavailable", "audio_interrupted": return "새 요청을 듣는 중에 마이크 입력이 끊겼어요."
+        case "no_audio_input": return "마이크에서 소리가 들어오지 않아 새 요청은 보내지 않았어요. 입력 장치를 확인해 주세요."
+        case "silent_input": return "마이크 소리가 무음으로 들어와 새 요청은 보내지 않았어요. 마이크 음소거나 입력 음량을 확인해 주세요."
+        case "model_unavailable": return "이 Mac에 한국어 받아쓰기가 준비돼 있지 않아 새 요청은 듣지 못했어요."
+        case "no_speech": return "말소리를 듣지 못해 새 요청은 보내지 않았어요."
+        case "unfinalized_speech": return "말을 끝까지 알아듣지 못해 새 요청은 보내지 않았어요."
+        case "timeout": return "말을 마무리하는 데 오래 걸려 새 요청은 보내지 않았어요."
+        case "too_long": return "너무 오래 눌러 새 요청은 보내지 않았어요."
+        case "overflow": return "받아쓴 말이 너무 길어 새 요청은 보내지 않았어요."
+        case "analyzer_failed": return "받아쓰기 중에 문제가 생겨 새 요청은 보내지 않았어요."
+        default: return "받아쓰기를 하지 못해 새 요청은 보내지 않았어요."
+        }
+    }
+
     private func render() {
         guard let session, let panel else { return }
+        session.offersAgentReview = offersAgents
         let busy = session.isBusy
         let checkResult = Self.asksResultCheck(session)
         phaseChip.stringValue = {
@@ -3302,8 +3706,11 @@ final class LiveConfirmControl: LivePointerControl {
         chipView.setAccessibilityLabel("상태 " + phaseChip.stringValue)
 
         if let target = session.target {
-            appIcon.image = NSRunningApplication(processIdentifier: target.pid)?.icon
-                ?? NSImage(systemSymbolName: "app.dashed", accessibilityDescription: nil)
+            if iconOwner?.pid != target.pid || iconOwner?.bundle != target.bundle {
+                appIcon.image = NSRunningApplication(processIdentifier: target.pid)?.icon
+                    ?? NSImage(systemSymbolName: "app.dashed", accessibilityDescription: nil)
+                iconOwner = (target.pid, target.bundle)
+            }
             appIcon.isHidden = false
             targetLabel.stringValue = "\(target.name) · 창 \(target.windowID)"
             targetLabel.isHidden = false
@@ -3311,6 +3718,7 @@ final class LiveConfirmControl: LivePointerControl {
             targetLabel.setAccessibilityLabel("대상 \(target.name), \(target.bundle), 창 번호 \(target.windowID)")
         } else {
             // The notice line says why; the header only offers the way back.
+            iconOwner = nil
             appIcon.isHidden = true
             targetLabel.isHidden = true
         }
@@ -3385,7 +3793,7 @@ final class LiveConfirmControl: LivePointerControl {
         if let issue = session.targetIssue, !checkResult {
             notice.stringValue = LiveNotice.targetText(issue)
         } else {
-            notice.stringValue = followUpIssue ?? session.notice.text
+            notice.stringValue = followUpIssue ?? Self.noticeText(session)
         }
         let noticeSymbol: String
         switch session.notice.tone {
@@ -3438,8 +3846,269 @@ final class LiveConfirmControl: LivePointerControl {
         stopButton.image = busy ? Self.stopSymbol : nil
         stopButton.font = .systemFont(ofSize: NSFont.systemFontSize, weight: busy ? .semibold : .regular)
         for button in suggestButtons { button.isEnabled = calm }
+        renderAgent(session, busy: busy, checkResult: checkResult)
         place(panel, near: session.target)
+        // Only schedules (deferReview runs the route after this render), so
+        // the announcement below stays this render's final step.
+        scheduleReview(session)
+        syncWindowCheck()
         accessibilityRendered(session, panel: panel)
+    }
+
+    // MARK: Agent handoff (opens the agent panel for review; never sends)
+
+    /// Either agent hook is installed: general requests can be reviewed there.
+    private var offersAgents: Bool { onAgentRequest != nil || onAutomaticAgentReview != nil }
+
+    /// Only the final the session itself recorded for its finished directive
+    /// may be offered, taken once per directive, and only while it stands
+    /// reviewable outside local Live. Words typed over it void it for good.
+    private func renderAgent(_ session: LiveSession, busy: Bool, checkResult: Bool) {
+        if let review = session.pendingReview, Self.heldOutsideLive(session) {
+            if reviewSeen != review.id {
+                reviewSeen = review.id
+                reviewedFinal = review.text
+            }
+        } else {
+            reviewedFinal = nil
+        }
+        agentButton.isHidden = onAgentRequest == nil || !agentReserved
+        // Typed words go first (agentDraft): then the title promises no held final.
+        let typed = session.target != nil && field.isEnabled ? field.stringValue : ""
+        let held = heldFinal(session) != nil && typed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let title = held ? Self.agentLongTitle : Self.agentShortTitle
+        let retitled = agentButton.title != title
+        agentButton.title = title
+        agentButton.setAccessibilityLabel(agentButton.title)
+        // The footer room depends on the title: refit the hint to the one shown.
+        if retitled { updateKeyHint(panelKey: panel?.isKeyWindow == true) }
+        let help = held ? "라이브가 화면에서 하지 않은 이 문장을 에이전트 창에 채워 검토합니다. 바로 보내지 않아요."
+            : typed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? "에이전트 창을 엽니다. 입력창에 적은 글이 있으면 채워 두고, 바로 보내지는 않아요."
+            : Self.typedAgentHelp
+        agentButton.toolTip = help
+        agentButton.setAccessibilityHelp(help)
+        agentButton.isEnabled = !busy && !checkResult && !keyTalking && !holdControl.isPressed
+            && session.unresolvedNotice == nil
+        // The notice names the button only while a press really hands the held
+        // final over: shown, enabled, held title and the agent panel free.
+        let offered = held && !agentButton.isHidden && agentButton.isEnabled && isAgentBusy?() != true
+        // The automatic review takes the same final under the same rules.
+        let routes = held && onAutomaticAgentReview != nil && agentButton.isEnabled && isAgentBusy?() != true
+        // Idle with a target: say that general requests work too (static words).
+        let ready = session.notice == .ready && offersAgents && !busy && !checkResult && session.target != nil
+            && session.targetIssue == nil
+        let base = session.notice.text
+        if [base, Self.handoffNotice(base), Self.routeNotice(base), Self.agentReady].contains(notice.stringValue) {
+            notice.stringValue = routes ? Self.routeNotice(base) : offered ? Self.handoffNotice(base)
+                : ready ? Self.agentReady : base
+        }
+    }
+
+    /// The held notice, unchanged, then where to review it. Static words only.
+    private static func handoffNotice(_ base: String) -> String {
+        base + " ‘" + agentLongTitle + "’에서 검토하세요."
+    }
+
+    /// The ending's notice, then that the agent panel opens with the words for
+    /// review only. Static words only.
+    private static func routeNotice(_ base: String) -> String {
+        base + " 에이전트 창에 이 문장을 채워 열어요. 검토하고 직접 보내기 전에는 보내지 않아요."
+    }
+
+    /// The button's help while typed words would go: where they open, that
+    /// nothing goes out by itself, and what Return does instead. Static words.
+    static let typedAgentHelp = "적은 글을 에이전트 창에 채워 검토하게 엽니다. 대상 창이 그대로 맨 앞에 있고 글이 그 창을 "
+        + "가리킬 때만 창 정보 두 줄이 붙어요. 직접 보내기 전에는 보내지 않아요. 라이브에게 맡기려면 Return을 누르세요."
+
+    /// The idle line while an agent panel can take general requests.
+    static let agentReady = "누른 채 말하거나 적고 Return을 누르세요. 화면 질문은 라이브가 바로 답하고, "
+        + "그 밖의 일반 요청은 에이전트 창에 채워 검토할 수 있어요."
+
+    /// The session holds a reviewable final for its finished directive (the
+    /// runtime's review, a legacy hold as outside local Live, or a read-only
+    /// location miss): nothing ran, nothing is waiting and no earlier result
+    /// is unverified.
+    private static func heldOutsideLive(_ session: LiveSession) -> Bool {
+        session.pendingReview != nil && session.phase == .finished && !session.isBusy
+            && session.target != nil && session.targetIssue == nil && session.unresolvedNotice == nil
+    }
+
+    /// The held final as the person reviewed it, or nil (a partial, another
+    /// window's words, a safety hold or anything older never qualifies).
+    private func heldFinal(_ session: LiveSession) -> String? {
+        guard Self.heldOutsideLive(session), let review = session.pendingReview, let kept = reviewedFinal,
+              !kept.isEmpty, kept == review.text, kept == session.caption else { return nil }
+        return kept
+    }
+
+    /// Schedules the automatic review of the final this render shows: once
+    /// per finished directive, only when the agent button would hand over
+    /// exactly that final now, to run after this render.
+    private func scheduleReview(_ session: LiveSession) {
+        guard onAutomaticAgentReview != nil, let review = session.pendingReview, routedReview != review.id,
+              let held = heldFinal(session), held == review.text, agentDraft(session) == held else { return }
+        routedReview = review.id
+        routePending = review.id
+        let id = review.id, text = review.text, epoch = routeEpoch
+        deferReview { [weak self] in self?.routeReview(id: id, text: text, epoch: epoch) }
+    }
+
+    /// Hands the reviewed final to the agent panel if nothing moved on since
+    /// it was scheduled: no show or close, no new press, edit, input-method
+    /// text, card, stop, repin, lost or changed window, unverified result or
+    /// busy agent panel. Fills a draft only; never sends, confirms or talks.
+    private func routeReview(id: UInt64, text: String, epoch: UInt64) {
+        if routePending == id { routePending = nil }
+        guard epoch == routeEpoch, let session, let hook = onAutomaticAgentReview,
+              let review = session.pendingReview, review.id == id, review.text == text,
+              !spaceHeld, session.card == nil, session.unresolvedNotice == nil,
+              heldFinal(session) == text, agentDraft(session) == text,
+              let taken = session.takeReview(review), taken.text == text else { return syncWindowCheck() }
+        routingReleasedSpeech = session.releasedSpeech(review)
+        defer { routingReleasedSpeech = false }
+        // The hook takes the running check over with this window: no end here.
+        // A check begun for another window still ends.
+        if let checked = windowCheck, checked.sameWindow(as: taken.target) { windowCheck = nil } else { endWindowCheck() }
+        hook(taken.text, taken.target)
+    }
+
+    // MARK: Window check (notifies the menu app only; reads and sends nothing)
+
+    /// Begins the check for the pinned window when the press or typed final
+    /// just handled really started a directive (listening, in flight, or
+    /// ended for a review that is scheduled to route). A check still running
+    /// from an earlier directive ends first, so each directive begins once.
+    private func beginWindowCheckIfLive() {
+        guard let session, let target = session.target, session.targetIssue == nil,
+              session.isBusy || (routePending != nil && session.pendingReview?.id == routePending) else { return }
+        endWindowCheck()
+        windowCheck = target
+        onBeginWindowCheck?(target)
+    }
+
+    /// Ends the check unless the directive it was begun for is still in
+    /// flight in the same window, or its review still waits for routing.
+    private func syncWindowCheck() {
+        guard let checked = windowCheck else { return }
+        if let session, let target = session.target, session.targetIssue == nil, target.sameWindow(as: checked),
+           session.isBusy || (routePending != nil && session.pendingReview?.id == routePending) { return }
+        endWindowCheck()
+    }
+
+    private func endWindowCheck() {
+        guard windowCheck != nil else { return }
+        windowCheck = nil
+        onEndWindowCheck?()
+    }
+
+    /// What the agent button hands over now: committed typed words for the
+    /// pinned window first, else the held final, else an empty draft. Nil
+    /// while anything is in flight, a card or unverified result stands, or
+    /// the agent panel is busy.
+    private func agentDraft(_ session: LiveSession) -> String? {
+        guard !isBusy, !Self.asksResultCheck(session), session.unresolvedNotice == nil,
+              isAgentBusy?() != true else { return nil }
+        if let editor = field.currentEditor() as? NSTextView, editor.hasMarkedText() { return nil }
+        let typed = session.target != nil && field.isEnabled ? field.stringValue : ""
+        if !typed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return typed }
+        return heldFinal(session) ?? ""
+    }
+
+    /// What a menu switch to the agent panel takes along, under the same
+    /// rules as the button; nil when nothing may go.
+    func agentHandoff() -> String? {
+        guard let session else { return nil }
+        return agentDraft(session)
+    }
+
+    /// Whether this panel, open on screen, holds something a manual switch to
+    /// the agent panel (menu, home) would lose by closing it: anything the
+    /// hand-off refuses (input still composing, a card, an unverified result,
+    /// work in flight), or words in the field the hand-off would not carry
+    /// (the pin lost, the field disabled). `replacing` is a home draft that
+    /// takes the agent panel instead of Live's words, so any words or held
+    /// final count. A hidden or closed panel never holds anything. Read only.
+    func holdsForAgentSwitch(replacing: Bool) -> Bool {
+        guard panelShown, let session else { return false }
+        return Self.keepsForAgentSwitch(handoff: agentDraft(session), field: field.stringValue, replacing: replacing)
+    }
+
+    /// The one rule for holdsForAgentSwitch, from what the hand-off would take
+    /// (nil: nothing may go) and the words in the field now.
+    nonisolated static func keepsForAgentSwitch(handoff: String?, field: String, replacing: Bool) -> Bool {
+        guard let handoff else { return true }
+        let typed = !field.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if replacing { return typed || !handoff.isEmpty }
+        return typed && handoff != field
+    }
+
+    /// Said on the panel when a manual switch to the agent panel kept it.
+    static let agentSwitchKept = "라이브 창에 적은 글이나 확인할 결과가 남아 있어 에이전트 창을 열지 않았어요. "
+        + "입력을 마치거나 글을 지운 뒤 다시 여세요."
+
+    /// A manual switch to the agent panel (menu) asked before Live would
+    /// close: false when this panel is hidden, closed or holds nothing the
+    /// switch would lose, so the switch goes on as before. Otherwise the panel
+    /// stays exactly as it is (words, composition, card, result, pin) and only
+    /// comes forward without activating Haejo: no re-pin, no show, nothing
+    /// cleared, ended, sent or confirmed. The notice says why until the next render.
+    func keepForAgentSwitch() -> Bool {
+        guard holdsForAgentSwitch(replacing: false) else { return false }
+        if !isBusy { notice.stringValue = Self.agentSwitchKept }
+        // Offscreen checks stand in for the panel on screen and order nothing.
+        if shownForChecks == nil { panel?.orderFrontRegardless() }
+        return true
+    }
+
+    /// Words typed in the field for the exact pinned window, handed to the
+    /// agent panel by the person's own press of the agent button (or the menu
+    /// taking the same words through agentHandoff): the pinned window re-read
+    /// now, so the panel can review them as Live's own request with that
+    /// window. Only while the panel is open and fully idle (no press, space
+    /// talk, directive, card, unverified result, scheduled route, composing
+    /// input or busy agent panel), never for a held final or released speech,
+    /// and only when `handed` is exactly the committed field text. A changed,
+    /// lost or ambiguous window yields nil: the words then go as a plain draft.
+    /// The one side effect on success: a window check still marked from an
+    /// earlier directive ends, so no older tab proof is carried into the
+    /// review. Nothing is submitted, begun, sent or confirmed here.
+    func takeTypedAgentRequest(_ handed: String, menu: Bool) -> LiveTarget? {
+        guard menu || pressingAgent, !routingReleasedSpeech, let session, panelShown, !isBusy, !spaceHeld,
+              !keyTalking, !holdControl.isPressed, routePending == nil, session.card == nil,
+              !Self.asksResultCheck(session), session.unresolvedNotice == nil, session.target != nil,
+              session.targetIssue == nil, field.isEnabled, isAgentBusy?() != true else { return nil }
+        if let editor = field.currentEditor() as? NSTextView, editor.hasMarkedText() { return nil }
+        let typed = field.stringValue
+        guard !typed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, typed == handed,
+              agentDraft(session) == typed, let fresh = session.typedPinnedWindow() else { return nil }
+        endWindowCheck()
+        return fresh
+    }
+
+    /// True only while the agent button's own press hands its draft over.
+    private var pressingAgent = false
+    /// Offscreen tests (same file) stand in for the panel being on screen.
+    private var shownForChecks: Bool?
+    private var panelShown: Bool { shownForChecks ?? (panel?.isVisible == true) }
+
+    @objc private func agentPressed() {
+        if let event = NSApp.currentEvent, Self.isKeyRepeat(event) { return }
+        guard let session, let request = onAgentRequest, agentButton.isEnabled,
+              !agentButton.isHiddenOrHasHiddenAncestor, let draft = agentDraft(session) else { return }
+        pressingAgent = true
+        defer { pressingAgent = false }
+        request(draft)
+    }
+
+    /// The field changed outside a render (typing, a filled suggestion, a
+    /// clear). Words of the person's own replace a held final for good, so
+    /// clearing them later never brings that refused sentence back unseen;
+    /// the title and help follow what a press would hand over now.
+    private func draftChanged() {
+        guard let session else { return }
+        if !field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { reviewedFinal = nil }
+        renderAgent(session, busy: session.isBusy, checkResult: Self.asksResultCheck(session))
     }
 
     // MARK: Accessibility (keyboard stops and VoiceOver announcements only)
@@ -3454,7 +4123,8 @@ final class LiveConfirmControl: LivePointerControl {
     /// Only buttons that fill the field or take authority away join the Tab
     /// order, and only while the panel is key already.
     private func syncKeyTraversal(panelKey: Bool) {
-        for button in suggestButtons + [cardCancel, stopButton, repinButton, closeButton] where button.refusesFirstResponder == panelKey {
+        let agentStop: [LiveFirstMouseButton] = agentReserved ? [agentButton] : []
+        for button in suggestButtons + [cardCancel, stopButton, repinButton, closeButton] + agentStop where button.refusesFirstResponder == panelKey {
             button.refusesFirstResponder = !panelKey
         }
     }
@@ -3512,9 +4182,22 @@ final class LiveConfirmControl: LivePointerControl {
         case .surveyMarksEnded:
             return (key, ("번호 표시가 끝났어요.", .low))
         default:
-            return (key, (session.notice.text, session.notice.tone == .warning ? .high : .medium))
+            return (key, (noticeText(session), session.notice.tone == .warning ? .high : .medium))
         }
     }
+
+    /// The notice's words, with the bound that really refused a long final:
+    /// while an agent panel could review it (offer on, a target, nothing
+    /// unverified) only finals past 2,000자 are refused; otherwise 200자.
+    static func noticeText(_ session: LiveSession) -> String {
+        if session.notice == .tooLong, session.offersAgentReview, session.target != nil,
+           session.unresolvedNotice == nil {
+            return Self.agentTooLong
+        }
+        return session.notice.text
+    }
+
+    static let agentTooLong = "2,000자 안으로 짧게 말하거나 적어 주세요. 200자가 넘는 일반 요청은 에이전트 창에서 검토해요."
 
     /// One announcement per new state, only from the visible panel. A hidden
     /// panel says nothing; once shown, only the state current then is said.
@@ -3635,7 +4318,11 @@ final class LiveConfirmControl: LivePointerControl {
             talk = "결과를 기다리는 동안 마이크를 쓸 수 없어요."
         } else {
             let lead = checkResult ? LiveNotice.checkWindow + " " : ""
-            typing = lead + "200자까지 적고 Return을 누르면 전달합니다. 확인 카드의 실행 버튼은 마우스로만 누를 수 있어요."
+            // With an agent panel, general requests (also past 200자, up to 2,000자) open there for review.
+            let reach = offersAgents
+                ? "적고 Return을 누르면 전달합니다. 화면 질문은 라이브가 답하고, 그 밖의 일반 요청은 에이전트 창에 채워 검토해요. "
+                : "200자까지 적고 Return을 누르면 전달합니다. "
+            typing = lead + reach + "확인 카드의 실행 버튼은 마우스로만 누를 수 있어요."
             talk = lead + (session.isBusy && session.phase != .listening && session.phase != .preparing
                 ? "누르면 지금 요청이나 카드는 취소되고 새로 들어요." : "마우스로 누르고 있는 동안 듣고, 떼면 전달합니다.")
         }
@@ -3651,19 +4338,35 @@ final class LiveConfirmControl: LivePointerControl {
         let esc = panelKey ? " · Esc" : ""
         let escHelp = " 패널에 키보드 초점이 있으면 Esc로도 할 수 있어요."
         cardCancel.toolTip = "실행하지 않고 카드를 닫습니다" + esc
+        // Beside the agent button a line that does not fit whole falls back to
+        // the first shorter one that does, same stop word and Esc. Without the
+        // hook the full line always stays.
+        var shorter: [String] = []
+        // Only the no-target line may borrow room from a short-titled button.
+        var widen = false
+        defer { fitKeyHint(shorter, widen: widen) }
         let help: String
         if session?.phase == .working {
             keyHint.stringValue = "확인 중단" + (panelKey ? " 또는 Esc" : " 버튼") + " · 이미 보낸 요청은 되돌릴 수 없어요."
+            shorter = panelKey ? ["확인 중단 또는 Esc · 보낸 요청은 그대로", "확인 중단 또는 Esc"]
+                : ["확인 중단 버튼 · 보낸 요청은 그대로", "확인 중단 버튼으로 멈춰요"]
             help = "결과 확인만 중단합니다. 이미 보낸 요청은 되돌리지 않아요."
         } else if session?.phase == .confirming {
             keyHint.stringValue = panelKey ? "취소 또는 Esc로 카드를 닫으면 실행하지 않아요" : "취소를 누르면 실행하지 않고 카드를 닫아요"
+            shorter = panelKey ? ["취소 또는 Esc로 닫으면 실행 안 해요", "취소 또는 Esc로 닫아요"]
+                : ["취소하면 실행하지 않고 닫아요", "취소하면 실행 안 해요"]
             return
         } else if session.map(Self.asksResultCheck) == true {
             keyHint.stringValue = "결과를 먼저 확인하세요 · " + (panelKey ? "지우기나 Esc로" : "지우기로") + " 안내와 입력만 지워요"
+            shorter = panelKey ? ["지우기나 Esc로 안내와 입력만 지워요", "지우기·Esc로 안내와 입력만"]
+                : ["지우기로 안내와 입력만 지워요", "지우기: 안내와 입력만"]
             help = "결과 안내와 입력만 지웁니다. 요청을 다시 보내거나 되돌리지 않아요."
         } else if session?.target == nil {
             keyHint.stringValue = panelKey ? "‘대상 지정’ 후 입력 가능 · 지우기나 Esc로 입력만 지워요"
                 : "‘대상 지정’을 누르면 입력과 마이크를 쓸 수 있어요"
+            shorter = panelKey ? ["‘대상 지정’ 후 입력 · 지우기나 Esc로 비워요", "‘대상 지정’ 먼저 · 지우기·Esc"]
+                : ["‘대상 지정’을 누르면 입력할 수 있어요", "‘대상 지정’을 눌러 시작해요"]
+            widen = true
             help = "패널에 남은 입력을 지웁니다. 대상은 지정되지 않아요."
         } else {
             let ending = session?.isBusy == true
@@ -3676,10 +4379,73 @@ final class LiveConfirmControl: LivePointerControl {
                 : unsent ? "입력창 클릭 후 Return을 눌러야 전달돼요"
                 : "입력창 클릭 후 스페이스를 길게 눌러 말해요"
             keyHint.stringValue = lead + " · " + ending
+            let brief = panelKey ? "빈 입력창에서 스페이스로 말해요" : "입력창 클릭 후 스페이스로 말해요"
+            let stop = session?.isBusy == true ? (panelKey ? "Esc로 중단" : "중단 버튼")
+                : (panelKey ? "지우기·Esc" : "지우기")
+            // Idle and not key: keep the exact clear phrase before the generic one.
+            let idleClear = session?.isBusy != true && !panelKey ? ["스페이스 길게 · " + ending] : []
+            shorter = [brief + " · " + ending] + idleClear + ["스페이스로 말하기 · " + stop, ending]
             help = session?.isBusy == true ? "진행 중인 요청을 멈춥니다." : "표시된 내용과 입력을 지웁니다. 이미 보낸 요청은 되돌리지 않아요."
         }
         stopButton.toolTip = help + esc
         stopButton.setAccessibilityHelp(help + escHelp)
+    }
+
+    /// Beside the agent button only: keeps the set line when it fits one line
+    /// with slack, else the first of `shorter` that does, else the last.
+    /// With `widen` and the short title, a full line that does not fit beside
+    /// the fixed-width button may take the short title's own width, then that
+    /// title without its symbol; every other state keeps the fixed width.
+    private func fitKeyHint(_ shorter: [String], widen: Bool = false) {
+        guard agentReserved, !shorter.isEmpty else { return }
+        func fits(_ line: String, button: CGFloat) -> Bool {
+            let room = panelWidth - 2 * Self.edge - button - Self.footerGap - Self.hintSlack
+            return hintWidth(line) <= room
+        }
+        var button = agentWidth
+        var symbol = true
+        if widen, agentButton.title == Self.agentShortTitle, !fits(keyHint.stringValue, button: agentWidth) {
+            if fits(keyHint.stringValue, button: agentShortWidth) {
+                button = agentShortWidth
+            } else if fits(keyHint.stringValue, button: agentBareWidth) {
+                button = agentBareWidth
+                symbol = false
+            }
+        }
+        setAgentFooter(width: button, symbol: symbol)
+        let room = keyHint.preferredMaxLayoutWidth - Self.hintSlack
+        for line in [keyHint.stringValue] + shorter {
+            if hintWidth(line) <= room {
+                if keyHint.stringValue != line { keyHint.stringValue = line }
+                return
+            }
+        }
+        keyHint.stringValue = shorter[shorter.count - 1]
+    }
+
+    /// The width of one fixed hint line, unwrapped, in the hint's own font
+    /// (set once). The panel and button widths are never part of it.
+    private func hintWidth(_ line: String) -> CGFloat {
+        if let known = hintWidths[line] { return known }
+        guard let cell = keyHint.cell?.copy() as? NSCell else { return .infinity }
+        cell.stringValue = line
+        let width = cell.cellSize(forBounds: NSRect(x: 0, y: 0, width: 10_000, height: 10_000)).width
+        hintWidths[line] = width
+        return width
+    }
+
+    /// Sets the agent button's width and symbol and the hint's width beside
+    /// it, from the same fixed measurements; no-op when nothing changes.
+    private func setAgentFooter(width: CGFloat, symbol: Bool) {
+        let image = symbol ? Self.agentSymbol : nil
+        if agentButton.image !== image { agentButton.image = image }
+        if let constraint = agentWidthConstraint, constraint.constant != width { constraint.constant = width }
+        let inset = 2 * Self.edge + width + Self.footerGap
+        if let index = widthRules.firstIndex(where: { $0.view === keyHint }), widthRules[index].inset != inset {
+            widthRules[index].inset = inset
+            widthRules[index].constraint.constant = panelWidth - inset
+        }
+        if keyHint.preferredMaxLayoutWidth != panelWidth - inset { keyHint.preferredMaxLayoutWidth = panelWidth - inset }
     }
 
     private func place(_ panel: NSPanel, near target: LiveTarget?) {
@@ -3728,6 +4494,7 @@ final class LiveConfirmControl: LivePointerControl {
         }
         fitHeader()
         updatePlaceholder()
+        updateKeyHint(panelKey: panel?.isKeyWindow == true)
         if let session {
             let offered = Self.suggestions(for: session)
             for (index, button) in suggestButtons.enumerated() { button.isHidden = index >= offered.count }
@@ -3827,6 +4594,7 @@ final class LiveConfirmControl: LivePointerControl {
         clearDraft()
         field.stringValue = sender.title
         updateKeyHint(panelKey: panel?.isKeyWindow == true)
+        draftChanged()
     }
     @objc private func stopPressed() {
         keyTalking = false
@@ -3842,6 +4610,7 @@ final class LiveConfirmControl: LivePointerControl {
             editor.string = ""
         }
         field.stringValue = ""
+        draftChanged()
     }
 
     private func confirmClicked() {
@@ -3860,6 +4629,8 @@ final class LiveConfirmControl: LivePointerControl {
 
     func controlTextDidChange(_ notification: Notification) {
         // Typing a draft never abandons a readback; the draft stays unsent.
+        // The agent title follows every edit, with or without a phase change.
+        defer { draftChanged() }
         guard !awaitingResult else { return }
         session?.textEdited()
     }
@@ -3878,10 +4649,11 @@ final class LiveConfirmControl: LivePointerControl {
                 return true
             }
             if awaitingResult { return true }                     // kept in the field, never queued
-            guard session?.target != nil else { return true }
+            guard session?.target != nil, isAgentBusy?() != true else { return true }
             let text = field.stringValue
             field.stringValue = ""
             session?.submit(text)
+            beginWindowCheckIfLive()
             return true
         case #selector(NSResponder.cancelOperation(_:)):
             return handleEscape(NSApp.currentEvent, editor: textView)
@@ -4013,9 +4785,10 @@ final class LiveConfirmControl: LivePointerControl {
     private func beginSpaceTalk() {
         spaceHeld = true
         guard !awaitingResult else { return }
-        guard session?.target != nil else { return }
+        guard session?.target != nil, isAgentBusy?() != true else { return }
         keyTalking = true
         session?.pressBegan()
+        beginWindowCheckIfLive()
     }
 
     /// The held talk space's own key event: swallowed (true), or nil when a

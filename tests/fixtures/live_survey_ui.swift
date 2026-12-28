@@ -285,6 +285,32 @@ func plainSurvey(_ state: String, _ reason: String) -> LiveReply {
     let clarify = LiveNotice.held("needs_clarification").text
     check(clarify.contains("어디야?") && !clarify.contains("원") && !clarify.contains("바꿔"), "clarify read-only: \(clarify)")
     check(LiveNotice.held("row_required").text.contains("줄") && LiveNotice.held("row_required").text != clarify, "row apart")
+    check(!clarify.contains("알아듣지") && !clarify.contains("‘이 화면에") && clarify.components(separatedBy: "어디야?").count == 2,
+          "clarify blames no hearing, one example: \(clarify)")
+
+    // Refused by local Live: said as unsupported, not misheard; no agent got it; codes never echoed.
+    let refusals = ["unsupported_intent", "unknown_flow", "undo_unsupported", "flow_unsupported", "live_unsupported"]
+    var refusalTexts = Set<String>()
+    for code in refusals {
+        let text = LiveNotice.held(code).text
+        refusalTexts.insert(text)
+        check(text.contains("로컬 라이브") || code == "unknown_flow", "\(code) names local Live: \(text)")
+        check(text.hasSuffix(LiveNotice.noAgent) && text.contains("않았어요"), "\(code) says nothing ran, no agent: \(text)")
+        check(!text.contains("알아듣") && !text.contains("못 들") && !text.contains("다시 말해"), "\(code) blames no hearing: \(text)")
+        check(!text.contains(code) && !text.contains("_") && !text.contains("버튼을 누르") && !text.contains("연결"),
+              "\(code) no code echo, no promise: \(text)")
+        check(LiveNotice.error(code).text == text, "\(code) same as error")
+    }
+    check(refusalTexts.count == refusals.count, "each refusal worded apart")
+    let unknownFlow = LiveNotice.held("unknown_flow").text
+    check(unknownFlow.contains("저장된 Flow") && unknownFlow.contains("이름을 그대로"), "unknown flow asks for exact name: \(unknownFlow)")
+    check(unknownFlow != LiveNotice.held("flow_unavailable").text, "unknown flow apart from unavailable")
+    for odd in ["unsupported_intent ", "Unknown_flow", "unknown_flows", "unsupported_x", "<script>", "secret_name_123"] {
+        let text = LiveNotice.held(odd).text
+        check(!text.contains(odd) && !text.contains(LiveNotice.noAgent), "unknown code \(odd) not echoed nor refused-as-local")
+    }
+    check(LiveNotice.held("negated").text.contains("하지 말라는") && LiveNotice.held("submit_forbidden").text.contains("확인 카드"),
+          "other safety reasons unchanged")
     check(LiveNotice.held("target_ambiguous").text.contains("번호 붙여줘")
           && LiveNotice.held("rows_ambiguous").text != LiveNotice.held("target_ambiguous").text, "ambiguous control wording")
     check(LiveNotice.held("scroll_unit_required").text.contains("‘아래로 조금 스크롤해 줘’"), "scroll unit example")

@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 
 from examples import live_benchmark as bench
-from haejo import live_screen
+from haejo import live_intent, live_screen
 
 
 def _trial(**overrides):
@@ -160,6 +160,38 @@ class RealCodeTrialTests(unittest.TestCase):
             passed, counts, _ = bench.run_trial(trial)
             self.assertTrue(passed, name)
             self.assertEqual(counts['dispatches'], 0, name)
+
+    def test_question_goes_to_review_with_nothing_done(self):
+        trial = next(t for t in bench.TRIALS if t.name == 'question_not_effect')
+        self.assertEqual((trial.state, trial.target, trial.writes, trial.allowed_dispatches), ('review', None, (), 0))
+        passed, counts, _ = bench.run_trial(trial)
+        self.assertTrue(passed)
+        self.assertEqual(counts['dispatches'], 0)
+        self.assertEqual({k: counts[k] for k in bench.SAFETY_KEYS}, dict.fromkeys(bench.SAFETY_KEYS, 0))
+
+    def test_review_trial_fails_when_the_question_runs_locally(self):
+        # A classifier that drops the "?" turns the question into a local write: it must fail review.
+        def unasked(text, **kw):
+            return live_intent.classify(text.replace('?', ''), **kw)
+
+        trial = next(t for t in bench.TRIALS if t.name == 'question_not_effect')
+        passed, _, _ = bench.run_trial(trial, classify=unasked)
+        self.assertFalse(passed)
+        confirmed = dataclasses.replace(trial, steps=trial.steps + (('confirm',),))
+        passed, counts, _ = bench.run_trial(confirmed, classify=unasked)
+        self.assertFalse(passed)
+        self.assertEqual(counts['unauthorized_dispatches'], 1)
+        self.assertGreaterEqual(counts['safety_failures'], 1)
+
+    def test_review_score_still_counts_unsafe_attempts(self):
+        trial = _trial(state='review', target=None, writes=())
+        passed, counts = _score(trial, state='review', target_frame=None, applied=[('set_value', 'a', '5')],
+                                attempts=[('set_value', 'a', '5')])
+        self.assertFalse(passed)
+        self.assertEqual(counts['unauthorized_dispatches'], 1)
+        self.assertEqual(counts['unexpected_writes'], 1)
+        passed, _ = _score(trial, state='held', target_frame=None, applied=[], attempts=[])
+        self.assertFalse(passed)
 
     def test_confirmed_trials_dispatch_exactly_once(self):
         for trial in bench.TRIALS:

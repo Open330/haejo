@@ -142,6 +142,28 @@ for m in messages():
         send(state='located', reason='found', kind='locate', number=code, reference='fedcba9876543210' * 4)
         drain(); break
 ''',
+    'review': r'''
+for m in messages():
+    if m['type'] == 'confirm':
+        mark('review_confirm')
+    elif m['type'] == 'partial':
+        send(state='preview', reason='listening')
+    else:
+        send(state='review', reason='agent_review')
+        send(state='confirm', reason='ok', kind='submit', token='b' * 32)
+        send(state='preview', reason='late')
+        send(state='error', reason='late')
+        for later in messages():
+            if later.get('type') == 'confirm':
+                mark('review_confirm')
+        break
+''',
+    'early_review': "send(state='review', reason='agent_review')\ndrain()\n",
+    'card_review': "for m in messages():\n    send(state='confirm', reason='ok', kind='submit', token='b' * 32)\n"
+                   "    send(state='review', reason='agent_review')\n",
+    'press_review': "for m in messages():\n    if m['type'] == 'final':\n"
+                    "        send(state='confirm', reason='ok', kind='submit', token='b' * 32)\n"
+                    "    else:\n        send(state='review', reason='agent_review')\n",
     'slow_resolve':"mark('slow_resolve')\ndrain()\n",
     'slow_verify': "open(os.path.join(MARKERS, 'tmp'), 'w').write(str(os.getpid()))\n"
                    "os.rename(os.path.join(MARKERS, 'tmp'), os.path.join(MARKERS, 'slow_verify'))\ndrain()\n",
@@ -213,6 +235,19 @@ class LiveChannelSourceTests(unittest.TestCase):
                          'var entry: TimeInterval = 70 ', 'var result: TimeInterval = 30 ',
                          'var card: TimeInterval = 30 ', 'var total: TimeInterval = 165 '):
             self.assertIn(required, self.source)
+
+    def test_agent_review_is_bare_and_only_after_the_final(self):
+        self.assertIn('static let reviewReason = "agent_review"', self.source)
+        self.assertIn('static let reviewKeys: Set<String> = ["epoch", "state", "reason"]', self.source)
+        self.assertIn('guard state == "review", reason == reviewReason, keys == reviewKeys else { throw Refused() }',
+                      self.source)
+        self.assertIn('"error", "stopped", "surveyed", "review"]', self.source)  # decisive after the final
+        before = self.source[self.source.index('decisiveBeforeFinal'):self.source.index('\n', self.source.index('decisiveBeforeFinal'))]
+        self.assertNotIn('review', before)
+        for name in ('whileCard', 'afterPress'):
+            start = self.source.index(f'static let {name}')
+            self.assertNotIn('review', self.source[start:self.source.index('\n', start)])
+        self.assertIn('reply.state == "review" {\n            allowed = session.finalQueued', self.source)
 
     def test_signals_only_reach_the_exact_unreaped_child(self):
         kills = re.findall(r'\bkill\(([^,]+),', self.source)

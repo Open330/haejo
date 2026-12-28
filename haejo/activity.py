@@ -22,6 +22,11 @@ DEFAULT_LIMIT = 200
 MAX_LIMIT = 1000
 # A delivered input whose result went unseen is not a failure of the action.
 DELIVERED_ERRORS = frozenset(('commit_unverified', 'postcondition_timeout'))
+# A Live request it declined to act on (held), that ended before acting
+# (stopped) or that it handed to the agent without acting (review) exits 0 but
+# is neither a success nor a failure. Only `live` runs report these; any other
+# command's task_result status keeps its old meaning.
+LIVE_OUTCOMES = frozenset(('held', 'stopped', 'review'))
 _TASK = re.compile(r'^t-[0-9a-f]{24}$')
 _INVOCATION = re.compile(r'^[0-9a-f]{32}$')
 _CODE = re.compile(r'^[a-z][a-z0-9_]{0,80}$')
@@ -56,6 +61,7 @@ def parse_run(name, data, modified):
            'exit_code': None, 'error': '', 'truncated': False, 'damaged': False, 'foreground_verified': None,
            'presentation_skipped': False, 'model_calls': None, 'task_id': None, 'invocation_id': None,
            'steps': []}
+    outcome = None
     try:
         text = data.decode('utf-8')
     except UnicodeError:
@@ -102,6 +108,8 @@ def parse_run(name, data, modified):
                 run['foreground_verified'] = row['foreground_verified']
             run['presentation_skipped'] = row.get('presentation_skipped') is True
             run['model_calls'] = _integer(row.get('model_calls'))
+            status = row.get('status')
+            outcome = status if isinstance(status, str) and status in LIVE_OUTCOMES else None
         elif event == 'access_start':
             run['steps'].append({'operation': _code(row.get('operation')), 'action': _code(row.get('action')),
                                  'target': _text(row.get('target'), 255), 'elapsed_ms': run['elapsed_ms'],
@@ -114,10 +122,10 @@ def parse_run(name, data, modified):
                     failed = row.get('type') == 'error' or row.get('outcome') == 'exception'
                     step['outcome'] = 'failed' if failed else 'responded'
                     break
-    return _finish(run)
+    return _finish(run, outcome)
 
 
-def _finish(run):
+def _finish(run, outcome=None):
     complete = run['exit_code'] is not None and bool(run['command'])
     nonzero = run['exit_code'] not in (None, 0)
     delivered = nonzero and run['error'] in DELIVERED_ERRORS
@@ -127,11 +135,14 @@ def _finish(run):
         run['status'] = 'unverified'
     elif nonzero:
         run['status'] = 'failed'
+    elif outcome is not None and run['command'] == 'live':
+        run['status'] = outcome
     else:
         run['status'] = 'completed'
     # Waits re-read a window that is still opening; in a run that succeeded
     # those failed reads are retries, not failures. Like Swift ActivityCenter,
-    # that holds for a delivered (unverified) run too.
+    # that holds for a delivered (unverified) run too, but not for a Live
+    # request held or stopped: nothing there was retried to success.
     if run['status'] in ('completed', 'unverified'):
         for step in run['steps']:
             if step['outcome'] == 'failed' and step['operation'] != 'act':

@@ -51,13 +51,18 @@ func check(_ condition: @autoclosure () -> Bool, _ message: @autoclosure () -> S
     }
 
     /// One tap callback; also used after release to model a late callback.
-    func capture(_ count: Int = 1) {
+    /// sample 0 is exact digital silence; anything else is signal.
+    func capture(_ count: Int = 1, sample: Int16 = 0) {
         for _ in 0..<count {
             let buffer = AVAudioPCMBuffer(pcmFormat: Self.format, frameCapacity: 160)!
             buffer.frameLength = 160
+            for i in 0..<160 { buffer.int16ChannelData![0][i] = i == 80 ? sample : 0 }
             sink.consume(buffer)
         }
     }
+    /// The real sink's counters, as the native pipeline reports them.
+    var reportsLevel = true
+    var inputLevel: LiveSpeechInputLevel? { reportsLevel ? sink.level : nil }
 
     func begin(results: @escaping @MainActor @Sendable (LiveSpeechSegment) -> Void,
                failure: @escaping @MainActor @Sendable (String) -> Void) async throws {
@@ -90,6 +95,8 @@ func check(_ condition: @autoclosure () -> Bool, _ message: @autoclosure () -> S
 @MainActor final class Rig {
     let gate = Gate()
     var useGate = false
+    var willPrompt = false
+    var promptChecks = 0
     var denial: String?
     var pipelines: [FakePipeline] = []
     var configure: (FakePipeline) -> Void = { _ in }
@@ -103,10 +110,14 @@ func check(_ condition: @autoclosure () -> Bool, _ message: @autoclosure () -> S
             },
             makePipeline: { [unowned self] in
                 let pipeline = FakePipeline(); self.configure(pipeline); self.pipelines.append(pipeline); return pipeline
-            })
+            },
+            microphoneWillPrompt: { [unowned self] in self.promptChecks += 1; return self.willPrompt })
         env.prepareTimeout = prepareTimeout; env.recordingLimit = recordingLimit; env.finalizeTimeout = finalizeTimeout
+        env.permissionTimeout = permissionTimeout; env.inputCertainty = inputCertainty
         return env
     }
+    var permissionTimeout: Duration = .seconds(30)
+    var inputCertainty: Duration = .seconds(1)
     var prepareTimeout: Duration = .seconds(30)
     var recordingLimit: Duration = .seconds(30)
     var finalizeTimeout: Duration = .seconds(30)
@@ -327,7 +338,7 @@ func check(_ condition: @autoclosure () -> Bool, _ message: @autoclosure () -> S
     do {
         let rig = Rig(); rig.prepareTimeout = .milliseconds(60); rig.configure = { $0.beginMode = .hang }
         rig.start(); await ended(rig); rig.pipeline.releaseBegin(); await settle()
-        check(rig.events == [.preparing, .unavailable("timeout")], "prepare timeout \(rig.events)")
+        check(rig.events == [.preparing, .unavailable("prepare_timeout")], "prepare timeout \(rig.events)")
     }
     do {
         let rig = Rig(); rig.recordingLimit = .milliseconds(60); rig.start(); await ended(rig)
@@ -369,13 +380,187 @@ func check(_ condition: @autoclosure () -> Bool, _ message: @autoclosure () -> S
     // Permission is asked only on start, never at construction.
     do {
         let rig = Rig(); _ = rig.speech; await settle()
-        check(rig.permissionCalls == 0 && rig.pipelines.isEmpty, "no permission at init")
+        check(rig.permissionCalls == 0 && rig.promptChecks == 0 && rig.pipelines.isEmpty, "no permission at init")
     }
+    await firstUseChecks()
+    await inputLevelChecks()
     // Reason codes are unique snake_case English.
     check(Set(LiveSpeechReason.all).count == LiveSpeechReason.all.count, "unique reasons")
     check(LiveSpeechReason.all.allSatisfy { $0.range(of: "^[a-z_]+$", options: .regularExpression) != nil }, "codes")
     audioChecks()
     print("live-speech-lifecycle-pass")
+}
+
+// First use: the system microphone prompt is up while the press is held.
+@MainActor func firstUseChecks() async {
+    // Release while the prompt is unanswered: its own reason, not released_early.
+    // A grant afterwards (stale) starts nothing; the next press starts from scratch.
+    do {
+        let rig = Rig(); rig.useGate = true; rig.willPrompt = true; rig.start(); await settle()
+        check(rig.events == [.preparing] && rig.permissionCalls == 1 && rig.promptChecks == 1, "\(rig.events)")
+        rig.speech.finish()
+        check(rig.events == [.preparing, .unavailable("released_during_permission")] && !rig.speech.isActive, "\(rig.events)")
+        rig.gate.open(nil); await settle()
+        check(rig.events.count == 2 && rig.pipelines.isEmpty, "stale grant starts nothing: \(rig.events)")
+        rig.speech.finish(); rig.speech.cancel(); await settle()
+        check(rig.events.count == 2, "nothing after terminal")
+        rig.useGate = false; rig.willPrompt = false
+        rig.start(); await settle()
+        check(rig.permissionCalls == 2 && rig.events.suffix(2) == [.preparing, .listening], "new press asks again: \(rig.events)")
+        rig.pipeline.say("다시", final: true); rig.speech.finish(); await settle()
+        check(rig.terminals == [.unavailable("released_during_permission"), .final("다시")], "\(rig.terminals)")
+    }
+    // A stale denial after release is also ignored.
+    do {
+        let rig = Rig(); rig.useGate = true; rig.willPrompt = true; rig.start(); await settle()
+        rig.speech.finish(); rig.gate.open("microphone_denied"); await settle()
+        check(rig.terminals == [.unavailable("released_during_permission")] && rig.pipelines.isEmpty, "\(rig.events)")
+    }
+    // Held through the prompt and granted: listening starts within the same press.
+    do {
+        let rig = Rig(); rig.useGate = true; rig.willPrompt = true; rig.start(); await settle()
+        rig.gate.open(nil); await settle()
+        check(rig.events == [.preparing, .listening] && rig.pipelines.count == 1, "\(rig.events)")
+        rig.pipeline.say("허용 후", final: true); rig.speech.finish(); await settle()
+        check(rig.events.last == .final("허용 후"), "\(rig.events)")
+    }
+    // Held through the prompt but denied: the denial reason, no pipeline.
+    do {
+        let rig = Rig(); rig.useGate = true; rig.willPrompt = true; rig.start(); await settle()
+        rig.gate.open("microphone_denied"); await settle()
+        check(rig.events == [.preparing, .unavailable("microphone_denied")] && rig.pipelines.isEmpty, "\(rig.events)")
+    }
+    // Granted, then released while the recognizer starts: released_early.
+    do {
+        let rig = Rig(); rig.useGate = true; rig.willPrompt = true; rig.configure = { $0.beginMode = .hang }
+        rig.start(); await settle(); rig.gate.open(nil); await settle()
+        rig.speech.finish(); rig.pipeline.releaseBegin(); await settle()
+        check(rig.events == [.preparing, .unavailable("released_early")] && rig.pipeline.cancelled >= 1, "\(rig.events)")
+    }
+    // An unanswered prompt has its own bound and reason; a late grant then does nothing.
+    do {
+        let rig = Rig(); rig.useGate = true; rig.willPrompt = true; rig.permissionTimeout = .milliseconds(60)
+        rig.start(); await settle(150)
+        check(rig.events == [.preparing, .unavailable("permission_timeout")] && !rig.speech.isActive, "\(rig.events)")
+        rig.gate.open(nil); await settle()
+        check(rig.events.count == 2 && rig.pipelines.isEmpty, "late grant after timeout: \(rig.events)")
+    }
+    // Time spent on the prompt does not use the start-up budget, which then
+    // starts counting from the grant and reports prepare_timeout, not too_long.
+    do {
+        let rig = Rig(); rig.useGate = true; rig.willPrompt = true
+        rig.prepareTimeout = .milliseconds(80); rig.permissionTimeout = .seconds(5)
+        rig.start(); await settle(160)
+        check(rig.events == [.preparing], "prompt time is not prepare time: \(rig.events)")
+        rig.gate.open(nil); await settle()
+        check(rig.events == [.preparing, .listening], "\(rig.events)")
+        rig.speech.cancel()
+        let slow = Rig(); slow.useGate = true; slow.willPrompt = true; slow.configure = { $0.beginMode = .hang }
+        slow.prepareTimeout = .milliseconds(80); slow.permissionTimeout = .seconds(5)
+        slow.start(); await settle(160); slow.gate.open(nil); await settle(200)
+        check(slow.events == [.preparing, .unavailable("prepare_timeout")] && slow.pipeline.cancelled >= 1, "\(slow.events)")
+        slow.pipeline.releaseBegin(); await settle()
+        check(slow.events.count == 2, "late begin ignored")
+    }
+    // Cancel or restart while the prompt is up: silent, and the answer is ignored.
+    do {
+        let rig = Rig(); rig.useGate = true; rig.willPrompt = true; rig.start(); await settle()
+        rig.speech.cancel(); rig.gate.open(nil); await settle()
+        check(rig.events == [.preparing] && rig.pipelines.isEmpty && !rig.speech.isActive, "\(rig.events)")
+        let again = Rig(); again.useGate = true; again.willPrompt = true
+        var first: [LiveSpeechEvent] = []
+        again.speech.start { first.append($0) }; await settle()
+        again.willPrompt = false; again.start(); await settle()
+        again.gate.open(nil); await settle()
+        check(first == [.preparing] && again.events == [.preparing, .listening] && again.pipelines.count == 1,
+              "\(first) \(again.events)")
+        again.speech.cancel()
+    }
+    // Without a prompt the old behavior holds: release before listening is released_early.
+    do {
+        let rig = Rig(); rig.useGate = true; rig.start(); await settle()
+        rig.speech.finish(); rig.gate.open(nil); await settle()
+        check(rig.events == [.preparing, .unavailable("released_early")] && rig.pipelines.isEmpty, "\(rig.events)")
+    }
+}
+
+// No text: the input is named only when certain; audio is never altered.
+@MainActor func inputLevelChecks() async {
+    // Held long enough and the device delivered nothing at all.
+    do {
+        let rig = Rig(); rig.inputCertainty = .milliseconds(50); rig.start(); await settle(120)
+        rig.speech.finish(); await settle()
+        check(rig.events == [.preparing, .listening, .unavailable("no_audio_input")], "\(rig.events)")
+    }
+    // A short press with nothing delivered is not certain: no_speech.
+    do {
+        let rig = Rig(); rig.inputCertainty = .seconds(5); rig.start(); await settle()
+        rig.speech.finish(); await settle()
+        check(rig.events.last == .unavailable("no_speech"), "\(rig.events)")
+    }
+    // Long enough exact-zero audio before release: silent_input. Late audio after release is not counted.
+    do {
+        let rig = Rig(); rig.inputCertainty = .milliseconds(50); rig.start(); await settle()
+        rig.pipeline.capture(10)                      // 100 ms of exact zeros
+        rig.speech.finish(); rig.pipeline.capture(5, sample: 900); await settle()
+        check(rig.events.last == .unavailable("silent_input") && rig.pipeline.drained == 10, "\(rig.events)")
+    }
+    // Too little zero audio to be sure: no_speech.
+    do {
+        let rig = Rig(); rig.inputCertainty = .milliseconds(500); rig.start(); await settle()
+        rig.pipeline.capture(3); rig.speech.finish(); await settle()
+        check(rig.events.last == .unavailable("no_speech"), "\(rig.events)")
+    }
+    // Real signal but nothing recognized: no_speech, never blamed on the device.
+    do {
+        let rig = Rig(); rig.inputCertainty = .milliseconds(50); rig.start(); await settle(120)
+        rig.pipeline.capture(9); rig.pipeline.capture(1, sample: 1); rig.speech.finish(); await settle()
+        check(rig.events.last == .unavailable("no_speech"), "\(rig.events)")
+    }
+    // Recognized text always wins, even over all-zero audio: nothing is blocked.
+    do {
+        let rig = Rig(); rig.inputCertainty = .milliseconds(10); rig.start(); await settle()
+        rig.pipeline.capture(10); rig.pipeline.say("들림", final: true); rig.speech.finish(); await settle()
+        check(rig.events.last == .final("들림"), "\(rig.events)")
+        let pending = Rig(); pending.inputCertainty = .milliseconds(10); pending.start(); await settle(60)
+        pending.pipeline.say("미확정", final: false, at: 0, to: 1); pending.speech.finish(); await settle()
+        check(pending.events.last == .unavailable("unfinalized_speech"), "\(pending.events)")
+    }
+    // A pipeline that cannot report its input keeps the old answer.
+    do {
+        let rig = Rig(); rig.inputCertainty = .milliseconds(10); rig.configure = { $0.reportsLevel = false }
+        rig.start(); await settle(60); rig.speech.finish(); await settle()
+        check(rig.events.last == .unavailable("no_speech"), "\(rig.events)")
+    }
+    // The decision itself.
+    let sec = Duration.seconds(1)
+    check(LiveSpeech.emptyReason(nil, listened: .seconds(9), certainty: sec) == "no_speech", "unknown level")
+    check(LiveSpeech.emptyReason(.init(seconds: 0, heardSignal: false), listened: .seconds(2), certainty: sec) == "no_audio_input", "no audio")
+    check(LiveSpeech.emptyReason(.init(seconds: 0, heardSignal: false), listened: .milliseconds(999), certainty: sec) == "no_speech", "short hold")
+    check(LiveSpeech.emptyReason(.init(seconds: 1.0, heardSignal: false), listened: .seconds(2), certainty: sec) == "silent_input", "zeros")
+    check(LiveSpeech.emptyReason(.init(seconds: 0.99, heardSignal: false), listened: .seconds(2), certainty: sec) == "no_speech", "few zeros")
+    check(LiveSpeech.emptyReason(.init(seconds: 3, heardSignal: true), listened: .seconds(3), certainty: sec) == "no_speech", "signal")
+    // Exact-zero detection across sample layouts.
+    let layouts: [AVAudioFormat] = [
+        AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48000, channels: 2, interleaved: false)!,
+        AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48000, channels: 2, interleaved: true)!,
+        AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: false)!,
+        AVAudioFormat(commonFormat: .pcmFormatInt32, sampleRate: 16000, channels: 2, interleaved: false)!]
+    for format in layouts {
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 64)!
+        buffer.frameLength = 64
+        let pointers = format.isInterleaved ? 1 : Int(format.channelCount)
+        let samples = 64 * (format.isInterleaved ? Int(format.channelCount) : 1)
+        func set(_ value: Int, at index: Int, channel: Int) {
+            if let f = buffer.floatChannelData { f[channel][index] = Float(value) / 1000 }
+            else if let i = buffer.int16ChannelData { i[channel][index] = Int16(value) }
+            else if let i = buffer.int32ChannelData { i[channel][index] = Int32(value) }
+        }
+        for c in 0..<pointers { for i in 0..<samples { set(0, at: i, channel: c) } }
+        check(!LiveSpeechAudioSink.hasSignal(buffer), "zeros \(format)")
+        set(1, at: samples - 1, channel: pointers - 1)
+        check(LiveSpeechAudioSink.hasSignal(buffer), "last sample \(format)")
+    }
 }
 
 func sine(_ format: AVAudioFormat, frames: AVAudioFrameCount) -> AVAudioPCMBuffer {
