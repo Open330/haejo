@@ -134,15 +134,40 @@ enum DirectStep: Equatable {
 }
 
 struct DirectReadback {
+    /// Waits between reads: 80, 240, 560 and 1060 ms after dispatch.
+    static let delays = [80, 160, 320, 500]
+
+    /// Progress only, never success. It crosses to the main actor, so it can
+    /// arrive after a stop or a result. Check it again right before display.
+    struct Progress: Equatable, Sendable {
+        let revision: Int
+        func isCurrent(revision: Int, checkingResult: Bool) -> Bool {
+            checkingResult && self.revision == revision
+        }
+    }
+
     private var matches = 0
+    private var samples = 0
+    private var progressSent = false
     // In recovery mode keep observing until the end of the sampling
     // window. A late rollback invalidates an early pair of exact reads.
     let requireStableTail: Bool
     init(requireStableTail: Bool = false) { self.requireStableTail = requireStableTail }
-    var confirmedAtEnd: Bool { matches >= 2 }
+    var confirmedAtEnd: Bool {
+        matches >= 2 && (!requireStableTail || samples >= Self.delays.count)
+    }
     mutating func observe(_ exact: Bool) -> Bool {
+        samples += 1
         matches = exact ? matches + 1 : 0
         return !requireStableTail && confirmedAtEnd
+    }
+
+    /// Call after each observe. Returns a value once, at the first pair of
+    /// exact reads that still has reads to come; a rollback does not re-arm it.
+    mutating func takeProgress(revision: Int) -> Progress? {
+        guard requireStableTail, !progressSent, matches >= 2, samples < Self.delays.count else { return nil }
+        progressSent = true
+        return Progress(revision: revision)
     }
 }
 

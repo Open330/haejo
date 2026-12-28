@@ -152,4 +152,47 @@ func testCorrectionAndDelayedRollback() {
         for sample in samples { precondition(!check.observe(sample)) }
         precondition(check.confirmedAtEnd == expected)
     }
+
+    // Reads land at 80, 240, 560 and 1060 ms.
+    var elapsed = 0
+    precondition(DirectReadback.delays.map { elapsed += $0; return elapsed } == [80, 240, 560, 1060])
+    // Progress appears once, at the first pair with reads left, and never means success.
+    let progressCases: [(samples: [Bool], at: Int?, confirmed: Bool)] = [
+        ([true, true, true, true], 2, true), ([false, true, true, true], 3, true),
+        ([true, true, false, false], 2, false), ([true, true, true, false], 2, false),
+        ([true, true, false, true], 2, false), ([false, true, true, false], 3, false),
+        ([false, false, true, true], nil, true), ([true, false, true, false], nil, false),
+        ([false, false, false, false], nil, false),
+    ]
+    for (samples, at, confirmed) in progressCases {
+        var check = DirectReadback(requireStableTail: true)
+        for (index, sample) in samples.enumerated() {
+            precondition(!check.observe(sample), "no early completion")
+            let progress = check.takeProgress(revision: 7)
+            precondition((progress != nil) == (index + 1 == at), "progress for \(samples)")
+            precondition(check.takeProgress(revision: 7) == nil, "progress is taken once")
+            if index < 3 { precondition(!check.confirmedAtEnd, "a partial window is not a result") }
+        }
+        precondition(check.confirmedAtEnd == confirmed, "result for \(samples)")
+    }
+    // Without the stable tail the second match already completes the check.
+    var early = DirectReadback()
+    precondition(!early.observe(true) && early.takeProgress(revision: 7) == nil)
+    precondition(early.observe(true) && early.takeProgress(revision: 7) == nil)
+
+    // A notice delivered after a stop, a result or a new command is dropped.
+    var live = DirectSession<String>()
+    let fill = DirectCommand.fill("Note", "hello")
+    let liveID = live.begin(fill)!
+    precondition(live.stage("Note", id: liveID, now: 0))
+    precondition(live.approve("Note", id: liveID, now: 1) == fill)
+    live.beginVerification()
+    var check = DirectReadback(requireStableTail: true)
+    _ = check.observe(true)
+    _ = check.observe(true)
+    let notice = check.takeProgress(revision: 7)!
+    precondition(notice.isCurrent(revision: 7, checkingResult: live.checkingResult))
+    precondition(!notice.isCurrent(revision: 8, checkingResult: live.checkingResult))
+    live.stop()
+    precondition(!notice.isCurrent(revision: 7, checkingResult: live.checkingResult))
 }
