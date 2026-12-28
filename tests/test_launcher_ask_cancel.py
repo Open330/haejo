@@ -27,6 +27,7 @@ from unittest.mock import patch
 from haejo.helper import InheritedHelperDriver
 from haejo.model_budget import ModelCancelled, model_cancellation
 from tests.test_opencode_result import frames, stream
+from tests.test_provider_host_cancellation import publish
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -84,7 +85,7 @@ def fake_cli(path, ready, marker, *, hang=True):
             'sys.stdout.write(' + repr(stream(frames()) + '\n') + ');sys.stdout.flush()\n')
     if hang:
         body += ('child=subprocess.Popen([sys.executable,"-c",' + repr(descendant) + '])\n'
-                 'pathlib.Path(' + repr(str(ready)) + ').write_text(json.dumps({"group":os.getpid()}))\n'
+                 + publish(ready, 'json.dumps({"group":os.getpid()})') + '\n'
                  'time.sleep(20)\n')
     path.write_text('#!' + sys.executable + '\n' + body)
     path.chmod(0o755)
@@ -239,7 +240,7 @@ class LauncherAskCancelTests(unittest.TestCase):
         pid_file = self.base / 'pid'
         stubborn.write_text('#!' + sys.executable + '\nimport os,signal,time,pathlib\n'
                             'signal.signal(signal.SIGUSR1,signal.SIG_IGN)\n'
-                            'pathlib.Path(' + repr(str(pid_file)) + ').write_text(str(os.getpid()))\n'
+                            + publish(pid_file, 'str(os.getpid())') + '\n'
                             'time.sleep(30)\n')
         stubborn.chmod(0o755)
         driver = self.start(python=stubborn)

@@ -11,6 +11,8 @@ import time
 import unittest
 from unittest.mock import patch
 
+from tests.test_provider_host_cancellation import publish
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -49,7 +51,7 @@ _ = modelCleanupGroup.wait(timeout: .now() + 1)
                 descendant = 'import pathlib,time;time.sleep(2);pathlib.Path(' + repr(str(marker)) + ').write_text("survived")'
                 cli = ('import json,os,pathlib,subprocess,sys,time;'
                        'child=subprocess.Popen([sys.executable,"-c",' + repr(descendant) + ']);'
-                       'pathlib.Path(' + repr(str(ready)) + ').write_text(json.dumps({"group":os.getpid(),"child":child.pid}));'
+                       + publish(ready, 'json.dumps({"group":os.getpid(),"child":child.pid})') + ';'
                        + 'time.sleep(10)')
                 wrapper = base / 'wrapper.py'
                 wrapper.write_text('''import sys, os, pathlib, threading, time
@@ -93,7 +95,7 @@ raise SystemExit(ask_provider.main())
         with tempfile.TemporaryDirectory() as folder:
             ready = Path(folder) / 'ready'
             script = ('import os,signal,time,pathlib;signal.signal(signal.SIGTERM,signal.SIG_IGN);'
-                      'pathlib.Path(' + repr(str(ready)) + ').write_text(str(os.getpid()));time.sleep(20)')
+                      + publish(ready, 'str(os.getpid())') + ';time.sleep(20)')
             result = subprocess.run([str(self.binary), sys.executable, '-c', script],
                                     capture_output=True, text=True, timeout=8)
             self.assertIn('timeout', result.stdout)
