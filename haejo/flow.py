@@ -118,6 +118,7 @@ def decide_problem(params: dict) -> str | None:
     return None
 from .document_label import element_flag
 from .commit_evidence import make_event, evidence_error
+from .failure_guidance import SAVE_PANEL_UNREADABLE
 
 
 _SAFETY_FIELDS = frozenset(("effects", "data_classes", "resource", "destination", "reversibility",
@@ -1629,6 +1630,18 @@ def _captures_from(step: dict) -> list["Capture"]:
     return out
 
 
+def _closed_save_panel(tree: str) -> bool:
+    """A save panel with nothing under it. Another process draws the panel, so
+    macOS 27.3 can allow the app and still keep the panel's content from us."""
+    lines = tree.splitlines()
+    for i, line in enumerate(lines):
+        if re.match(r"\s*\d+ Sheet\b", line) and re.search(r"\bIdentifier: save-panel\b", line):
+            deep = len(line) - len(line.lstrip())
+            below = lines[i + 1] if i + 1 < len(lines) else ""
+            return not re.match(r"\s*\d+ ", below) or len(below) - len(below.lstrip()) <= deep
+    return False
+
+
 def _nearby(selector: "Selector", tree: str, limit: int = 8) -> str:
     """What IS on screen where the selector expected something.
 
@@ -3033,6 +3046,8 @@ def replay(driver: Driver, flow: Flow, approvals: dict[int, bool] | None = None,
                     if later.get("type") == "observation" and isinstance(later.get("obs_id"), str):
                         obs = later
                         continue
+                if kind == "target_missing" and _closed_save_panel(obs["tree"]):
+                    e = TargetMissing(f"{e} ({SAVE_PANEL_UNREADABLE})")
                 nearby = _nearby(step.selector, obs["tree"])
                 fix = _escalate(escalate, spend, step, Uncertainty(
                     kind=kind, step=i, intent=step.intent_text,

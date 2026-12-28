@@ -20,7 +20,7 @@ class ForegroundPreparationSwiftTests(unittest.TestCase):
                           dispatch.index('func readNativeUserInputState(')]
         script = r'''import Foundation
 typealias AXUIElement = NSNumber
-enum AXError { case success, noValue, attributeUnsupported, cannotComplete }
+enum AXError { case success, noValue, attributeUnsupported, apiDisabled, cannotComplete }
 enum NativeWindowInputError: Error { case unavailable(String), refused(String), needsForeground(String) }
 func AXUIElementGetTypeID() -> CFTypeID { CFNumberGetTypeID() }
 let app = NSNumber(value: 7), window = NSNumber(value: 100), other = NSNumber(value: 200)

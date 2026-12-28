@@ -49,6 +49,11 @@ func nativeUserFocusedElement(_ error: AXError, _ raw: AnyObject?) throws -> AXU
     if error == .attributeUnsupported {
         throw NativeWindowInputError.unavailable("user focus unsupported")
     }
+    // 27.3 lets this helper read only the apps the person listed. The app in
+    // front may not be one of them, however much the target is allowed.
+    if error == .apiDisabled {
+        throw NativeWindowInputError.unavailable("user focus not allowed")
+    }
     guard error == .success else {
         throw NativeWindowInputError.unavailable("user focus query failed")
     }

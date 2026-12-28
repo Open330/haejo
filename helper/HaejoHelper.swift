@@ -2696,6 +2696,7 @@ func prepareBackgroundWindow(_ obsID: String, _ target: String, _ element: AXUIE
         case "user focus unsupported": reason = "user_focus_unsupported"
         case "user focus malformed": reason = "user_focus_malformed"
         case "user focus query failed": reason = "user_focus_query_failed"
+        case "user focus not allowed": reason = "user_focus_not_allowed"
         case "user foreground changed": reason = "user_foreground_changed"
         case "user focus deadline expired": reason = "user_focus_deadline"
         default: reason = result["type"] as? String == "acted" ? "dispatched_unverified" : "unclassified_refusal"

@@ -26,7 +26,7 @@ let element=AXUIElementCreateApplication(1)
 precondition(try nativeUserFocusedElement(.noValue,nil)==nil)
 precondition(CFEqual(try nativeUserFocusedElement(.success,element)!,element))
 var refusals=[String]()
-for pair:(AXError,AnyObject?) in [(.attributeUnsupported,nil),(.cannotComplete,nil),
+for pair:(AXError,AnyObject?) in [(.attributeUnsupported,nil),(.cannotComplete,nil),(.apiDisabled,nil),
  (.success,nil),(.success,"PRIVATE" as NSString),(.noValue,element)] {
  do {_ = try nativeUserFocusedElement(pair.0,pair.1);fatalError("unknown focus accepted")}
  catch NativeWindowInputError.unavailable(let code) {refusals.append(code)}
@@ -49,5 +49,5 @@ print(String(data:try! JSONSerialization.data(withJSONObject:refusals),encoding:
             result = subprocess.run(['swift',str(path)], capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode,0,result.stderr)
         self.assertEqual(json.loads(result.stdout), ['user focus unsupported','user focus query failed',
-                         'user focus malformed','user focus malformed','user focus query failed'])
+                         'user focus not allowed','user focus malformed','user focus malformed','user focus query failed'])
         self.assertNotIn('PRIVATE',result.stdout)
