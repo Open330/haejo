@@ -234,34 +234,38 @@ def mail_inbox() -> Flow:
 def calendar_today() -> Flow:
     """What is on today — the request a calendar exists to answer.
 
-    Calendar draws the week as one list per day, labelled with the weekday, and
-    the month as one list per day, titled with the date. Each event carries its
-    whole summary (title, time, place) in its description. So the recipe scopes
-    to today's list in whichever of the two is open and reads the descriptions
-    out; it never switches the view, because that is one the person chose.
+    Calendar draws a day or a week as one list per day, whose identifier holds
+    the date, and the month as one list per day, titled with the date. Each
+    event carries its whole summary (title, time, place) in its description. So
+    the recipe scopes to today's list in whichever view is open and reads the
+    descriptions out; it never switches the view, because that is one the
+    person chose.
 
-    The names arrive in both languages, since the app writes them in the
-    system's while the caller computes them in its own. `Flow.bind` fills them
+    The month's title arrives in both languages, since the app writes it in the
+    system's while the caller computes it in its own. `Flow.bind` fills them
     in for the day it runs. An empty list is a real answer here — a free day —
     which is why each read first finds today's list on screen before it
-    concludes anything from its being empty. In any other view neither list is
-    there and the run stops.
+    concludes anything from its being empty. In the year view there is no such
+    list and the run stops.
     """
     weekday = ["{{weekday_en}}", "{{weekday_ko}}"]
     date = ["{{today_en}}", "{{today_ko}}"]
     go_today = [["View", "보기"], ["Go to Today", "오늘로 이동"]]
-    MONTH = "Identifier: month-container"
+    MONTH = "month-container"   # its line quotes the value only when a comma is in it
+    column = "{{today_column}}"
+    # Read by date already: the month, or a column that carries today's.
+    DATED = Postcondition(field=Selector(identifier=["month-container", column]), exists=True)
 
     def read(today: Selector, names: list, role: str, intent: str, skip: Postcondition) -> Step:
         return Step("read", today, intent_text=intent, safety=LOOK, skip_if=skip,
                     postcondition=Postcondition(field=today, contains="List"),
-                    captures=[Capture(name="오늘 일정", many=True, limit=12, empty_ok=True,
+                    captures=[Capture(name="오늘 일정", many=True, limit=50, empty_ok=True,
                                       field=Selector(role=role, ancestor=names, in_focused_window=True),
                                       attribute="Description")])
 
     return Flow(
         name="calendar_today", target="com.apple.iCal",
-        params={"weekday_en": None, "weekday_ko": None, "today_en": None, "today_ko": None},
+        params={"today_column": None, "weekday_en": None, "weekday_ko": None, "today_en": None, "today_ko": None},
         steps=[
             # Proved by the read that follows, which needs today on screen.
             Step("menu", params={"path": go_today},
@@ -271,8 +275,11 @@ def calendar_today() -> Flow:
                                         params_digest=pin_params({"path": go_today}))),
             read(Selector(role="List", title=date, in_focused_window=True), date, "Button",
                  "월 보기에서 오늘 일정을 읽습니다", Postcondition(absent=MONTH)),
+            read(Selector(role="List", identifier=column, in_focused_window=True), [column], "StaticText",
+                 "일·주 보기에서 오늘 일정을 읽습니다", Postcondition(absent="day-column-")),
+            # Columns named by the weekday alone, without a date anywhere.
             read(Selector(role="List", desc=weekday, in_focused_window=True), weekday, "StaticText",
-                 "주 보기에서 오늘 일정을 읽습니다", Postcondition(contains=MONTH)),
+                 "요일 칸에서 오늘 일정을 읽습니다", DATED),
         ])
 
 
