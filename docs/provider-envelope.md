@@ -99,6 +99,9 @@ CLI 2.1.289의 합성 이미지 연속 요청에서 init 전에 content-free `sy
 tool-free init, 단일 모델/턴, 완전한 terminal usage·답변 일치를 계속 요구한다.
 이전 실패의 원시 이벤트가 없다면 같은 원인이라고 소급해서 확정하지 않는다.
 
+CLI 2.1.358은 system 이벤트에 `written_at`을 붙이기도 한다. 위 두 시작 알림은 이 필드가
+있으면 관측한 형식(`2026-12-28T13:45:29.101Z`, UTC 밀리초)의 실제 시각일 때만 허용한다.
+
 CLI가 nonzero로 끝나거나 informational 이벤트를 먼저 보낸 뒤 명시적으로
 `model_refusal_no_fallback`을 알리는 경우도 있다. 완전한 동일 세션·tool-free 단일 init,
 유효한 시작 알림·canonical notice identity·제한된 original_model·오류 terminal이

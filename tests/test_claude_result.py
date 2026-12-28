@@ -122,6 +122,40 @@ class ClaudeResultTests(unittest.TestCase):
         with self.assertRaises(ClaudeProtocolError):
             parse_claude_events(stream(events() + [notice]), 'session-1')
 
+    def test_startup_notices_may_carry_only_a_valid_written_at(self):
+        from haejo.claude_result import _observed_refusal_no_fallback
+        stamp = '2026-12-28T13:45:29.101Z'
+        render = {'type': 'system', 'subtype': 'ui_invalidate', 'session_id': 'session-1',
+                  'uuid': '12345678-1234-1234-1234-123456789abc', 'event': 'ui.render',
+                  'written_at': stamp}
+        commands = {'type': 'system', 'subtype': 'commands_changed', 'session_id': 'session-1',
+                    'uuid': '12345678-1234-1234-1234-123456789abd', 'commands': [],
+                    'written_at': stamp}
+        refused = events()
+        refused.insert(-1, {'type': 'system', 'subtype': 'model_refusal_no_fallback',
+            'session_id': 'session-1', 'uuid': '12345678-1234-1234-1234-123456789abe',
+            'original_model': 'observed-model'})
+        refused[-1].update(is_error=True, num_turns=2)
+        for prefix in ([render], [commands], [render, commands]):
+            with self.subTest(prefix=prefix):
+                self.assertEqual('HAEJO-OK', parse_claude_events(stream(prefix + events()), 'session-1')['text'])
+                self.assertTrue(_observed_refusal_no_fallback(stream(prefix + refused), 'session-1'))
+        rejected = [[{**notice, **change}] for notice in (render, commands) for change in (
+            {'written_at': None}, {'written_at': 1798465529}, {'written_at': [stamp]}, {'written_at': ''},
+            {'written_at': 'PRIVATE'}, {'written_at': '2026-12-28'}, {'written_at': stamp + ' '},
+            {'written_at': '2026-13-28T13:45:29.101Z'}, {'written_at': '2026-12-28T24:00:00.000Z'},
+            {'written_at': '2026-12-28 13:45:29.101Z'}, {'written_at': stamp[:-1] + '+00:00'},
+            {'extra': 'unobserved'}, {'writtenAt': stamp}, {'session_id': 'other'}, {'tools': []})]
+        rejected += [[render, render], [commands, commands]]
+        for prefix in rejected:
+            with self.subTest(prefix=prefix):
+                with self.assertRaises(ClaudeProtocolError):
+                    parse_claude_events(stream(prefix + events()), 'session-1')
+                self.assertFalse(_observed_refusal_no_fallback(stream(prefix + refused), 'session-1'))
+        exposed = [render, {**events()[0], 'tools': ['Bash']}] + events()[1:]
+        with self.assertRaises(ClaudeProtocolError):
+            parse_claude_events(stream(exposed), 'session-1')
+
     def test_observed_refusal_fallback_is_rejected_with_specific_diagnostic(self):
         def launch(argv, *args):
             sid = argv[argv.index('--session-id') + 1]
