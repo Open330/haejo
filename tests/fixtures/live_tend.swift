@@ -575,7 +575,7 @@ func split(_ agents: [[String: Any]], _ unassigned: Any) -> String {
                                 loose("%26", kind: "shell"), loose("%27", cwd: "relative"), loose("%28", socket: "de fault"),
                                 loose("%29", host: "remote"), loose("%30", host: NSNull()), loose("%3 1"),
                                 loose("%32", host: "herdr"), loose("%33", host: 1), loose("%37", host: "TMUX"),
-                                loose("%38", host: "tmux "), loose("%39", host: "jiun-mbp")]
+                                loose("%38", host: "tmux "), loose("%39", host: "remote-mac")]
     // Assigned rows on another host or backend are refused as well.
     let foreignHosts: [(String, Any)] = [("%34", "remote"), ("%35", NSNull()), ("%36", "herdr")]
     let foreign: [[String: Any]] = foreignHosts.map { pane, host in

@@ -115,8 +115,14 @@ session.onChange = { changes += 1 }
     check(session.approvalID == nil, "\(name): stays locked (\(session.status))", line: line)
 }
 
-// `check progressive` runs only the short progressive-listing checks (end of this file),
-// so each run stays far inside the watchdog.
+// Independent rigs have their own process budget. Never shorten an approval
+// delay or a negative observation to fit every scenario under one watchdog.
+if CommandLine.arguments.dropFirst().first == "rigs" {
+    await rigChecks()
+    if failures == 0 { print("live-agent-rigs-pass"); exit(0) }
+    print("failures: \(failures)")
+    exit(1)
+}
 if CommandLine.arguments.dropFirst().first == "progressive" {
     await progressiveChecks()
     if failures == 0 { print("live-agent-progressive-pass"); exit(0) }
@@ -578,6 +584,8 @@ await yieldAgentLoop()
 check(transport.sent.count == 18 && transport.pendingSends == 0, "total sends \(transport.sent.count)")
 check(changes > 0, "onChange fired")
 
+if failures == 0 { print("live-agent-session-pass") } else { print("failures: \(failures)"); exit(1) }
+
 // 14. Remembered destination: only the last agent picked by hand and queued, only on this
 // open's first fresh roster, only when it is there unchanged in every field and unambiguous.
 // Each rig is its own session object (its own launch-scoped memory) with its own transport.
@@ -626,6 +634,7 @@ check(changes > 0, "onChange fired")
         check(session.status.contains("전달했어요"), "learned: \(session.status)", line: line)
     }
 }
+@MainActor func rigChecks() async {
 let hint = LiveAgentSession.preselectedHint
 
 // 14a. First use never infers, not even a sole agent.
@@ -1004,7 +1013,7 @@ do {
     rig.session.close()
 }
 
-if failures == 0 { print("live-agent-session-pass") } else { print("failures: \(failures)"); exit(1) }
+}
 
 // MARK: - Progressive listing (run with the `progressive` argument)
 

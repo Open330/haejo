@@ -207,15 +207,15 @@ class AgentSessionBehaviourTests(unittest.TestCase):
             self.assertEqual(0, built.returncode, built.stderr[-4000:])
             self.assertNotIn('warning:', built.stderr)
             env = {'PATH': '/usr/bin:/bin', 'HOME': str(folder), 'TMPDIR': str(folder)}
-            result = subprocess.run([str(folder / 'check')], capture_output=True, text=True, timeout=120, env=env)
-            self.assertEqual(0, result.returncode, result.stdout + result.stderr)
-            self.assertIn('live-agent-session-pass', result.stdout)
-            # The short progressive-listing checks run as their own process, inside the same watchdog.
-            progressive = subprocess.run([str(folder / 'check'), 'progressive'], capture_output=True, text=True,
-                                         timeout=120, env=env)
-            self.assertEqual(0, progressive.returncode, progressive.stdout + progressive.stderr)
-            self.assertIn('live-agent-progressive-pass', progressive.stdout)
-            self.assertNotIn('live-agent-session-pass', progressive.stdout)
+            # Each group keeps the same watchdog and must produce its own
+            # completion marker. An ignored argument must not skip a group.
+            groups = [('session', []), ('rigs', ['rigs']), ('progressive', ['progressive'])]
+            for group, args in groups:
+                with self.subTest(group=group):
+                    result = subprocess.run([str(folder / 'check'), *args], capture_output=True,
+                                            text=True, timeout=120, env=env)
+                    self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+                    self.assertEqual([f'live-agent-{group}-pass'], result.stdout.splitlines())
 
     def test_swift6(self):
         self.run_checks('6')
