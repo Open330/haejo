@@ -102,18 +102,17 @@ class Match:
     params: dict
 
 
-# Folders addressed by their Korean name map to the menu item's own title,
-# because the menu bar is the thing being driven and it speaks the system's
-# language, not the user's.
+# Folders addressed by their Korean name map to the recipe's input name; binding
+# the recipe turns that into the title this Mac's language shows (mac_folders).
 _FOLDERS = {
     "다운로드": "Downloads", "내려받기": "Downloads", "downloads": "Downloads",
     "문서": "Documents", "도큐먼트": "Documents", "documents": "Documents",
     "데스크탑": "Desktop", "데스크톱": "Desktop", "바탕화면": "Desktop",
     "desktop": "Desktop",
     "홈": "Home", "홈폴더": "Home", "home": "Home",
-    "응용프로그램": "Applications", "앱": "Applications",
+    "응용프로그램": "Applications", "응용 프로그램": "Applications", "앱": "Applications",
     "applications": "Applications",
-    "최근": "Recents", "최근항목": "Recents", "recents": "Recents",
+    "최근": "Recents", "최근항목": "Recents", "최근 사용": "Recents", "recents": "Recents",
 }
 
 _OPS = {"+": "+", "-": "-", "*": "*", "x": "*", "×": "*", "/": "/", "÷": "/",
@@ -164,21 +163,6 @@ def _frontmost() -> str:
     from AppKit import NSWorkspace
     app = NSWorkspace.sharedWorkspace().frontmostApplication()
     return str(app.bundleIdentifier() or app.localizedName()) if app else ""
-
-
-_WEEKDAY_KO = ["월요일", "화요일", "수요일", "목요일", "금요일", "토요일", "일요일"]
-
-
-def _today(_m: re.Match) -> dict:
-    """Today's weekday, in both the app's language and the user's.
-
-    Calendar labels its day columns in the system's language while this process
-    computes in its own, so the recipe is given both spellings and matches
-    whichever the screen actually shows.
-    """
-    import datetime
-    t = datetime.date.today()
-    return {"weekday_en": t.strftime("%A"), "weekday_ko": _WEEKDAY_KO[t.weekday()]}
 
 
 # Intent resolution: map a natural-language request to a stored recipe AND the
@@ -289,7 +273,7 @@ _INTENT_RULES: list[tuple[re.Pattern, str, object, set]] = [
     (re.compile(r"(메일|이메일|mail|inbox|받은\s*편지)"), "mail_inbox",
      lambda m: {}, set()),
     (re.compile(r"(오늘|today).{0,6}(일정|스케줄|약속|schedule)"
-                r"|(일정|스케줄).{0,4}(뭐|뭔가|있어|알려)"), "calendar_today", _today,
+                r"|(일정|스케줄).{0,4}(뭐|뭔가|있어|알려)"), "calendar_today", lambda _m: {},
      # This one really is about today, so saying so is not extra meaning.
      {"time:today"}),
     # A question about a folder is answered, not acted on; it is checked first
@@ -1155,7 +1139,8 @@ class Agent:
         canonical = textedit_save_as().bind(filename=name, folder=folder)
         if canonical.to_json() != flow.to_json():
             return None
-        if folder != "Downloads" or not isinstance(name, str) or not name.endswith('.rtf'):
+        from .mac_folders import english
+        if english(folder) != "Downloads" or not isinstance(name, str) or not name.endswith('.rtf'):
             # Automatic evidence must not disable existing recipe operations
             # outside this adapter's supported new-RTF projection.
             return None

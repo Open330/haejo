@@ -25,7 +25,7 @@ import time
 import uuid
 
 from .provider_result import (ABSENT_CODES, CANCELLED_MESSAGE, ModelNotInstalled, ProviderAttempt, ProviderError, ProviderResult, ProviderUnavailable,
-                              UNAVAILABLE_REASONS, classify_unavailable)
+                              UNAVAILABLE_REASONS, classify_unavailable, unavailable_words)
 from .provider_observation import collecting_provider_calls, record_provider_result
 from .model_budget import ModelCancelled, raise_if_model_cancelled, remaining_model_seconds
 
@@ -324,6 +324,8 @@ def reach_model(prompt: str, provider: str = "auto",
         if result.status != "ok" or not result.text:
             if result.error is not None and result.error.code == ModelNotInstalled.__name__:
                 raise ModelNotInstalled(_not_installed(provider))
+            if result.error is not None and result.error.code in UNAVAILABLE_REASONS:
+                raise ProviderUnavailable(result.error.code)   # the caller says it in words
             raise RuntimeError("model request failed")
         return result.text
     from .helper import InheritedHelperDriver
@@ -336,6 +338,8 @@ def reach_model(prompt: str, provider: str = "auto",
             code = getattr(helper, "last_ask_error", None)
             if code == ModelNotInstalled.__name__:
                 raise ModelNotInstalled(_not_installed(provider))
+            if code in UNAVAILABLE_REASONS:
+                raise ProviderUnavailable(code)
             code = code if isinstance(code, str) and re.fullmatch(r"[A-Za-z_]{1,40}", code) else "unknown"
             raise RuntimeError(f"런처가 모델 답을 받지 못했습니다 ({code})")
         return text
@@ -999,9 +1003,8 @@ def _author(intent: str, driver: Driver, target: str | None,
             # The provider fell over mid-loop. Losing the attempt that already
             # succeeded because a LATER call could not be made would throw away
             # work the person paid for; stop here and hand back what we have.
+            # The reason is said once: below with the recipe, or by the caller.
             last_error = e
-            if narrate:
-                narrate(f"  ⚠ 더 고치지 못했습니다 — {e}")
             break
         if not verify:
             return flow
@@ -1017,7 +1020,7 @@ def _author(intent: str, driver: Driver, target: str | None,
         # anything would throw away work the person already paid for — but it is
         # handed over labelled, not as if it had passed.
         if narrate:
-            narrate(f"  ⚠ 확인하지 못한 채로 저장합니다 — {last_error}")
+            narrate(f"  ⚠ 확인하지 못한 채로 저장합니다 — {unavailable_words(str(last_error)) or last_error}")
         return last_flow
     raise last_error if last_error else RuntimeError("레시피를 만들지 못했습니다")
 
@@ -1092,7 +1095,14 @@ def _attempt(prompt: str, intent: str, target: str, provider: str, obs: dict,
     if spec.get('target') != target:
         raise ValueError('authored target differs from observed target')
     spec["_intent"] = intent          # provenance for the authorization scope
-    flow = _to_flow(spec, target_identity=target_identity)
+    try:
+        flow = _to_flow(spec, target_identity=target_identity)
+    except KeyError as e:
+        raise ValueError(f"recipe is missing {e}") from e
+    except (TypeError, AttributeError) as e:
+        # An invented selector field or a list where an object belongs is the
+        # model's mistake like any other: say so and let it correct itself.
+        raise ValueError(f"malformed recipe: {e}") from e
     _check_authored_literal_ambiguity(flow, obs['tree'])
     # A recipe that cannot verify its own typing would be refused at run time,
     # which is a confusing way to learn the model forgot something. Give such a

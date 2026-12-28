@@ -183,7 +183,7 @@ class ScreenRecordingLineTests(unittest.TestCase):
     """doctor said "enable this app" for screen recording without naming it."""
     def check(self):
         from haejo.onboard import Check
-        return Check("screen_recording", False, "화면 읽기 권한(화면 기록)", "…", "x-apple:…")
+        return Check("screen_recording", False, "화면 읽기 권한(화면 및 시스템 오디오 녹음)", "…", "x-apple:…")
 
     def test_the_helpers_own_answer_is_reported_when_it_does_the_work(self):
         from haejo.onboard import _screen_recording_for

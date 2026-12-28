@@ -99,7 +99,7 @@ def finder_open_folder() -> Flow:
     sits, and is driven entirely from the menu bar: `Go > Downloads` needs no
     window to exist first and no coordinates to be guessed.
     """
-    path = ["Go", "{{folder}}"]
+    path = [["Go", "이동"], "{{folder}}"]
     return Flow(
         name="finder_open_folder", target="com.apple.finder",
         params={"folder": "Downloads"},
@@ -124,7 +124,7 @@ def finder_count_items() -> Flow:
     including what is scrolled out of view. `finder_list_items` names them
     instead; "몇 개야?" and "뭐 있어?" are different questions.
     """
-    path = ["Go", "{{folder}}"]
+    path = [["Go", "이동"], "{{folder}}"]
     return Flow(
         name="finder_count_items", target="com.apple.finder",
         params={"folder": "Downloads"},
@@ -158,7 +158,7 @@ def finder_list_items() -> Flow:
     drive and the folders above, not to the folder that was asked about. The
     rightmost column is the answer.
     """
-    path = ["Go", "{{folder}}"]
+    path = [["Go", "이동"], "{{folder}}"]
     return Flow(
         name="finder_list_items", target="com.apple.finder",
         params={"folder": "Downloads"},
@@ -199,7 +199,7 @@ def mail_inbox() -> Flow:
     screen a moment ago.
     """
     CELL = "Mail.messageList"
-    inbox = ["Mailbox", ["Go to Favorite Mailbox", "즐겨찾는 메일함으로 이동"],
+    inbox = [["Mailbox", "메일상자"], ["Go to Favorite Mailbox", "즐겨찾기 메일상자로 이동"],
              ["All Inboxes", "모든 받은 편지함"]]
 
     def column(name: str, identifier: str) -> Capture:
@@ -234,39 +234,52 @@ def mail_inbox() -> Flow:
 def calendar_today() -> Flow:
     """What is on today — the request a calendar exists to answer.
 
-    Calendar lays the week out as one list per day, labelled with the weekday in
-    the SYSTEM's language, and each event carries its whole summary (title, time,
-    place) in its description. So the recipe scopes to today's column and reads
-    the descriptions out; it never switches the window to day view, because the
-    week the person is looking at is a view they chose.
+    Calendar draws a day or a week as one list per day, whose identifier holds
+    the date, and the month as one list per day, titled with the date. Each
+    event carries its whole summary (title, time, place) in its description. So
+    the recipe scopes to today's list in whichever view is open and reads the
+    descriptions out; it never switches the view, because that is one the
+    person chose.
 
-    The weekday arrives as both spellings, since the app writes it in the
-    system's language while the caller computes it in its own. An empty column
-    is a real answer here — a free day — which is why the postcondition proves
-    the column is on screen before the capture concludes anything from its
-    being empty.
+    The month's title arrives in both languages, since the app writes it in the
+    system's while the caller computes it in its own. `Flow.bind` fills them
+    in for the day it runs. An empty list is a real answer here — a free day —
+    which is why each read first finds today's list on screen before it
+    concludes anything from its being empty. In the year view there is no such
+    list and the run stops.
     """
-    today = ["{{weekday_en}}", "{{weekday_ko}}"]
-    go_today = ["View", ["Go to Today", "오늘로 이동"]]
+    weekday = ["{{weekday_en}}", "{{weekday_ko}}"]
+    date = ["{{today_en}}", "{{today_ko}}"]
+    go_today = [["View", "보기"], ["Go to Today", "오늘로 이동"]]
+    MONTH = "month-container"   # its line quotes the value only when a comma is in it
+    column = "{{today_column}}"
+    # Read by date already: the month, or a column that carries today's.
+    DATED = Postcondition(field=Selector(identifier=["month-container", column]), exists=True)
+
+    def read(today: Selector, names: list, role: str, intent: str, skip: Postcondition) -> Step:
+        return Step("read", today, intent_text=intent, safety=LOOK, skip_if=skip,
+                    postcondition=Postcondition(field=today, contains="List"),
+                    captures=[Capture(name="오늘 일정", many=True, limit=50, empty_ok=True,
+                                      field=Selector(role=role, ancestor=names, in_focused_window=True),
+                                      attribute="Description")])
+
     return Flow(
         name="calendar_today", target="com.apple.iCal",
-        params={"weekday_en": "Monday", "weekday_ko": "월요일"},
+        params={"today_column": None, "weekday_en": None, "weekday_ko": None, "today_en": None, "today_ko": None},
         steps=[
+            # Proved by the read that follows, which needs today on screen.
             Step("menu", params={"path": go_today},
-                 intent_text="오늘 날짜를 봅니다", safety=LOOK,
+                 intent_text="오늘 날짜를 봅니다", safety=LOOK, unverified_ok=True,
                  binding=ContextBinding(bundle_id="com.apple.iCal",
                                         operation="menu",
-                                        params_digest=pin_params({"path": go_today})),
-                 postcondition=Postcondition(
-                     field=Selector(role="List", desc=today,
-                                    in_focused_window=True),
-                     contains="List"),
-                 captures=[Capture(name="오늘 일정", many=True, limit=12,
-                                   empty_ok=True,
-                                   field=Selector(role="StaticText",
-                                                  ancestor=today,
-                                                  in_focused_window=True),
-                                   attribute="Description")]),
+                                        params_digest=pin_params({"path": go_today}))),
+            read(Selector(role="List", title=date, in_focused_window=True), date, "Button",
+                 "월 보기에서 오늘 일정을 읽습니다", Postcondition(absent=MONTH)),
+            read(Selector(role="List", identifier=column, in_focused_window=True), [column], "StaticText",
+                 "일·주 보기에서 오늘 일정을 읽습니다", Postcondition(absent="day-column-")),
+            # Columns named by the weekday alone, without a date anywhere.
+            read(Selector(role="List", desc=weekday, in_focused_window=True), weekday, "StaticText",
+                 "요일 칸에서 오늘 일정을 읽습니다", DATED),
         ])
 
 
@@ -320,8 +333,8 @@ def textedit_emphasize() -> Flow:
     the document is already bold — otherwise running "make it bold" twice would
     leave it plain, which is how this recipe failed the first time it ran.
     """
-    bold_box = Selector(role="CheckBox", desc="bold", in_focused_window=True)
-    bold_path = ["Format", ["Font", "폰트"], ["Bold", "볼드"]]
+    bold_box = Selector(role="CheckBox", desc=["bold", "볼드체"], in_focused_window=True)
+    bold_path = [["Format", "포맷"], ["Font", "서체"], ["Bold", "볼드체"]]
     return Flow(
         name="textedit_emphasize", target="com.apple.TextEdit",
         steps=[
@@ -329,7 +342,7 @@ def textedit_emphasize() -> Flow:
             # genuinely cannot verify itself. It is safe to leave unverified: it
             # changes no content, it is idempotent, and the next step's
             # postcondition fails loudly if the selection did not happen.
-            Step("menu", params={"path": ["Edit", ["Select All", "전체 선택"]]},
+            Step("menu", params={"path": [["Edit", "편집"], ["Select All", "모두 선택", "전체 선택"]]},
                  intent_text="글 전체를 선택합니다", safety=_scratch("선택 영역"),
                  unverified_ok=True),
             Step("menu", params={"path": bold_path},
@@ -354,7 +367,8 @@ def textedit_new_document() -> Flow:
     launched with nothing open shows a file picker, not a document — so the
     recipe has to reach the menu bar before there is anything on screen.
     """
-    path = ["File", ["New", "새로 만들기"]]
+    # Korean titles are the ones macOS 27.3 shows (read 2026-12-28).
+    path = [["File", "파일"], ["New", "신규"]]
     return Flow(
         name="textedit_new_document", target="com.apple.TextEdit",
         steps=[
@@ -444,7 +458,7 @@ def textedit_save_as() -> Flow:
     # — correctly, because two items answering one list of equivalents is not a
     # choice to make on the caller's behalf — and five save scenarios failed
     # with it. The guard was right; the list was wrong.
-    save_as = ["File", ["Save As…", "다른 이름으로 저장…"]]
+    save_as = [["File", "파일"], ["Save As…", "별도 저장…"]]
     name_field = Selector(role="TextField", identifier="saveAsNameTextField",
                           in_focused_window=True)
     # The popup's own value is the folder it will save into, so it doubles as
@@ -452,7 +466,7 @@ def textedit_save_as() -> Flow:
     where = Selector(role="PopUpButton", identifier="where popup",
                      in_focused_window=True)
     at_folder = Postcondition(field=where, equals="{{folder}}", attribute="Value")
-    sidebar = Selector(role="Outline", desc="sidebar", in_focused_window=True)
+    sidebar = Selector(role="Outline", desc=["sidebar", "사이드바"], in_focused_window=True)
     return Flow(
         name="textedit_save_as", target="com.apple.TextEdit",
         params={"filename": "무제.rtf", "folder": "Downloads"},
@@ -476,7 +490,7 @@ def textedit_save_as() -> Flow:
             # The label identifies the row; the row is what responds to the
             # click, so the selector matches the one and acts on the other.
             Step("click", Selector(role="StaticText", value="{{folder}}",
-                                   ancestor="sidebar", in_focused_window=True,
+                                   ancestor=["sidebar", "사이드바"], in_focused_window=True,
                                    click_ancestor=["Row", "Cell"]),
                  intent_text="'{{folder}}' 폴더를 고릅니다",
                  safety=_scratch("저장 위치"), skip_if=at_folder,

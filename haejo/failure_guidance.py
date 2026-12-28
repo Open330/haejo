@@ -14,6 +14,9 @@ import re
 
 from .execution_summary import RunOutcomeState
 
+# flow.py adds this to a missing target when the save panel shows no content.
+SAVE_PANEL_UNREADABLE = "저장 창은 열렸지만 macOS가 그 내용을 읽게 해 주지 않았어요"
+
 # code: (what happened, what to do about it)
 _WORDS = {
     "target_not_found": ("그 앱을 찾지 못했어요.",
@@ -54,10 +57,21 @@ _WORDS = {
     "target_busy": ("다른 작업이 그 앱을 쓰고 있었어요.", "그 작업이 끝났는지 확인하세요."),
     "input_busy": ("다른 작업이 입력을 쓰고 있었어요.", "그 작업이 끝났는지 확인하세요."),
     "indicator_unavailable": ("조작 중이라는 화면 표시를 켜지 못했어요.",
-                              "메뉴바에 Haejo 표시가 보이는지, 시스템 설정에서 화면 기록 권한이 켜져 있는지 확인하세요."),
+                              "메뉴바에 Haejo 표시가 보이는지, 시스템 설정의 ‘화면 및 시스템 오디오 녹음’에서 Haejo 권한이 켜져 있는지 확인하세요."),
     "observation_unavailable": ("앱 화면을 읽지 못했어요.", "앱 창이 열려 있는지 확인하세요."),
     "contract_invalidated": ("Flow에 적힌 내용이 지금 화면과 맞지 않아 멈췄어요.", "Flow를 고쳐야 할 수 있어요."),
     "commit_unverified": ("변경이 끝났는지 확인하지 못했어요.", ""),
+    "decision_unavailable": ("AI에게 물어보는 단계인데 물어볼 AI가 연결되지 않았어요.", ""),
+    "decision_failed": ("AI에게 물어보는 단계에서 답을 받지 못했어요.", ""),
+    "decision_invalid": ("AI에게 물어보는 단계에서 쓸 수 있는 답을 받지 못했어요.", ""),
+}
+
+# Not driver codes: _code_and_detail reads these from the detail of a common one.
+_DETAIL_WORDS = {
+    "front_app_not_allowed": ("지금 맨 앞에 있는 앱을 macOS가 Haejo Helper에 허용하지 않아, 쓰고 있는 입력을 건드리지 않는지 확인할 수 없었어요.",
+                              "조작할 앱을 맨 앞으로 가져오거나, 시스템 설정의 Haejo Helper 앱 목록에 지금 맨 앞에 있는 앱도 추가하세요."),
+    "save_panel_unreadable": (SAVE_PANEL_UNREADABLE + ".",
+                              "열려 있는 저장 창에서 직접 저장하거나 취소하세요. 앱을 하나씩 허용한 Mac에서는 macOS가 저장 창을 따로 막을 수 있어요."),
 }
 
 # Refused while the Flow was checked, usually before its first step. A decide
@@ -115,13 +129,17 @@ def _code_and_detail(row):
             code = detail.get("error") or code
         code = code or detail.get("error")
         detail = detail.get("detail")
+    if code == "action_failed" and detail == "user focus not allowed":
+        code = "front_app_not_allowed"
+    elif code == "target_missing" and isinstance(detail, str) and SAVE_PANEL_UNREADABLE in detail:
+        code = "save_panel_unreadable"
     return code if isinstance(code, str) else None, detail if isinstance(detail, str) else ""
 
 
 def _words(row, code):
     if row.get("action") in _READS and code in _READ_WORDS:
         return _READ_WORDS[code]
-    return _WORDS.get(code, ("", ""))
+    return _DETAIL_WORDS.get(code) or _WORDS.get(code, ("", ""))
 
 
 def explain(row):
@@ -136,11 +154,11 @@ def explain(row):
 
 
 def _only_read(result):
-    """Every step reached was a read or a wait, and no other action was tried.
+    """Every step reached was a read, a wait or a question to the AI, and no other action was tried.
 
     Any other row or event (a recovery, a walked branch) leaves this False."""
     steps = [row for row in result.log if row.get("step") is not None]
-    return (bool(steps) and all(row.get("action") in _READS and not row.get("target_terminated")
+    return (bool(steps) and all(row.get("action") in (*_READS, "decide") and not row.get("target_terminated")
                                 and row.get("walked") is None for row in steps)
             and all(event.get("action", {}).get("name") == "read" for event in result.events))
 

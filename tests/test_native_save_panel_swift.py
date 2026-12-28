@@ -133,6 +133,12 @@ mustReject { try reader.revalidate(window, witness: witness) }
 let plain = try reader.read(window)
 precondition(plain.format == nil && plain.formatValue == "Plain Text")
 mustReject { _ = try reader.read(window, requireFormat: true) }
+// The same format on a Korean Mac; the kind with attachments is still another one.
+set(format, "AXValue", "리치 텍스트 문서" as NSString)
+let korean = try reader.read(window, requireFormat: true)
+precondition(korean.format == "rtf" && korean.formatValue == "리치 텍스트 문서")
+set(format, "AXValue", "첨부 파일이 있는 리치 텍스트 문서" as NSString)
+mustReject { _ = try reader.read(window, requireFormat: true) }
 set(format, "AXValue", "Rich Text Document" as NSString)
 set(commit, "AXEnabled", NSNumber(value: 1))
 mustReject { _ = try reader.read(window) }

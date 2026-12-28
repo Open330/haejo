@@ -6,7 +6,7 @@ REASONS = frozenset({'readiness_deadline', 'readiness_nodes', 'readiness_batch_f
                     'ax_timeout_unavailable', 'ax_timeout_reset_failed', 'titlebar_point_unavailable',
                     'modal_or_unverifiable', 'identity_changed', 'dispatched_unverified',
                     'unclassified_refusal', 'foreground_refusal', 'user_focus_unavailable',
-                    'user_focus_unsupported', 'user_focus_malformed', 'user_focus_query_failed',
+                    'user_focus_unsupported', 'user_focus_malformed', 'user_focus_query_failed', 'user_focus_not_allowed',
                     'user_foreground_changed', 'user_focus_deadline', 'validation_headroom',
                     'target_window_not_focused', 'target_input_changed', 'target_focus_outside_window',
                     'target_input_not_focused', 'target_row_not_in_focused_list'})

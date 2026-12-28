@@ -174,7 +174,7 @@ def model_decider(provider: str = "auto", narrate=None):
             spec = _extract_json(reach_model(prompt, provider, expect_json=True))
         except Exception as exc:
             if narrate:
-                narrate(f"  (글을 받지 못했습니다: {exc})")
+                narrate(f"  (글을 받지 못했습니다: {unavailable_words(str(exc)) or exc})")
             return None
         text = spec.get("text") if isinstance(spec, dict) else None
         return text if isinstance(text, str) else None

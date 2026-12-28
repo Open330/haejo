@@ -42,7 +42,7 @@ class VisualFallbackWiringTests(unittest.TestCase):
             allowed = self.d.visual_read()
         self.assertFalse(allowed['available'])
         self.assertEqual('screen_capture_permission_missing', allowed['reason'])
-        self.assertIn('화면 기록', allowed['detail'])
+        self.assertIn('화면 및 시스템 오디오 녹음', allowed['detail'])
 
     def test_capture_refuses_a_window_nobody_observed(self):
         answer = self.d.capture('fixture')

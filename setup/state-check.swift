@@ -131,6 +131,12 @@ import Foundation
   assert(settingsDialogs([password, mainWindow], main: 10) == [password.bounds])
   assert(settingsDialogs([largeModal, mainWindow], main: 10) == [largeModal.bounds])
   assert(settingsDialogs([mainWindow], main: 10).isEmpty)
+  // The file panel as macOS 27.3 reports it: 880x448 at the modal level, never the main window.
+  let filePanel = SettingsWindowCandidate(id: 13, bounds: CGRect(x: 360, y: 191, width: 880, height: 448), layer: 8)
+  assert(settingsWindowLayers == [0, 8])
+  assert(settingsMainWindow([filePanel, mainWindow], anchoredID: nil)?.id == 10)
+  assert(settingsMainWindow([filePanel], anchoredID: nil) == nil)
+  assert(settingsDialogs([filePanel, mainWindow], main: 10) == [filePanel.bounds])
   assert(guideCovers(CGRect(x: 200, y: 200, width: 300, height: 480), dialogs: [password.bounds]))
   assert(!guideCovers(CGRect(x: 812, y: 100, width: 300, height: 480), dialogs: [password.bounds]))
   print("Settings anchor: delayed window, password-only, modal front, lost anchor and movement PASS")

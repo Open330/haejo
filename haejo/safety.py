@@ -302,8 +302,9 @@ def document_edit_effects(action: dict, target_line: str = "", *, target: str = 
             return part if isinstance(part, list) else [part]
         roots, leaves = alternatives(path[0]), alternatives(path[-1])
         edit = {"Cut", "Paste", "Paste and Match Style", "Delete", "Undo", "Redo",
-                "오려두기", "붙여넣기", "스타일 일치시켜 붙여넣기", "삭제", "실행 취소", "실행 복귀"}
+                "오려두기", "붙여넣기", "붙여넣고 스타일 일치", "스타일 일치시켜 붙여넣기", "삭제", "실행 취소", "실행 복귀"}
         formatting = {"Bold", "Italic", "Underline", "Bigger", "Smaller", "굵게", "볼드",
+                      "볼드체", "이탤릭체", "밑줄체", "크게", "작게",
                       "기울임꼴", "밑줄", "더 크게", "더 작게", "Make Plain Text",
                       "Make Rich Text", "일반 텍스트 만들기", "리치 텍스트 만들기"}
         if ((any(x in ("Edit", "편집") for x in roots) and any(x in edit for x in leaves))
@@ -345,7 +346,8 @@ def effects_of(action: dict, target_line: str = "", *, target: str = "") -> tupl
         # A background app or an unfamiliar menu root does not make them transient.
         edits = {"cut", "paste", "paste and match style", "delete", "undo", "redo",
                  "bold", "italic", "underline", "bigger", "smaller", "make plain text", "make rich text",
-                 "오려두기", "붙여넣기", "스타일 일치시켜 붙여넣기", "삭제", "실행 취소", "실행 복귀",
+                 "오려두기", "붙여넣기", "붙여넣고 스타일 일치", "스타일 일치시켜 붙여넣기", "삭제", "실행 취소", "실행 복귀",
+                 "볼드체", "이탤릭체", "밑줄체", "크게", "작게",
                  "굵게", "볼드", "기울임꼴", "밑줄", "더 크게", "더 작게", "일반 텍스트 만들기", "리치 텍스트 만들기"}
         if any(isinstance(title,str) and title.strip().casefold().rstrip(".…") in edits for title in leaves):
             return {"write_persistent"}, "메뉴 명령은 저장되는 내용을 변경할 수 있습니다"

@@ -16,6 +16,7 @@ from .commit_evidence import (SavePanelCommitPreparation, save_panel_dispatch_pa
 
 
 TARGET = 'com.apple.TextEdit'
+FRONT_APP_NOT_ALLOWED = 'macOS가 지금 맨 앞에 있는 앱을 Haejo Helper에 허용하지 않아 입력 위치를 확인하지 못했습니다.'
 SNAPSHOT_CAPABILITY = 'evidence.document_snapshot'
 
 
@@ -28,16 +29,20 @@ def explain_save_as_menu_refusal(path, reply):
     if (reply.get('type') != 'error' or reply.get('error') != 'action_failed'
             or reply.get('reason_code') != 'menu_preparation_failed'
             or reply.get('effect') != 'not_started'
-            or not isinstance(path, list) or len(path) != 2 or path[0] not in ('File', '파일')):
+            or not isinstance(path, list) or len(path) != 2
+            or path[0] not in ('File', '파일', ['File', '파일'])):
         return reply
     labels = path[1] if isinstance(path[1], list) else [path[1]]
-    if not labels or any(label not in ('Save As…', '다른 이름으로 저장…') for label in labels):
+    if not labels or any(label not in ('Save As…', '별도 저장…', '다른 이름으로 저장…') for label in labels):
         return reply
     reason = reply.get('detail')
     if reason == 'window observation or process changed':
         cause = 'TextEdit 창이나 앱의 상태가 바뀌었습니다.'
     elif reason == 'user focus query failed':
         cause = '현재 포커스를 확인하지 못했습니다.'
+    elif reason == 'user focus not allowed':
+        return {**reply, 'detail': f'{FRONT_APP_NOT_ALLOWED} 저장 명령은 보내지 않았습니다. '
+                f'TextEdit를 맨 앞으로 가져온 뒤 다시 시도하세요. ({reason})'}
     else:
         return reply
     return {**reply, 'detail': f'{cause} 저장 명령은 보내지 않았습니다. 앱 전환이 끝난 뒤 '

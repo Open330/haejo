@@ -2696,6 +2696,7 @@ func prepareBackgroundWindow(_ obsID: String, _ target: String, _ element: AXUIE
         case "user focus unsupported": reason = "user_focus_unsupported"
         case "user focus malformed": reason = "user_focus_malformed"
         case "user focus query failed": reason = "user_focus_query_failed"
+        case "user focus not allowed": reason = "user_focus_not_allowed"
         case "user foreground changed": reason = "user_foreground_changed"
         case "user focus deadline expired": reason = "user_focus_deadline"
         default: reason = result["type"] as? String == "acted" ? "dispatched_unverified" : "unclassified_refusal"
@@ -5954,7 +5955,7 @@ func indicatorRefusal(_ what: String = "") -> [String: Any] {
     case "menu_item_unavailable":
         advice = "메뉴바에 'Haejo' 표시를 만들지 못했습니다."
     default:
-        advice = "화면 기록 표시를 시작하지 못했습니다. 시스템 설정 > 개인정보 보호 및 보안 > 화면 기록 에서 "
+        advice = "화면 기록 표시를 시작하지 못했습니다. 시스템 설정 > 개인정보 보호 및 보안 > 화면 및 시스템 오디오 녹음 에서 "
                + "'\(permissionHolderName)' 가 켜져 있는지 확인해 주세요."
     }
     return ["type": "error", "error": "indicator_unavailable", "effect": "not_started",
@@ -6101,7 +6102,7 @@ func captureWindow(_ obsID: String, _ target: String,
     }
 
     guard ensureVisibleControl(forPID: p) else {
-        return refuse("indicator_unavailable", "조작 표시를 켤 수 없어 중단했습니다 — 시스템 설정 > 개인정보 보호 및 보안 > 화면 기록 에서 '\(permissionHolderName)' 를 켜주세요")
+        return refuse("indicator_unavailable", "조작 표시를 켤 수 없어 중단했습니다 — 시스템 설정 > 개인정보 보호 및 보안 > 화면 및 시스템 오디오 녹음 에서 '\(permissionHolderName)' 를 켜주세요")
     }
 
     // ScreenCaptureKit answers asynchronously; the wait is bounded and a late
@@ -6138,7 +6139,7 @@ func captureWindow(_ obsID: String, _ target: String,
                     "helper_preflight": preflight,
                     "helper_binary": Bundle.main.executablePath ?? "unknown",
                     "helper_bundle_id": Bundle.main.bundleIdentifier ?? "none",
-                    "fix": "시스템 설정 > 개인정보 보호 및 보안 > 화면 기록 에서 "
+                    "fix": "시스템 설정 > 개인정보 보호 및 보안 > 화면 및 시스템 오디오 녹음 에서 "
                          + "'\(permissionHolderName)' 를 켜주세요"]
         }
         return refuse("visual_read_failed", failure)
@@ -7478,7 +7479,7 @@ func documentScopedSaveAction(_ action: [String: Any], selectedPath: String?) ->
           let selectedPath, let wanted = action["focused_document"] as? String,
           wanted.precomposedStringWithCanonicalMapping == selectedPath.precomposedStringWithCanonicalMapping,
           let path = action["path"] as? [Any], path.count == 2,
-          path[0] as? String == "File",
+          path[0] as? [String] == ["File", "파일"],
           let titles = path[1] as? [String], titles == ["Save", "저장"] else { return false }
     return true
 }
