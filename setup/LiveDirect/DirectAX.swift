@@ -26,6 +26,17 @@ struct DirectAX: @unchecked Sendable, DirectViewport {
 
     private(set) var needsScroll = false
     private(set) var expanded: Bool?
+    private(set) var evidence: DirectTextEvidence<AXUIElement>?
+    // Only page text/context and the requested new evidence may differ.
+    // Never use this narrower comparison for an approval or a retry.
+    func sameClickTarget(_ fresh: DirectAX) -> Bool {
+        var expected = self
+        expected.visible = fresh.visible
+        expected.context = fresh.context
+        expected.evidence = fresh.evidence
+        return !needsScroll && expected == fresh
+    }
+
     var width: Double { frame.width }
     var height: Double { frame.height }
     var anchor: DirectAX {
@@ -147,7 +158,14 @@ struct DirectAX: @unchecked Sendable, DirectViewport {
     private static func snapshot(_ command: DirectCommand, pid: pid_t, trace: DirectTrace,
                                  deadline: TimeInterval) throws -> Snapshot {
         let name: String, writing: Bool
+        var expectedText: String?
+        var evidence: DirectTextEvidence<AXUIElement>?
         switch command {
+        case .pressAndCheck(let label, let expected):
+            guard DirectOptions.current.enabled else { throw DirectFault.unsupported }
+            name = label
+            writing = false
+            expectedText = expected
         case .press(let label): name = label; writing = false
         case .fill(let label, _): name = label; writing = true
         case .stop: throw DirectFault.cancelled
@@ -214,11 +232,19 @@ struct DirectAX: @unchecked Sendable, DirectViewport {
             if role == "AXTextField" || role == "AXTextArea" || role == "AXComboBox" {
                 guard try read(node, "AXSubrole") as? String != "AXSecureTextField" else { throw DirectFault.secure }
             }
+            var matchesText = false
             try readText(node, role) { key, text in
+                if key == "AXStaticText/AXValue", text == expectedText { matchesText = true }
                 visible.add(key, text)
                 if inside || role == "AXWebArea" { page.add(key, text) }
             }
             guard inside else { continue }
+            if matchesText {
+                guard browser, webAreas == 1, evidence == nil else { throw DirectFault.duplicate }
+                let frame = try bounds(node)
+                guard rect.contains(frame), try hit(node, at: frame) else { throw DirectFault.occluded }
+                evidence = DirectTextEvidence(node: node, frame: frame)
+            }
             if role == "AXSecureTextField" { throw DirectFault.secure }
             if contextRoles.contains(role) { fields.append((node, role)) }
             guard roles.contains(role) else { continue }
@@ -254,6 +280,11 @@ struct DirectAX: @unchecked Sendable, DirectViewport {
         if DirectOptions.current.enabled {
             if match.role == "AXButton" { match.expanded = try read(match.element, "AXExpanded") as? Bool }
             match.needsScroll = try !rect.contains(match.frame) || !hit(match.element, at: match.frame)
+        }
+        if expectedText != nil {
+            guard browser, webAreas == 1, match.role == "AXButton",
+                  document?.isEmpty == false || webURL?.isEmpty == false else { throw DirectFault.unsupported }
+            match.evidence = evidence
         }
         try match.current(app: app)
         match.context = try context(fields)
@@ -397,6 +428,11 @@ struct DirectAX: @unchecked Sendable, DirectViewport {
               try Self.read(element, "AXRole") as? String == role,
               (try Self.read(element, "AXSubrole") as? String ?? "") == subrole,
               try Self.names(element) == labels else { throw DirectFault.changed }
+        if let evidence {
+            guard try Self.read(evidence.node, "AXRole") as? String == "AXStaticText",
+                  try Self.bounds(evidence.node) == evidence.frame,
+                  try Self.hit(evidence.node, at: evidence.frame) else { throw DirectFault.changed }
+        }
         if let previous {
             guard try Self.read(element, "AXValue") as? String == previous else { throw DirectFault.valueChanged }
         }
@@ -450,6 +486,10 @@ struct DirectAX: @unchecked Sendable, DirectViewport {
     @MainActor func perform(_ command: DirectCommand) -> AXError {
         guard !needsScroll, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return .invalidUIElement }
         switch command {
+        case .pressAndCheck:
+            guard DirectOptions.current.enabled, role == "AXButton", previous == nil,
+                  evidence == nil else { return .illegalArgument }
+            return AXUIElementPerformAction(element, "AXPress" as CFString)
         case .press where previous == nil:
             return AXUIElementPerformAction(element, "AXPress" as CFString)
         case .fill(_, let value) where previous != nil:

@@ -127,7 +127,7 @@ enum DirectStep: Equatable {
             if previous == value { return .unchanged }
             if !focused { return afterFocus ? .refuseFocus : .focus }
             return .dispatch
-        case .press: return previous == nil && !afterFocus ? .dispatch : .refuseChange
+        case .press, .pressAndCheck: return previous == nil && !afterFocus ? .dispatch : .refuseChange
         case .stop: return .refuseChange
         }
     }
@@ -136,6 +136,18 @@ enum DirectStep: Equatable {
 struct DirectReadback {
     /// Waits between reads: 80, 240, 560 and 1060 ms after dispatch.
     static let delays = [80, 160, 320, 500]
+    /// The closest pair of reads in that schedule.
+    static let minimumGap = 160
+
+    /// How long to wait before read `index` (0...3), given the milliseconds
+    /// since dispatch. Enabled: aim at the fixed times so slow reads do not add
+    /// up, but keep the minimum gap after the previous read even when late.
+    /// The last read never starts before 1060 ms. Off: the plain relative wait.
+    static func waitMilliseconds(index: Int, elapsed: Int, enabled: Bool) -> Int {
+        guard enabled else { return delays[index] }
+        let due = delays[...index].reduce(0, +)
+        return max(due - max(elapsed, 0), index == 0 ? 0 : minimumGap)
+    }
 
     /// Progress only, never success. It crosses to the main actor, so it can
     /// arrive after a stop or a result. Check it again right before display.

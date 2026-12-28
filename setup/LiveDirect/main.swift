@@ -290,25 +290,36 @@ final class CommandPanel: NSPanel {
     private func verifyClick(_ target: DirectAX, command: DirectCommand, trace: DirectTrace) {
         let enabled = DirectOptions.current.enabled
         let unknown = DirectClick.unverified.message(enabled: enabled)
-        guard enabled, target.role == "AXButton", target.expanded != nil else {
+        let checkingText: Bool
+        if case .pressAndCheck = command { checkingText = true } else { checkingText = false }
+        guard enabled, target.role == "AXButton", checkingText || target.expanded != nil else {
             trace.log("click_result=unverified")
             reset(unknown)
             return
         }
         let version = revision
         session.beginVerification()
-        tell("클릭 요청을 보냈습니다. 버튼 상태를 확인 중입니다.")
+        tell(checkingText ? "클릭 요청을 보냈습니다. 요청한 문구가 나타났는지 확인 중입니다." :
+            "클릭 요청을 보냈습니다. 버튼 상태를 확인 중입니다.")
         worker = Task {
-            var samples = [Bool?]()
+            var samples = [DirectAX]()
             for _ in 0..<2 {
                 guard revision == version, !Task.isCancelled else { return }
                 guard let (fresh, finished) = try? await scan(command, pid: target.pid, id: trace.id,
                                                               version: version, phase: "click_readback"),
                       now - finished < 0.03 else { break }
-                samples.append(target.expansionSample(fresh))
+                samples.append(fresh)
             }
             guard revision == version, !Task.isCancelled else { return }
-            let outcome = DirectClick.outcome(before: target.expanded, samples: samples)
+            if checkingText {
+                let observed = DirectTextEvidence<AXUIElement>.confirmed(
+                    before: target.evidence, samples: samples.map { ($0, $0.evidence) },
+                    sameTarget: target.sameClickTarget)
+                trace.log(observed ? "click_result=text_observed" : "click_result=unverified")
+                reset(observed ? "같은 화면에서 요청한 문구가 새로 나타난 것을 확인했습니다." : unknown)
+                return
+            }
+            let outcome = DirectClick.outcome(before: target.expanded, samples: samples.map(target.expansionSample))
             trace.log("click_result=\(outcome.rawValue)")
             reset(outcome.message(enabled: enabled))
         }
@@ -325,14 +336,19 @@ final class CommandPanel: NSPanel {
         let version = revision
         let enabled = DirectOptions.current.enabled
         session.beginVerification()
+        let started = now
         tell("입력한 값을 확인하고 있습니다.")
         worker = Task {
             let check = Task.detached {
                 var readback = DirectReadback(requireStableTail: enabled)
-                for delay in DirectReadback.delays {
+                for index in DirectReadback.delays.indices {
+                    try Task.checkCancellation()
+                    let elapsed = Int((ProcessInfo.processInfo.systemUptime - started) * 1000)
+                    let delay = DirectReadback.waitMilliseconds(index: index, elapsed: elapsed, enabled: enabled)
                     try await Task.sleep(for: .milliseconds(delay))
                     let exact = try target.verifyValue(value)
-                    trace.log("readback=\(exact)")
+                    let observed = Int((ProcessInfo.processInfo.systemUptime - started) * 1000)
+                    trace.log("readback=\(exact) sample=\(index) elapsed_ms=\(observed)")
                     if readback.observe(exact) { return true }
                     if let progress = readback.takeProgress(revision: version) {
                         await self.showProgress(progress, pid: target.pid)
@@ -366,13 +382,21 @@ final class CommandPanel: NSPanel {
         let detail: String
         switch command {
         case .stop: return
-        case .press(let name):
+        case .press(let name), .pressAndCheck(let name, _):
             if target.labels.contains(where: DirectCommand.requiresDocument), target.document?.isEmpty != false {
                 reset("이 창에서는 전송·결제·삭제 대상을 확인할 수 없습니다."); return
             }
             let role = target.role == "AXLink" ? "링크" : "버튼"
+            var resultCheck = ""
+            if case .pressAndCheck(_, let expected) = command {
+                guard target.evidence == nil else {
+                    reset("요청한 문구가 이미 있습니다. 클릭하지 않았습니다. 화면을 확인하세요.")
+                    return
+                }
+                resultCheck = "\n클릭 뒤 확인할 문구 “\(expected)”"
+            }
             detail = target.needsScroll ? "‘\(caption(name))’ \(role) · 이번 승인은 스크롤만 합니다."
-                : "‘\(caption(name))’ \(role) 클릭 · 전송이나 결제가 바로 진행될 수 있습니다."
+                : "‘\(caption(name))’ \(role) 클릭 · 전송이나 결제가 바로 진행될 수 있습니다." + resultCheck
         case .fill(let name, let value):
             let role = target.role == "AXTextArea" ? "텍스트 영역" : "입력란"
             detail = "‘\(caption(name))’ \(role) \(target.previous?.isEmpty == false ? "기존 내용을 덮어씁니다" : "입력")\n“\(value)”"

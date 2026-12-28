@@ -195,4 +195,63 @@ func testCorrectionAndDelayedRollback() {
     precondition(!notice.isCurrent(revision: 8, checkingResult: live.checkingResult))
     live.stop()
     precondition(!notice.isCurrent(revision: 7, checkingResult: live.checkingResult))
+    testReadbackSchedule()
+}
+
+func testReadbackSchedule() {
+    typealias Run = (starts: [Int], ends: [Int], confirmed: Bool)
+    // Mock clock with the caller's loop. The value is seen when a read ends,
+    // is lost at `rollback`, and a wait interrupted at `stop` throws.
+    func run(_ costs: [Int], enabled: Bool, rollback: Int = .max, stop: Int = .max) -> Run {
+        var clock = 0
+        var result: Run = ([], [], false)
+        var check = DirectReadback(requireStableTail: true)
+        for (index, cost) in costs.enumerated() {
+            clock += DirectReadback.waitMilliseconds(index: index, elapsed: clock, enabled: enabled)
+            if clock >= stop { return result }
+            result.starts.append(clock)
+            clock += cost
+            result.ends.append(clock)
+            _ = check.observe(clock < rollback)
+        }
+        result.confirmed = check.confirmedAtEnd
+        return result
+    }
+
+    for elapsed in [0, 90, 5000] {
+        precondition((0..<4).map { DirectReadback.waitMilliseconds(index: $0, elapsed: elapsed, enabled: false) }
+                     == [80, 160, 320, 500], "off keeps the relative waits")
+    }
+    precondition(DirectReadback.waitMilliseconds(index: 0, elapsed: 30, enabled: true) == 50)
+    precondition(DirectReadback.waitMilliseconds(index: 0, elapsed: 900, enabled: true) == 0)
+    precondition(DirectReadback.waitMilliseconds(index: 3, elapsed: 5000, enabled: true) == 160)
+    precondition(DirectReadback.waitMilliseconds(index: 3, elapsed: -5, enabled: true) == 1060)
+
+    // Instant reads: both schedules are the same.
+    precondition(run([0, 0, 0, 0], enabled: true).starts == [80, 240, 560, 1060])
+    precondition(run([0, 0, 0, 0], enabled: false).starts == [80, 240, 560, 1060])
+    // 100 ms reads: 1160 ms in total instead of 1460 ms.
+    precondition(run([100, 100, 100, 100], enabled: true).starts == [80, 340, 600, 1060])
+    precondition(run([100, 100, 100, 100], enabled: true).ends.last == 1160)
+    precondition(run([100, 100, 100, 100], enabled: false).ends.last == 1460)
+
+    for costs in [[0, 0, 0, 0], [20, 20, 20, 20], [100, 100, 100, 100], [300, 300, 300, 300],
+                  [900, 0, 0, 0], [0, 0, 900, 0], [0, 0, 0, 900], [2000, 5, 700, 40]] {
+        let new = run(costs, enabled: true), old = run(costs, enabled: false)
+        precondition(new.confirmed && old.confirmed && new.starts.count == 4)
+        precondition(new.ends[3] <= old.ends[3], "never slower for \(costs)")
+        precondition(new.starts[3] >= 1060, "full window for \(costs)")
+        for index in 1..<4 {
+            precondition(new.starts[index] - new.ends[index - 1] >= 160, "no back-to-back reads for \(costs)")
+        }
+        for time in stride(from: 0, through: 1060, by: 10) {
+            precondition(!run(costs, enabled: true, rollback: time).confirmed, "rollback at \(time) for \(costs)")
+            precondition(!run(costs, enabled: false, rollback: time).confirmed)
+        }
+        // A stop during any wait leaves no later read and no result.
+        for index in 0..<4 {
+            let stopped = run(costs, enabled: true, stop: new.starts[index])
+            precondition(stopped.starts == Array(new.starts[..<index]) && !stopped.confirmed, "stop before \(index)")
+        }
+    }
 }

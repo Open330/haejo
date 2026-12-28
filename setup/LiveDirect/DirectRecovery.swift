@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 struct DirectOptions: Sendable {
     let enabled: Bool
@@ -64,5 +65,21 @@ enum DirectClick: String {
         case .collapsed: return "같은 버튼이 접힌 것을 확인했습니다."
         case .unverified: return "눌렀으나 결과 미확인 · 다시 누르기 전에 대상 화면을 확인하세요."
         }
+    }
+}
+
+// Compare only after dispatch. Pre-dispatch approval always uses full snapshot equality.
+struct DirectTextEvidence<ID: Equatable>: Equatable {
+    let node: ID
+    let frame: CGRect
+
+    static func confirmed<Snapshot: Equatable>(
+        before: Self?, samples: [(snapshot: Snapshot, evidence: Self?)],
+        sameTarget: (Snapshot) -> Bool
+    ) -> Bool {
+        guard before == nil, samples.count == 2,
+              let first = samples[0].evidence, first == samples[1].evidence,
+              samples[0].snapshot == samples[1].snapshot else { return false }
+        return sameTarget(samples[0].snapshot)
     }
 }

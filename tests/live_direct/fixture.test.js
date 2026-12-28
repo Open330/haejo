@@ -55,3 +55,26 @@ assert.equal(attrs['aria-expanded'], 'true')
 button.onclick()
 assert.equal(attrs['aria-expanded'], 'false')
 console.log('Disclosure state checks passed')
+
+const resultPage = fs.readFileSync(__dirname + '/result.html', 'utf8')
+function checkPage(hash, clicks) {
+  const next = {}, copies = [], tasks = []
+  const page = {
+    textContent: '1페이지', after: copy => copies.push(copy.textContent),
+    cloneNode: () => ({textContent: page.textContent})
+  }
+  vm.runInNewContext(resultPage.match(/<script>([\s\S]*?)<\/script>/)[1], {
+    document: {querySelector: selector => selector === 'button' ? next : page},
+    location: {hash}, setTimeout: fn => tasks.push(fn)
+  })
+  for(let i = 0; i < clicks; i++) next.onclick()
+  const immediate = page.textContent
+  tasks.forEach(fn => fn())
+  return [immediate, page.textContent, ...copies]
+}
+assert.deepEqual(checkPage('', 1), ['2페이지', '2페이지'])
+assert.deepEqual(checkPage('', 2), ['3페이지', '3페이지'])
+assert.deepEqual(checkPage('#noop', 1), ['1페이지', '1페이지'])
+assert.deepEqual(checkPage('#rollback', 1), ['2페이지', '1페이지'])
+assert.deepEqual(checkPage('#duplicate', 1), ['2페이지', '2페이지', '2페이지'])
+console.log('Requested text fixture checks passed')

@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 // Stand-in for the isolated page. Visible feedback and AX success can both
 // be true while the business values remain unchanged.
@@ -29,6 +30,8 @@ private struct FakeAXButton: Equatable {
 }
 
 func testDirectClickOutcomes() {
+    testRequestedText()
+
     func trial(_ name: String, _ effect: FakeAXButton.Effect, expected: SyntheticScreen,
                reverted: Bool = false, interrupted: Bool = false, replacement: Bool = false) -> Bool {
         var session = DirectSession<FakeAXButton>()
@@ -64,4 +67,40 @@ func testDirectClickOutcomes() {
     precondition(!trial("Next", .normal, expected: next, reverted: true))
     precondition(!trial("Next", .normal, expected: next, interrupted: true))
     precondition(!trial("Next", .normal, expected: next, replacement: true))
+}
+
+private func testRequestedText() {
+    typealias Proof = DirectTextEvidence<Int>
+    let result = Proof(node: 2, frame: CGRect(x: 1, y: 1, width: 30, height: 18))
+    let replacement = Proof(node: 3, frame: result.frame)
+    let page = SyntheticScreen(page: 2)
+    func checked(_ first: Proof?, _ second: Proof?, before: Proof? = nil,
+                 screen: SyntheticScreen? = nil, last: SyntheticScreen? = nil) -> Bool {
+        Proof.confirmed(before: before, samples: [(screen ?? page, first), (last ?? page, second)]) {
+            $0.window == 1 && $0.document == 1
+        }
+    }
+    precondition(checked(result, result))
+    precondition(!checked(result, result, before: result))
+    precondition(!checked(result, nil))
+    precondition(!checked(nil, nil))
+    precondition(!checked(result, replacement))
+    precondition(!checked(result, result, last: SyntheticScreen()))
+    for changed in [SyntheticScreen(window: 2), SyntheticScreen(document: 2)] {
+        precondition(!checked(result, result, screen: changed, last: changed))
+    }
+    precondition(!Proof.confirmed(before: nil, samples: [(page, result)]) { _ in true })
+
+    let request = DirectCommand.pressAndCheck("Next", "2페이지")
+    for stop in [true, false] {
+        var state = DirectSession<Int>()
+        let id = state.begin(request)!
+        precondition(state.stage(12, id: id, now: 1))
+        if stop { state.stop() }
+        let step = DirectStep.decide(state, target: 12, id: id, now: 2, command: request,
+                                     previous: nil, focused: false, afterFocus: false)
+        precondition(step == (stop ? .refuseChange : .dispatch))
+        precondition(state.approve(12, id: id, now: 2) == (stop ? nil : request))
+        precondition(state.approve(12, id: id, now: 3) == nil)
+    }
 }

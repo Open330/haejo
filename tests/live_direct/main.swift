@@ -120,4 +120,38 @@ for enabled in [true, false] {
         precondition(DirectCommand.request(text, enabled: enabled) == .press(label), text)
     }
 }
+// One click, then a check for literal text: exact grammar, opt-in only.
+for (text, label, expected) in [
+    ("Next 눌러서 2페이지 확인해", "Next", "2페이지"), ("다음 눌러서 12페이지 확인해", "다음", "12페이지"),
+    ("“Next” 눌러서 “2페이지” 확인해", "Next", "2페이지"), ("\"Next\" 눌러서 \"2페이지\" 확인해.", "Next", "2페이지"),
+    ("“ Next ”  눌러서  “ Page 2 of 5 ” 확인해", "Next", "Page 2 of 5"), ("“메뉴” 눌러서 “안내: 3.5%” 확인해", "메뉴", "안내: 3.5%"),
+] {
+    for prefix in ["", "아니 ", "아니, ", "아니,", "아니. "] {
+        precondition(DirectCommand.request(prefix + text, enabled: true) == .pressAndCheck(label, expected), prefix + text)
+        precondition(DirectCommand.request(prefix + text, enabled: false) == nil, prefix + text)
+    }
+    precondition(DirectCommand.request(text.decomposedStringWithCanonicalMapping, enabled: true) == .pressAndCheck(label, expected), text)
+    precondition(DirectCommand.parse(text) == nil, text)
+}
+for text in [
+    // Not the exact grammar
+    "Next 눌러서 0페이지 확인해", "Next 눌러서 0001페이지 확인해", "Next 눌러서 2페이지 확인하지 마", "전송 눌러서 2페이지 확인해",
+    "안 눌러서 2페이지 확인해", "이거 눌러서 2페이지 확인해", "Next 눌러서 2페이지 확인해 그리고 멈춰", "Next 눌러서 완료 확인해",
+    "“Next” 눌러서 2페이지 확인해", "Next 눌러서 “2페이지” 확인해", "‘Next’ 눌러서 ‘2페이지’ 확인해", "“Next” 눌러서 “2페이지 확인해",
+    "“Next” 버튼 눌러서 “2페이지” 확인해", "“Next” 누르면 “2페이지” 확인해", "“Next” 눌러서 “2페이지” 확인해?", "“2페이지” 확인해", "“” 눌러서 “2페이지” 확인해", "“Next” 눌러서 “ ” 확인해", "“Next” 눌러서 “…” 확인해",
+    // Negation, repeats, compounds, reported speech
+    "“Next” 안 눌러서 “2페이지” 확인해", "“Next” 눌러서 “2페이지” 확인하지 마", "“Next” 눌러서 “2페이지” 확인해 말고", "“Next” 두 번 눌러서 “2페이지” 확인해", "“Next” 계속 눌러서 “2페이지” 확인해",
+    "“Next” 눌러서 “2페이지” 확인해 그리고 멈춰", "“Next” 눌러서 “2페이지” 확인해서 “Top” 눌러", "“Next” 눌러서 “2페이지” 확인해 “Top” 눌러서 “1페이지” 확인해", "“Next” “Top” 눌러서 “2페이지” 확인해",
+    "아니 아니 “Next” 눌러서 “2페이지” 확인해", "아니면 “Next” 눌러서 “2페이지” 확인해", "“Top” 말고 “Next” 눌러서 “2페이지” 확인해", "친구가 “Next” 눌러서 “2페이지” 확인해", "“Next” 눌러서 “2페이지” 확인해라고 했어", "“Next” 눌러서\n“2페이지” 확인해",
+    "“누르지 마” 눌러서 “2페이지” 확인해", "“멈춰” 눌러서 “2페이지” 확인해", "“Next” 눌러서 “멈춰” 확인해", "“Next” 눌러서 “오류 없음” 확인해", "“Next” 눌러서 “not found” 확인해", "“Next” 눌러서 “Top 눌러” 확인해",
+    // Already true before the click
+    "“Next” 눌러서 “next” 확인해", "“2페이지 보기” 눌러서 “2페이지” 확인해",
+    // Consequential, consenting or sensitive
+    "“전송” 눌러서 “2페이지” 확인해", "“Pay now” 눌러서 “2페이지” 확인해", "“ＳＥＮＤ” 눌러서 “2페이지” 확인해", "“Log out” 눌러서 “2페이지” 확인해", "“초 기 화” 눌러서 “2페이지” 확인해", "“구독 취소” 눌러서 “2페이지” 확인해",
+    "“모두 동의” 눌러서 “2페이지” 확인해", "“OK” 눌러서 “2페이지” 확인해", "“Next” 눌러서 “결제 완료” 확인해", "“비밀번호” 눌러서 “2페이지” 확인해", "“Next” 눌러서 “PIN 1234” 확인해", "“Next” 눌러서 “인증번호” 확인해",
+    // Hidden characters
+    "“Ne\u{200d}xt” 눌러서 “2페이지” 확인해", "“Next” 눌러서 “2\u{200b}페이지” 확인해", "“Next” 눌러서 “2\u{202e}페이지” 확인해", "“Next” 눌러서 “\u{3164}2페이지” 확인해", "“Next” 눌러서 “2\u{a0}페이지” 확인해", "“Next” 눌러서 “2페이지\u{2800}” 확인해",
+] {
+    for prefix in ["", "아니, "] { precondition(DirectCommand.request(prefix + text, enabled: true) == nil, prefix + text) }
+}
 print("Direct command and approval tests passed")

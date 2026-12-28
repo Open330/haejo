@@ -1,8 +1,9 @@
 import Foundation
 
-/// `fill` carries (field, value). Anything not matched exactly returns nil.
+/// `fill` carries (field, value); `pressAndCheck` carries (label, text expected after one click).
+/// Anything not matched exactly returns nil.
 enum DirectCommand: Equatable, Sendable {
-    case stop, press(String), fill(String, String)
+    case stop, press(String), fill(String, String), pressAndCheck(String, String)
 
     private static let stops: Set<String> = [
         "멈춰", "멈춰줘", "멈춰요", "멈춰주세요", "그만", "그만해", "그만해줘", "그만해요",
@@ -53,7 +54,7 @@ enum DirectCommand: Equatable, Sendable {
             text = trim(String(rest.dropFirst()))
             guard !text.hasPrefix("아니") else { return nil }
         }
-        return parse(text) ?? shorthandPress(text)
+        return parse(text) ?? shorthandPress(text) ?? pressThenCheck(text)
     }
 
     /// "Next 눌러": exactly one unquoted word, then a press verb. Everything else needs "버튼" or quotes.
@@ -69,6 +70,63 @@ enum DirectCommand: Equatable, Sendable {
               !refusedShorthandParts.contains(where: { key.contains($0) }),
               !isSensitive(word), !requiresDocument(word) else { return nil }
         return .press(word)
+    }
+    private static let consentParts = ["확인", "동의", "수락", "허용"]
+    private static let consentWords: Set<String> = ["ok", "okay", "yes", "no", "confirm", "agree", "accept", "allow", "done", "완료", "예", "네"]
+    private static let negativeParts = ["않", "없", "아니", "지마", "말고", "금지", "멈", "중지", "정지", "중단", "그만", "don't", "don’t"]
+    private static let negativeWords: Set<String> = ["안", "못", "no", "not", "never", "dont", "without", "stop"]
+
+    /// `“Next” 눌러서 “2페이지” 확인해`: one click, then a look for literal text. Only `request` offers it,
+    /// so it is off by default. Unlike a plain press, consequential labels are refused even when quoted.
+    private static func pressThenCheck(_ text: String) -> DirectCommand? {
+        guard let (outer, quoted) = split(text) else { return nil }
+        let label: String, expected: String
+        if quoted.isEmpty {
+            // Speech may omit quotes. Only a single safe label and a numbered
+            // page have unambiguous boundaries without explicit delimiters.
+            let tokens = outer[0].split(separator: " ").map(String.init)
+            guard tokens.count == 4, tokens[1] == "눌러서", tokens[3] == "확인해",
+                  tokens[2].hasSuffix("페이지"),
+                  case .press(let name) = shorthandPress(tokens[0] + " 눌러"),
+                  name == tokens[0] else { return nil }
+            let number = tokens[2].dropLast("페이지".count)
+            guard (1...6).contains(number.count), number.first != "0",
+                  number.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
+            label = name
+            expected = tokens[2]
+        } else {
+            guard outer == ["", "눌러서", "확인해"], quoted.count == 2 else { return nil }
+            label = trim(quoted[0])
+            expected = trim(quoted[1])
+        }
+        let labelKey = key(label), expectedKey = key(expected)
+        guard isPlain(label), !labelKey.isEmpty, !expectedKey.isEmpty,
+              // Text already on the button would pass the check without any change.
+              !labelKey.contains(expectedKey),
+              !consentParts.contains(where: { labelKey.contains($0) }), consentWords.isDisjoint(with: words(label)),
+              !negativeParts.contains(where: { expected.lowercased().filter { !$0.isWhitespace }.contains($0) }),
+              negativeWords.isDisjoint(with: words(expected)),
+              [label, expected].allSatisfy({ !hasHidden($0) && !isSensitive($0) && !isConsequential($0) }) else { return nil }
+        return .pressAndCheck(label, expected)
+    }
+    private static func key(_ text: String) -> String {
+        text.precomposedStringWithCompatibilityMapping.lowercased().filter { $0.isLetter || $0.isNumber }
+    }
+    private static func words(_ text: String) -> [String] {
+        text.precomposedStringWithCompatibilityMapping.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
+    }
+    private static func isConsequential(_ text: String) -> Bool {
+        requiresDocument(text) || refusedShorthandParts.contains(where: { key(text).contains($0) })
+    }
+    private static func hasHidden(_ text: String) -> Bool {
+        text.unicodeScalars.contains {
+            if $0.properties.isDefaultIgnorableCodePoint || $0.value == 0x2800 { return true }
+            switch $0.properties.generalCategory {
+            case .spaceSeparator: return $0 != " "
+            case .control, .format, .lineSeparator, .paragraphSeparator, .privateUse, .unassigned: return true
+            default: return false
+            }
+        }
     }
     private static func isHangul(_ text: String) -> Bool {
         text.precomposedStringWithCanonicalMapping.unicodeScalars.last.map { (0xAC00...0xD7A3).contains($0.value) } ?? false
