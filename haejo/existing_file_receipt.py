@@ -53,7 +53,7 @@ TARGET = 'com.apple.TextEdit'
 TEXT_CAPABILITY = 'evidence.document_text'
 FOCUSED_DOCUMENT_CAPABILITY = 'action.menu.focused_document'
 MAX_BYTES = 4 * 1024 * 1024
-SAVE_PATH = ["File", ["Save", "저장"]]
+SAVE_PATH = [["File", "파일"], ["Save", "저장"]]
 
 
 class ExistingFileReceiptUnavailable(ArtifactReceiptError):

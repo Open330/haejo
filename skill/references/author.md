@@ -173,7 +173,7 @@ may list alternatives, because menu titles are localized *and* state-dependent
 
 ```jsonc
 { "action": "menu",
-  "params": { "path": ["File", ["Save As…", "Save…", "다른 이름으로 저장…"]] },
+  "params": { "path": [["File", "파일"], ["Save As…", "Save…", "별도 저장…"]] },
   "postcondition": { "contains": "save-panel" } }
 ```
 
@@ -218,7 +218,7 @@ one undoes it. State the condition the step exists to bring about and it stands
 down when that already holds:
 
 ```jsonc
-{ "action": "menu", "params": { "path": ["Format", ["Font"], ["Bold"]] },
+{ "action": "menu", "params": { "path": [["Format", "포맷"], ["Font", "서체"], ["Bold", "볼드체"]] },
   "skip_if":       { "field": { "role": "CheckBox", "desc": "bold",
                                 "in_focused_window": true },
                      "equals": "1", "attribute": "Value" },

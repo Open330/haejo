@@ -7478,7 +7478,7 @@ func documentScopedSaveAction(_ action: [String: Any], selectedPath: String?) ->
           let selectedPath, let wanted = action["focused_document"] as? String,
           wanted.precomposedStringWithCanonicalMapping == selectedPath.precomposedStringWithCanonicalMapping,
           let path = action["path"] as? [Any], path.count == 2,
-          path[0] as? String == "File",
+          path[0] as? [String] == ["File", "파일"],
           let titles = path[1] as? [String], titles == ["Save", "저장"] else { return false }
     return true
 }

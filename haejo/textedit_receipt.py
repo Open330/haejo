@@ -28,10 +28,11 @@ def explain_save_as_menu_refusal(path, reply):
     if (reply.get('type') != 'error' or reply.get('error') != 'action_failed'
             or reply.get('reason_code') != 'menu_preparation_failed'
             or reply.get('effect') != 'not_started'
-            or not isinstance(path, list) or len(path) != 2 or path[0] not in ('File', '파일')):
+            or not isinstance(path, list) or len(path) != 2
+            or path[0] not in ('File', '파일', ['File', '파일'])):
         return reply
     labels = path[1] if isinstance(path[1], list) else [path[1]]
-    if not labels or any(label not in ('Save As…', '다른 이름으로 저장…') for label in labels):
+    if not labels or any(label not in ('Save As…', '별도 저장…', '다른 이름으로 저장…') for label in labels):
         return reply
     reason = reply.get('detail')
     if reason == 'window observation or process changed':

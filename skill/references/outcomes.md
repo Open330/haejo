@@ -33,7 +33,7 @@ one undoes it. State the condition the step exists to bring about and it stands
 down when that already holds:
 
 ```jsonc
-{ "action": "menu", "params": { "path": ["Format", ["Font"], ["Bold"]] },
+{ "action": "menu", "params": { "path": [["Format", "포맷"], ["Font", "서체"], ["Bold", "볼드체"]] },
   "skip_if":       { "field": { "role": "CheckBox", "desc": "bold",
                                 "in_focused_window": true },
                      "equals": "1", "attribute": "Value" },
