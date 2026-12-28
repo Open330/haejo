@@ -54,7 +54,7 @@ enum DirectCommand: Equatable, Sendable {
             text = trim(String(rest.dropFirst()))
             guard !text.hasPrefix("아니") else { return nil }
         }
-        return parse(text) ?? shorthandPress(text) ?? pressThenCheck(text)
+        return parse(text, explicitFields: true) ?? shorthandPress(text) ?? pressThenCheck(text)
     }
 
     /// "Next 눌러": exactly one unquoted word, then a press verb. Everything else needs "버튼" or quotes.
@@ -143,6 +143,10 @@ enum DirectCommand: Equatable, Sendable {
     }
 
     static func parse(_ input: String) -> DirectCommand? {
+        parse(input, explicitFields: false)
+    }
+
+    private static func parse(_ input: String, explicitFields: Bool) -> DirectCommand? {
         guard input.utf8.count <= 512, input.unicodeScalars.allSatisfy(isSafe), let (outer, quoted) = split(input) else { return nil }
         switch quoted.count {
         case 0:
@@ -161,7 +165,11 @@ enum DirectCommand: Equatable, Sendable {
             }
             guard let place = strip(outer[0], ["에"]), isFillTail(outer[1]) else { return nil }
             let field = strip(place, [" 칸", " 입력란", " 필드"]) ?? place
-            return isPlain(field) ? checkedFill(field, quoted[0]) : nil
+            // Only a complete field label can disambiguate these words from
+            // “not”. Keep compact negations (notNext, n o t) and clicks strict.
+            let unambiguousField = explicitFields && ["note", "notice", "nothing"].contains(field.lowercased())
+            guard unambiguousField || isPlain(field) else { return nil }
+            return checkedFill(field, quoted[0])
         case 2:
             if outer[0].isEmpty {
                 guard ["에", "칸에", "필드에", "입력란에"].contains(outer[1]), isFillTail(outer[2]) else { return nil }

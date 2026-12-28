@@ -155,3 +155,18 @@ for text in [
     for prefix in ["", "아니, "] { precondition(DirectCommand.request(prefix + text, enabled: true) == nil, prefix + text) }
 }
 print("Direct command and approval tests passed")
+
+for field in ["Note", "note", "NOTICE", "notice", "nothing"] {
+    for suffix in ["에", " 칸에", " 입력란에"] {
+        let text = field + suffix + " “서울 5시” 써"
+        precondition(DirectCommand.request(text, enabled: false) == nil)
+        precondition(DirectCommand.request(text, enabled: true) == .fill(field, "서울 5시"))
+    }
+}
+for text in ["not에 “x” 써", "NOT Note에 “x” 써", "n o t에 “x” 써", "notNext에 “x” 써",
+             "do not Note에 “x” 써", "do not type “x” into “Note”", "Note에 “x” 쓰지 마",
+             "notice에 “x” 입력하지 마", "nothing 말고 Note에 “x” 써", "nothing 눌러",
+             "not Next 버튼 눌러", "Note PIN에 “x” 써", "Note에 “x” 써 그리고 중단"] {
+    precondition(DirectCommand.request(text, enabled: true) == nil, text)
+}
+print("Note, notice, nothing and negation checks passed")
