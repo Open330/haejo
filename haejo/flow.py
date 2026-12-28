@@ -947,6 +947,9 @@ class Flow:
         missing = [k for k, v in ctx.items() if v is None]
         if missing:
             raise ValueError(f"파라미터가 필요합니다: {', '.join(missing)}")
+        from . import mac_folders
+        if "folder" in ctx and mac_folders.RECIPES.get(self.name) == self.target:
+            ctx["folder"] = mac_folders.shown(ctx["folder"])
         for name, expr in self.derived.items():
             ctx[name] = _arith(_render(expr, {**ctx, "__tables__": self.tables}))
         # Names only the run can fill — a value read off the screen, a choice
