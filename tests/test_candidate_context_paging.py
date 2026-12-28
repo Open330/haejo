@@ -4,6 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from haejo.ask import _open_select_order, ask_here_paged
+from tests.exact_tokens import needs_tiktoken
 
 OWNER = 'haejo-fixture-choice'
 
@@ -77,6 +78,7 @@ class OpenSelectOrderTests(unittest.TestCase):
 
 
 class OpenSelectPagingTests(unittest.TestCase):
+    @needs_tiktoken
     def test_native_action_fields_fit_select_and_scroll_at_2500_o200k_tokens(self):
         import tiktoken
         candidates=native_screen()
@@ -101,6 +103,7 @@ class OpenSelectPagingTests(unittest.TestCase):
         self.assertEqual(2,len(prompts))
         self.assertEqual(candidates[3],result['actions'][0]['candidate'])
 
+    @needs_tiktoken
     def test_repeated_reference_reads_do_not_submit_an_oversized_prompt(self):
         import tiktoken
         encoding=tiktoken.get_encoding('o200k_base');prompts=[]

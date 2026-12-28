@@ -22,6 +22,16 @@ from tests.test_opencode_result import frames as opencode_frames
 from tests.test_claude_result import stream
 
 
+def publish(path, expression):
+    """Child source that writes a file so that it never exists half-written.
+
+    The tests act as soon as the file exists; a plain write_text creates it
+    empty first, and a busy machine can stop the child in between.
+    """
+    return ('ready=pathlib.Path(' + repr(str(path)) + ');part=ready.with_name(ready.name+".part");'
+            + 'part.write_text(' + expression + ');part.replace(ready)')
+
+
 def owned_cli(ready, marker, *, stdout=''):
     """A CLI that prints, starts a delayed-write descendant, then hangs."""
     descendant = ('import pathlib,time;time.sleep(1.2);pathlib.Path('
@@ -29,7 +39,7 @@ def owned_cli(ready, marker, *, stdout=''):
     return ('import json,os,pathlib,subprocess,sys,time;sys.stdin.read();'
             + 'sys.stdout.write(' + repr(stdout) + ');sys.stdout.flush();'
             + 'child=subprocess.Popen([sys.executable,"-c",' + repr(descendant) + ']);'
-            + 'pathlib.Path(' + repr(str(ready)) + ').write_text(json.dumps({"group":os.getpid()}));'
+            + publish(ready, 'json.dumps({"group":os.getpid()})') + ';'
             + 'time.sleep(20)')
 
 

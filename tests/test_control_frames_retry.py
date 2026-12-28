@@ -37,4 +37,4 @@ print(String(data:try! JSONSerialization.data(withJSONObject:["transient":transi
         result=json.loads(r.stdout)
         self.assertEqual('aborted_by_user',result['error'])
         self.assertEqual('not_started',result['effect'])
-        self.assertNotIn('화면 기록',result['detail'])
+        self.assertNotIn('화면 및 시스템 오디오 녹음',result['detail'])

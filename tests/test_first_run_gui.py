@@ -50,6 +50,7 @@ class FirstRunGUIStateTests(unittest.TestCase):
         assert(firstRunLaunchControls.isHidden && !exampleButton.isHidden && exampleButton.isEnabled)
         assert(firstRunHint.stringValue.contains("첫 요청을 복사해"))
         assert(firstRunHint.stringValue.contains("찾지 못했어요") && firstRunHint.stringValue.contains("먼저 설치"))
+        assert(connectionInfo.stringValue.contains("준비했어요") && !connectionInfo.stringValue.contains("연결 완료"))
         assert(!agentGuideButton.isHidden && agentGuideButton.isEnabled)
         contentStack.layoutSubtreeIfNeeded()
         assert(firstRunHint.frame.height + 1 >= firstRunHint.fittingSize.height)
@@ -68,6 +69,7 @@ class FirstRunGUIStateTests(unittest.TestCase):
         render()
         assert(!firstRunLaunchControls.isHidden && startFirstRunButton.isEnabled)
         assert(agentGuideButton.isHidden)
+        assert(connectionInfo.stringValue.contains("연결 완료"))
         assert(firstRunHint.stringValue.contains("TextEdit"))
         assert(allowFirstTaskAppButton.isHidden)
         // macOS 27.3: allowed, but not for the first task's app. Ask First
@@ -118,6 +120,15 @@ class FirstRunGUIStateTests(unittest.TestCase):
         assert(startFirstRunButton.isEnabled)
         assert(firstRunStartedAt == nil && firstRunLauncher == nil)
         assert(!FileManager.default.fileExists(atPath:pending.path))
+        // 27.3 takes no dropped app in either list; older screens still do.
+        let guide = AccessoryPanel(helper:URL(fileURLWithPath:"/Applications/Haejo.app"))
+        for permission in Permission.allCases {
+            guide.show(for:permission,app:URL(fileURLWithPath:"/Applications/Haejo.app"),perApp:true)
+            assert(!guide.icon.draggable && guide.source.stringValue.contains("+를 누르"))
+            assert(!guide.fallback.stringValue.contains("끌어다") && guide.fallback.stringValue.contains("추가"))
+            guide.show(for:permission,app:URL(fileURLWithPath:"/Applications/Haejo.app"),perApp:false)
+            assert(guide.icon.draggable && guide.source.stringValue.contains("끌어오세요"))
+        }
         try! Data("{\"ready\":true,\"opening\":true,\"handoff\":true,\"expiry\":true}\n".utf8)
             .write(to:directory.appendingPathComponent("first-run-state-check.json"))
 '''
@@ -157,13 +168,14 @@ func testTerminalOpen(_ urls:[URL], withApplicationAt app:URL,
             self.assertEqual({'ready':True,'opening':True,'handoff':True,'expiry':True},
                              json.loads((output/'first-run-state-check.json').read_text()))
             self.assertTrue((output/'setup.png').is_file())
-            # Both control panes: the list that takes a drop, and macOS 27.3's
-            # + menu. The renderer refuses clipped or off-screen guide text.
-            for pane in ('list','per-app'):
+            # Both kinds of pane for both grants: the list that takes a drop, and
+            # macOS 27.3's +. The renderer refuses clipped or off-screen guide text.
+            for waiting,pane in (('control','list'),('control','per-app'),('screen','list'),('screen','per-app')):
                 for extra in ([],['--show-help']):
-                    with self.subTest(pane=pane,extra=extra):
-                        shot=folder/f'guide-{pane}-{len(extra)}'
-                        guide=subprocess.run([str(binary),'--snapshot',str(shot),'--standalone','--waiting','control',
+                    with self.subTest(waiting=waiting,pane=pane,extra=extra):
+                        shot=folder/f'guide-{waiting}-{pane}-{len(extra)}'
+                        guide=subprocess.run([str(binary),'--snapshot',str(shot),'--standalone','--waiting',waiting,
+                                              *(['--granted','control'] if waiting=='screen' else []),
                                               '--control-pane',pane,'--compact','--brand-assets',str(ROOT/'docs/assets'),*extra],
                                              capture_output=True,text=True,timeout=45)
                         self.assertEqual(0,guide.returncode,guide.stderr)

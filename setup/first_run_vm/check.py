@@ -29,6 +29,108 @@ USER = PASSWORD = 'admin'   # the image's own throwaway account
 HERE = Path(__file__).resolve().parent
 # Partly covered prompts lose their first letters, so match fragments.
 PASSWORD_PROMPT = r'odify Settings|ssword to continue|Enter your password'
+# macOS 27.3 replaced the switch with a list of apps each app may control.
+APP_LIST_PANE = r'System & App Protection Override'
+
+
+def notice_close(lines):
+    """Where the close button of the top macOS notice appears once pointed at.
+
+    These notices stay until closed and cover the first card's button."""
+    found = sorted(VM.find(lines, r'^(App Running in Background|(Login|Background) Items? Added)$', exact=True),
+                   key=lambda l: l['cy'])
+    return (found[0]['x'] - 104, found[0]['cy'] - 32) if found else None
+
+
+def settings_button(lines, which):
+    """The settings button of the app-control card (0) or the screen-capture card (1)."""
+    hits = sorted(VM.find(lines, r'^설정 (다시 )?열기$', exact=True), key=lambda l: l['cy'])
+    if which == 0:   # never the other card's, even when this one is covered
+        other = VM.find(lines, r'면 캡.*선택')   # read as 확면 or 캡치 too, with the circle as an O in front
+        hits = [l for l in hits if not other or l['cy'] < other[0]['cy'] - 30]
+        return hits[0] if hits else None
+    return hits[-1] if hits else None
+
+
+def empty_list(pane):
+    """The "No Items" of the first list, or None when that list has apps.
+
+    The audio-only list below has its own, and an app dropped there gets no
+    screen access."""
+    second = VM.find(pane, r'^System Audio Recording Only$', exact=True)
+    found = [l for l in VM.find(pane, r'^No Items$', exact=True) if not second or l['cy'] < second[0]['cy']]
+    return min(found, key=lambda l: l['cy']) if found else None
+
+
+def plus_button(pane):
+    """The + that ends the first screen-capture list, whatever its length: it
+    sits a fixed distance above the audio-only heading and is too thin to read."""
+    second = VM.find(pane, r'^System Audio Recording Only$', exact=True)
+    return (second[0]['x'] + 8, second[0]['cy'] - 105) if second else None
+
+
+def app_list_step(lines, app_name='Haejo Helper', target='TextEdit'):
+    """The one next thing to do on 27.3's app-control screens: (what, x, y).
+
+    Read from the texts alone, so a slow or repeated screen only repeats a
+    step. `what` is click, choose (click, then type the target's name), done
+    (the last click), or wait."""
+    find = VM.find
+    guide = find(lines, r'Haejo 권한 도우미')
+    if guide:
+        # The guide itself says TextEdit, Always and the app's name.
+        lines = [l for l in lines if not (abs(l['cx'] - guide[0]['cx']) < 320 and l['cy'] > guide[0]['cy'])
+                 or re.fullmatch(r'Add|Cancel', l['text'].strip())]
+
+    def at(what, line, dx=0, dy=0):
+        return what, line['cx'] + dx, line['cy'] + dy
+
+    picker = find(lines, r'^Add$', exact=True)
+    if picker and find(lines, r'^Cancel$', exact=True):
+        # The row and its preview; OCR can read the row's icon as a letter.
+        if len(find(lines, rf'^(?:\S{{1,2}} )?{target}$', exact=True)) > 1:
+            return at('click', picker[0])
+        first = find(lines, r'^App Store$', exact=True)
+        return at('choose', first[0]) if first else ('wait', 0, 0)
+    override = find(lines, r'^Override System Protections$', exact=True)
+    if override:   # the other button would allow every app
+        choose = [l for l in find(lines, r'^(?i:choose apps)$', exact=True) if abs(l['cy'] - override[0]['cy']) < 30]
+        return at('click', choose[0]) if choose else ('wait', 0, 0)
+    sheet = find(lines, r'^Choose when this app can')
+    if sheet:
+        row = find(lines, rf'^(?:\S{{1,2}} )?{target}$', exact=True)
+        empty = find(lines, r'^No Items$', exact=True)
+        if row:
+            always = find(lines, r'^Always$', exact=True)
+            if always and abs(always[0]['cy'] - row[0]['cy']) < 25:
+                finish = find(lines, r'^Done\b')
+                return at('done', finish[0]) if finish else ('wait', 0, 0)
+            if always:   # the open menu
+                return at('click', always[0])
+            ask = [l for l in find(lines, r'^Ask First$', exact=True) if abs(l['cy'] - row[0]['cy']) < 25]
+            return at('click', ask[0]) if ask else ('wait', 0, 0)
+        # The + under the list is often too small for OCR; it sits one row down.
+        return ('click', sheet[0]['x'] + 2, empty[0]['cy'] + 71) if empty else ('wait', 0, 0)
+    recent = find(lines, r'^Recently Requested$', exact=True)
+    if recent:
+        # OCR can read the app's icon as a letter in front of its name.
+        name = [l for l in find(lines, rf'^(?:\S{{1,2}} )?{app_name}$', exact=True) if l['cy'] > recent[0]['cy']]
+        return at('click', name[0]) if name else ('wait', 0, 0)
+    pane = find(lines, APP_LIST_PANE)
+    if pane:
+        plus = [l for l in find(lines, r'^\+$', exact=True) if l['cx'] > pane[0]['x'] - 160 and l['cy'] > pane[0]['cy']]
+        if plus:
+            return at('click', max(plus, key=lambda l: l['cy']))
+        empty = find(lines, r'^No Items$', exact=True)
+        description = find(lines, r'^Apps that override')
+        if empty and description:
+            return 'click', description[0]['x'] - 74, empty[0]['cy'] + 71
+        if description:   # apps are listed and the + was not read: it follows the last row
+            rows = [l['cy'] for l in lines if -40 < l['x'] - description[0]['x'] < 60
+                    and l['cy'] > description[0]['cy'] + 60]
+            if rows:
+                return 'click', description[0]['x'] - 74, max(rows) + 58
+    return 'wait', 0, 0
 
 
 class Failed(Exception):
@@ -40,6 +142,9 @@ def run(args, **kw):
 
 
 class VM:
+    installed = '/Applications/Haejo.app'
+    app_list = False   # set once 27.3's app-control pane was seen
+
     def __init__(self, out: Path, dmg: Path, image: str, keep: bool):
         self.out, self.dmg, self.image, self.keep = out, dmg, image, keep
         self.name = 'haejo-first-run-' + uuid.uuid4().hex[:8]
@@ -303,7 +408,7 @@ expect eof
             while True:
                 lines, path = self.screen(f'dmg-window-{attempt}')
                 pairs = [(a, h) for a in self.find(lines, r'^Applications$', exact=True)
-                         for h in self.find(lines, r'^Haejo$', exact=True)
+                         for h in self.find(lines, r'^[Hh]aejo$', exact=True)
                          if abs(a['cy'] - h['cy']) < 30 and h['cx'] > a['cx']]
                 if pairs:
                     apps, haejo = pairs[0][0], [pairs[0][1]]
@@ -349,12 +454,13 @@ expect eof
         return {'installed_kb': int(previous)}
 
     def first_open(self):
-        self.sh('open /Applications/Haejo.app')
+        # On 27.3 `open` returns only once the prompt is answered.
+        self.sh('open /Applications/Haejo.app >/dev/null 2>&1 &')
         hits, lines, _ = self.wait_for(r'app downloaded|want to open it', 'gatekeeper-prompt', timeout=60)
         button = [l for l in self.find(lines, r'^Open$', exact=True) if l['cy'] > hits[0]['cy']]
         self.click(button[0]['cx'], button[0]['cy'])
         _, lines, path = self.wait_for(r'앱 조작 권한', 'haejo-window', timeout=60)
-        connected = bool(self.find(lines, r'연결 완료|연결했어요'))
+        connected = bool(self.find(lines, r'연결 완료|연결했어요|스킬을 준비했어요'))
         return {'agents_connected': connected, 'screenshot': path.name}
 
     def layout(self, lines, path, pane_title):
@@ -389,30 +495,44 @@ expect eof
                 and not (lay['g_left'] <= l['cx'] <= lay['g_right'])]
         return rows[0] if rows else None
 
+    def close_notices(self, label):
+        for number in range(4):
+            lines, _ = self.screen(f'{label}-notice-{number}')
+            close = notice_close(lines)
+            if not close:
+                return
+            self._vncdo('move', close[0] + 200, close[1] + 40, 'pause', '1')   # shows the button
+            self.click(*close)
+            time.sleep(2)
+
     def grant(self, label, which, app_name, drag_icon):
         # Start each grant from the setup window alone (Haejo returns in front of
         # Settings after a grant; an earlier build stayed behind it).
         self.sh('osascript -e \'quit app "System Settings"\'', check=False)
         time.sleep(2)
-        heading = r'앱 조작 권한 켜기' if which == 0 else r'화면 캡처.*권한 켜기'
+        heading = r'앱 조작 권한 켜기' if which == 0 else r'면 캡.*권한 켜기'
         pane_title = r'Device Control and Data Access|Accessibility$' if which == 0 else r'Screen & System Audio Recording'
+        self.close_notices(label)
         for attempt in range(3):   # a first click may only bring the window forward
             lines, path = self.screen(f'{label}-uncover')
-            if not self.find(lines, r'^설정 (다시 )?열기$', exact=True):
-                # Another window covers the button: click what shows of setup, as a person would.
-                visible = self.find(lines, r'에이전트 연결|첫 작업|앱 조작 권한|연결 완료')
+            if settings_button(lines, which) is None:
+                # Another window covers this card's button: click what shows of setup, as a person would.
+                visible = self.find(lines, r'에이전트 연결|첫 작업|앱 조작 권한|연결 완료|작업 준비 완료')
                 if visible:
                     self.click(visible[0]['cx'], visible[0]['cy'])
                     time.sleep(1.5)
-            if which == 1 and not self.find(lines, r'화면 캡처.*선택'):
+                    lines, _ = self.screen(f'{label}-uncovered')
+            if which == 1 and not self.find(lines, r'면 캡.*선택'):
                 # The optional card follows the first task and may sit below the viewport.
                 content = self.find(lines, r'첫 작업|기본 작업 준비 완료|에이전트 연결')
                 if content:
                     self._vncdo('move', content[-1]['cx'], content[-1]['cy'],
                                 'click', 5, 'click', 5, 'click', 5, 'click', 5)
-                    self.wait_for(r'화면 캡처.*선택', f'{label}-card', timeout=12)
-            hits, lines, _ = self.wait_for(r'^설정 (다시 )?열기$', f'{label}-before', exact=True)
-            target = sorted(hits, key=lambda l: l['cy'])[0 if which == 0 else -1]   # a granted card has no button
+                    self.wait_for(r'면 캡.*선택', f'{label}-card', timeout=12)
+            _, lines, shown = self.wait_for(r'^설정 (다시 )?열기$', f'{label}-before', exact=True)
+            target = settings_button(lines, which)   # a granted card has no button
+            if target is None:
+                raise Failed(f'the {label} button is covered ({shown.name})')
             self.click(target['cx'], target['cy'])
             try:
                 self.wait_for(heading, f'{label}-guide', timeout=15)
@@ -422,17 +542,21 @@ expect eof
                     raise
         time.sleep(1)
         lines, path = self.screen(f'{label}-settings')
+        if which == 0 and self.find(lines, APP_LIST_PANE):
+            return self.grant_app_list(label)
         lay = self.layout(lines, path, pane_title)
         row = self.list_row(lay, app_name)
+        if not row and self.app_list:   # 27.3's list takes no dropped app
+            return self.add_with_plus(label, which, lay)
         if not row and drag_icon:
             name = [l for l in self.find(lines, rf'^{re.escape(app_name)}$', exact=True)
                     if lay['g_left'] <= l['cx'] <= lay['g_right']]
             if not name:
                 raise Failed(f'guide icon not found ({path.name})')
             icon = (name[0]['cx'], name[0]['cy'] - int(name[0]['h'] * 4))
-            empty = sorted(self.find(lay['pane'], r'^No Items$', exact=True), key=lambda l: l['cy'])
+            empty = empty_list(lay['pane'])
             if empty:   # an empty list shows "No Items" inside its own box
-                drop = (empty[0]['cx'], empty[0]['cy'])
+                drop = (empty['cx'], empty['cy'])
             else:       # under the description, inside the first list
                 text = [l for l in lay['pane'] if l['cy'] < lay['title']['cy'] + 200] or [lay['title']]
                 drop = ((max(lay['left'], min(l['x'] for l in text)) + lay['right']) // 2,
@@ -477,6 +601,47 @@ expect eof
             time.sleep(8)
         return {'reopen_prompt': bool(reopen), 'guide_left_switch_visible': True}
 
+    def grant_app_list(self, label):
+        """macOS 27.3: add Haejo Helper, let it control TextEdit, always."""
+        steps = []
+        for number in range(24):
+            lines, path = self.screen(f'{label}-list-{number}')
+            if self.find(lines, PASSWORD_PROMPT):
+                self.answer_password(f'{label}-list-{number}')
+                continue
+            what, x, y = app_list_step(lines)
+            steps.append(what)
+            if what != 'wait':
+                self.click(x, y)
+            if what == 'choose':
+                time.sleep(1)
+                self._vncdo('type', 'textedit')
+            time.sleep(3)
+            if what == 'done':
+                if not self.granted(0):
+                    raise Failed(f'{label} permission not granted ({path.name})')
+                self.app_list = True
+                return {'app_list': True, 'steps': len(steps)}
+        raise Failed(f'{label}: the app list was not finished ({path.name})')
+
+    def add_with_plus(self, label, which, lay):
+        """Press + under the first list and choose Haejo, as the guide says."""
+        plus = plus_button(lay['pane'])
+        if not plus:
+            raise Failed(f'{label}: the first list has no end on screen')
+        self.click(*plus)
+        self.authenticate_if_asked(f'{label}-plus-password', timeout=15)
+        self.wait_for(r'^Add$', f'{label}-panel', timeout=20, exact=True)
+        self.sh(f'printf %s {self.installed} | pbcopy')
+        self._vncdo('key', 'alt-shift-g', 'pause', '1.5', 'key', 'alt-v', 'pause', '1', 'key', 'enter', 'pause', '2')
+        add, _, path = self.wait_for(r'^Add$', f'{label}-chosen', timeout=10, exact=True)
+        self.click(add[0]['cx'], add[0]['cy'])
+        for _ in range(8):
+            if self.granted(which):
+                return {'added_with': 'plus'}
+            time.sleep(2)
+        raise Failed(f'{label} permission not granted ({path.name})')
+
     def granted(self, which):
         doctor = self.sh('~/.local/bin/haejo doctor 2>&1 | head -3', check=False).stdout.splitlines()
         return len(doctor) > which and doctor[which].startswith('✓')
@@ -485,6 +650,11 @@ expect eof
         self.sh('osascript -e \'quit app "System Settings"\'', check=False)
         if not (self.granted(0) and self.granted(1)):
             raise Failed('permissions not kept after reopening')
+        if self.app_list:   # only TextEdit is allowed there
+            result = self.sh('~/.local/bin/haejo first-run --helper --yes 2>&1', check=False, timeout=180)
+            if '"status": "text_verified"' not in result.stdout:
+                raise Failed(f'first task did not finish ({self.screen("first-task")[1].name}): {result.stdout[-600:]}')
+            return {'runs': 1, 'task': 'first-run'}
         flow = {'name': 'first-run-vm', 'target': 'com.apple.finder', 'schema': 2, 'steps': [{
             'action': 'menu', 'params': {'path': ['File', ['New Folder', '새로운 폴더']], 'text': 'first-run-check'},
             'unverified_ok': True, 'safety': {

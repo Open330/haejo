@@ -23,6 +23,8 @@ class CLIDispatchJournalTests(unittest.TestCase):
         self.root = Path(temp.name)
         self.directory = self.root / 'journal'
         self.recipe = self.root / 'save.json'
+        # The fixture's save panel shows the English folder name on any Mac.
+        self.enterContext(patch('haejo.mac_folders.korean_mac', return_value=False))
         self.flow = textedit_save_as().bind(filename='proof.rtf')
         self.recipe.write_text(self.flow.to_json())
         self.app = TextEditFixture(write=True)

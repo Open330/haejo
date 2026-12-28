@@ -34,6 +34,7 @@ from __future__ import annotations
 import hashlib
 import json
 import time
+import unicodedata
 from dataclasses import dataclass, field, asdict
 
 POLICY_VERSION = 1
@@ -354,6 +355,11 @@ class Validation:
         return not self.hard and not self.unverifiable
 
 
+def _nfc(value):
+    """TextEdit titles a Korean window in decomposed jamo; the tree reader composes it."""
+    return unicodedata.normalize("NFC", value) if isinstance(value, str) else value
+
+
 def validate(recorded: ContextBinding, live: ContextBinding) -> Validation:
     """Is the contract's basis still true? Never re-infers meaning."""
     v = Validation()
@@ -368,7 +374,7 @@ def validate(recorded: ContextBinding, live: ContextBinding) -> Validation:
         if got is None:             # pinned, but nothing re-observed it
             v.unverifiable.append(f)
             continue
-        if got != want:
+        if _nfc(got) != _nfc(want):
             v.hard.append(f"{f}: {want!r} -> {got!r}")
     if recorded.label_fingerprint and live.label_fingerprint and \
             recorded.label_fingerprint != live.label_fingerprint:

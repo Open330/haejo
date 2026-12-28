@@ -33,6 +33,16 @@ class SavePanelTests(unittest.TestCase):
         self.assertIs(witness.commit_control, self.adapter.commit)
         self.assertIs(self.reader.revalidate(self.adapter.window, witness), witness)
 
+    def test_a_korean_mac_names_the_same_format_in_korean(self):
+        self.adapter.format['AXValue'] = '리치 텍스트 문서'
+        witness = self.reader.read(self.adapter.window, require_format=True)
+        self.assertEqual((witness.format_name, witness.format_value), ('rtf', '리치 텍스트 문서'))
+        for other in ('첨부 파일이 있는 리치 텍스트 문서', '일반 텍스트', '리치 텍스트'):
+            with self.subTest(other=other):
+                self.adapter.format['AXValue'] = other
+                with self.assertRaises(SavePanelUnavailable):
+                    self.reader.read(self.adapter.window, require_format=True)
+
     def test_format_requirement_cannot_be_weakened_with_nonboolean_values(self):
         witness = self.reader.read(self.adapter.window)
         for value in (0, 1, None, 'false', [], {}):

@@ -30,21 +30,32 @@ def record_provider_result(result):
     return result
 
 
-def provider_failure_reason(records):
-    """Friendly closed failure text for the latest failed logical request.
+# The run history's name for a failure whose own code is not a plain word.
+_FAILURE_CODES = {'ClaudeProtocolError_model_refusal': 'model_refused',
+                  'ClaudeProtocolError_model_fallback': 'model_answer_unverified'}
 
-    Ignore old attempts if a later request succeeded, and never surface the
-    provider's message or infer refusal from its answer text.
-    """
+
+def provider_failure_reason(records):
+    """Friendly closed failure text for the latest failed logical request."""
     messages = {
-        'ClaudeProtocolError_model_refusal': '모델이 요청을 거절하여 작업을 중단했습니다',
-        'ClaudeProtocolError_model_fallback': '요청한 모델의 응답을 검증하지 못하여 작업을 중단했습니다',
+        'model_refused': '모델이 요청을 거절하여 작업을 중단했습니다',
+        'model_answer_unverified': '요청한 모델의 응답을 검증하지 못하여 작업을 중단했습니다',
         'usage_limit': '모델 사용량 한도에 도달하여 작업을 중단했습니다',
         'not_logged_in': '모델 로그인이 필요하여 작업을 중단했습니다',
         'unsupported_client': '모델 서비스가 현재 클라이언트를 지원하지 않아 작업을 중단했습니다',
         'authentication_failed': '모델 인증에 실패하여 작업을 중단했습니다',
         'organization_access_disabled': '조직에서 Claude Code 구독 사용을 제한하여 작업을 중단했습니다',
     }
+    return messages.get(provider_failure_code(records))
+
+
+def provider_failure_code(records):
+    """The closed code for the latest failed logical request, or None.
+
+    Ignore old attempts if a later request succeeded, and never surface the
+    provider's message or infer refusal from its answer text.
+    """
+    from .provider_result import ABSENT_CODES, UNAVAILABLE_REASONS
     if not records or not isinstance(records[-1], dict) or records[-1].get('status') != 'error':
         return None
     latest = records[-1]
@@ -52,12 +63,13 @@ def provider_failure_reason(records):
     code = error.get('code') if isinstance(error, dict) else None
     attempts = latest.get('attempts')
     if isinstance(attempts, list) and attempts and isinstance(attempts[-1], dict):
-        from .provider_result import ABSENT_CODES, UNAVAILABLE_REASONS
         last = attempts[-1].get('error_code')
         # The request's own code already looked past commands that are not installed.
         if not (code in UNAVAILABLE_REASONS and (last in ABSENT_CODES or last is None)):
             code = last
-    return messages.get(code) if isinstance(code, str) else None
+    if not isinstance(code, str):
+        return None
+    return _FAILURE_CODES.get(code) or (code if code in UNAVAILABLE_REASONS else None)
 
 
 def summarize_provider_calls(records):

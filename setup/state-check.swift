@@ -92,6 +92,20 @@ import Foundation
   assert(!guideCovers(CGRect(origin: edge, size: guide), dialogs: [CGRect(x: 421, y: 200, width: 459, height: 342)]))
   // Settings against the left edge: the other side covers less of the list.
   assert(accessoryOrigin(settings: CGRect(x: 0, y: 86, width: 740, height: 624), panel: guide, screen: small).x == 724)
+  // A file panel wider than Settings: the guide moves clear of it, not away.
+  let desk = CGRect(x: 0, y: 0, width: 1440, height: 900), middle = CGRect(x: 350, y: 150, width: 740, height: 624)
+  let files = CGRect(x: 280, y: 250, width: 850, height: 450)
+  let beside = accessoryOrigin(settings: middle, panel: guide, screen: desk)
+  assert(guideCovers(CGRect(origin: beside, size: guide), dialogs: [files]))
+  let clear = accessoryOrigin(settings: middle, panel: guide, screen: desk, dialogs: [files])
+  assert(clear == CGPoint(x: 1140, y: beside.y))
+  // Back beside Settings when the panel closes; a dialog elsewhere moves nothing.
+  assert(accessoryOrigin(settings: middle, panel: guide, screen: desk, dialogs: []) == beside)
+  assert(accessoryOrigin(settings: middle, panel: guide, screen: desk, dialogs: [CGRect(x: 500, y: 300, width: 300, height: 200)]) == beside)
+  // No clear spot on a small display: the usual place, which then hides.
+  let wide = CGRect(x: 100, y: 100, width: 824, height: 560)
+  assert(accessoryOrigin(settings: settingsPane, panel: guide, screen: small, dialogs: [wide]) == edge)
+  assert(guideCovers(CGRect(origin: edge, size: guide), dialogs: [wide]))
   for settings in [CGRect(x: -400, y: 850, width: 700, height: 600), CGRect(x: 1300, y: -500, width: 700, height: 600)] {
     let p = accessoryOrigin(settings: settings, panel: panel, screen: screen)
     assert(p.x >= 0 && p.x + panel.width <= 1440 && p.y >= 0 && p.y + panel.height <= 900)
@@ -117,6 +131,12 @@ import Foundation
   assert(settingsDialogs([password, mainWindow], main: 10) == [password.bounds])
   assert(settingsDialogs([largeModal, mainWindow], main: 10) == [largeModal.bounds])
   assert(settingsDialogs([mainWindow], main: 10).isEmpty)
+  // The file panel as macOS 27.3 reports it: 880x448 at the modal level, never the main window.
+  let filePanel = SettingsWindowCandidate(id: 13, bounds: CGRect(x: 360, y: 191, width: 880, height: 448), layer: 8)
+  assert(settingsWindowLayers == [0, 8])
+  assert(settingsMainWindow([filePanel, mainWindow], anchoredID: nil)?.id == 10)
+  assert(settingsMainWindow([filePanel], anchoredID: nil) == nil)
+  assert(settingsDialogs([filePanel, mainWindow], main: 10) == [filePanel.bounds])
   assert(guideCovers(CGRect(x: 200, y: 200, width: 300, height: 480), dialogs: [password.bounds]))
   assert(!guideCovers(CGRect(x: 812, y: 100, width: 300, height: 480), dialogs: [password.bounds]))
   print("Settings anchor: delayed window, password-only, modal front, lost anchor and movement PASS")

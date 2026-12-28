@@ -1165,8 +1165,6 @@ def scenario_calendar_reads_today():
 
     The weekday arrives in both the app's language and the caller's, because
     Calendar labels its columns in the system's and the two need not agree."""
-    import datetime
-    from haejo.agent import _WEEKDAY_KO
     from haejo.flow import replay
     from haejo.library import calendar_today
     d = Driver()
@@ -1179,9 +1177,7 @@ def scenario_calendar_reads_today():
     # bare failure.
     if not _bring_forward("com.apple.iCal", d):
         return "Calendar 를 앞으로 가져오지 못했습니다"
-    t = datetime.date.today()
-    f = calendar_today().bind(weekday_en=t.strftime("%A"),
-                              weekday_ko=_WEEKDAY_KO[t.weekday()])
+    f = calendar_today().bind()
     r = replay(d, f)
     require_replay(r, "calendar_today",
                    accepted=r.ok and "오늘 일정" in (r.log[-1].get("captured") or {}))

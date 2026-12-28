@@ -23,6 +23,7 @@ import json
 
 from .authoring import _extract_json, _sel, reach_model
 from .flow import RECOVERIES, Resolution, Uncertainty
+from .provider_result import unavailable_words
 
 _SYSTEM = """A UI automation recipe hit something it could not decide. Given
 what it was trying to do and what the screen actually shows, answer with ONLY
@@ -111,7 +112,7 @@ def model_judge(target: str = "", provider: str = "auto", narrate=None):
             return Resolution("give_up", reason=reason)
         except Exception as e:
             if narrate:
-                narrate(f"  (판단을 받지 못했습니다: {e})")
+                narrate(f"  (판단을 받지 못했습니다: {unavailable_words(str(e)) or e})")
             return None
 
     return judge
@@ -146,7 +147,7 @@ def model_decider(provider: str = "auto", narrate=None):
             spec = _extract_json(reach_model(prompt, provider, expect_json=True))
         except Exception as exc:
             if narrate:
-                narrate(f"  (판단을 받지 못했습니다: {exc})")
+                narrate(f"  (판단을 받지 못했습니다: {unavailable_words(str(exc)) or exc})")
             return None
         choice = spec.get("choice") if isinstance(spec, dict) else None
         if narrate and isinstance(spec, dict) and spec.get("why"):
@@ -160,7 +161,7 @@ def model_decider(provider: str = "auto", narrate=None):
             spec = _extract_json(reach_model(prompt, provider, expect_json=True))
         except Exception as exc:
             if narrate:
-                narrate(f"  (판단을 받지 못했습니다: {exc})")
+                narrate(f"  (판단을 받지 못했습니다: {unavailable_words(str(exc)) or exc})")
             return None
         value = spec.get("value") if isinstance(spec, dict) else None
         return value if isinstance(value, str) else None
@@ -173,7 +174,7 @@ def model_decider(provider: str = "auto", narrate=None):
             spec = _extract_json(reach_model(prompt, provider, expect_json=True))
         except Exception as exc:
             if narrate:
-                narrate(f"  (글을 받지 못했습니다: {exc})")
+                narrate(f"  (글을 받지 못했습니다: {unavailable_words(str(exc)) or exc})")
             return None
         text = spec.get("text") if isinstance(spec, dict) else None
         return text if isinstance(text, str) else None

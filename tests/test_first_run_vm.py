@@ -43,6 +43,85 @@ class FirstRunVMTests(unittest.TestCase):
         for text in ('1odify Settings', 'password to continue', 'Modify Settings'):
             self.assertTrue(check.VM.find([line(text, 0, 0)], check.PASSWORD_PROMPT))
 
+    # Texts and places read by the same OCR from macOS 27.3 screens (2026-12-26).
+    PANE = [line('System & App Protection Override', 648, 154, 491), line('Haejo 권한 도우미', 1640, 128, 175),
+            line('Apps that override system and app protections can', 601, 303, 815),
+            line('Haejo Helper', 1625, 514, 181), line('TextEdit', 1538, 788, 107), line('+', 1443, 571, 20)]
+    SHEET = PANE + [line('Choose when this app can control each app that', 342, 540, 786), line('Done', 1059, 999, 71)]
+
+    def next_step(self, *lines):
+        what, x, y = check.app_list_step(list(lines))
+        return what, x // 2, y // 2
+
+    def near(self, expected, got):
+        self.assertEqual(expected[0], got[0])
+        self.assertLess(abs(expected[1] - got[1]) + abs(expected[2] - got[2]), 16, (expected, got))
+
+    def test_the_icon_read_as_a_letter_does_not_hide_the_app(self):
+        self.near(('click', 321, 447), self.next_step(*self.PANE, line('Recently Requested', 540, 834, 216),
+                                                      line('ㅎ Haejo Helper', 544, 879, 196)))
+
+    def test_a_notice_over_the_first_card_is_closed_not_mistaken(self):
+        card = [line('O 화면 캡처 (선택)', 660, 983, 286, 44), line('설정 열기', 1589, 994, 101)]
+        app = line('설정 열기', 1589, 371, 101)
+        notices = [line('App Running in Background', 1440, 111, 356), line('Login Item Added', 1440, 301, 231)]
+        self.assertIsNone(check.settings_button(card, 0))
+        self.assertEqual(386, check.settings_button(card + [app], 0)['cy'])
+        self.assertEqual(1009, check.settings_button(card + [app], 1)['cy'])
+        self.assertEqual((1336, 94), check.notice_close(card + notices))
+        self.assertEqual((1336, 284), check.notice_close(card + notices[1:]))
+        self.assertIsNone(check.notice_close(card + [app]))
+
+    def test_a_misread_title_still_names_the_screen_capture_card(self):
+        # Read this way from a 27.3 screen on 2026-12-27; the card was in plain view.
+        card = [line('ㅇ 화면 캡치 (선택)', 651, 696, 300, 92), line('설정 열기', 1589, 726, 104)]
+        self.assertIsNone(check.settings_button(card, 0))
+        self.assertEqual(741, check.settings_button(card, 1)['cy'])
+
+    def test_a_new_27_3_vm_is_read_as_it_was_on_2026_12_28(self):
+        card = [line('ㅇ 확면 캡처 (선택)', 654, 713, 300, 44), line('설정 열기', 1589, 740, 101)]
+        self.assertIsNone(check.settings_button(card, 0))
+        self.assertEqual(755, check.settings_button(card, 1)['cy'])
+        # Three apps are listed and the thin + under them was not read.
+        apps = [line('System & App Protection Override', 884, 264, 414), line('Apps that override system and app', 884, 298, 815),
+                *(line(name, 868, y) for name, y in (('osascript', 414), ('sshd-keygen-wrapper', 512), ('tart-guest-agent', 610))),
+                *(line('Control your entire Mac and all apps', 903, y, 380) for y in (446, 544, 642))]
+        self.near(('click', 405, 357), self.next_step(*apps))
+        picker = [line('Cancel', 1571, 999, 84), line('Add', 1756, 996, 53)]
+        self.near(('click', 891, 505), self.next_step(*apps, *picker, line('_ TextEdit', 497, 907, 140), line('TextEdit', 970, 761, 123)))
+
+    def test_only_the_first_screen_capture_list_is_used(self):
+        # 27.3 with three apps allowed; the audio-only list below is empty.
+        pane = [line('osascript', 580, 383, 122, 27), line('tart-guest-agent', 580, 544, 211, 24),
+                line('System Audio Recording Only', 520, 708, 378), line('No Items', 916, 800, 114, 27)]
+        self.assertIsNone(check.empty_list(pane))
+        self.assertEqual(395, check.empty_list([line('No Items', 916, 382, 114, 27)] + pane[2:])['cy'])
+        x, y = check.plus_button(pane)
+        self.assertLess(abs(x - 528) + abs(y - 618), 8)
+        self.assertIsNone(check.plus_button(pane[:2]))
+
+    def test_app_list_steps_follow_the_screens_of_27_3(self):
+        row, ask = line('TextEdit', 395, 651, 107), line('Ask First', 958, 651, 119)
+        picker = [line('Cancel', 1568, 999, 84), line('Add', 1759, 999, 53), line('App Store', 537, 329, 120)]
+        for expected, lines in (
+                (('click', 264, 357), self.PANE + [line('osascript', 580, 419, 119), line('+', 514, 705, 23)]),
+                (('click', 330, 446), self.PANE + [line('Recently Requested', 540, 832, 216),
+                                                   line('Haejo Helper', 584, 877, 156)]),
+                (('click', 567, 506), self.PANE + [line('Override System Protections', 258, 1002, 354),
+                                                   line('Choose AppS', 1050, 1002, 169)]),
+                (('click', 172, 368), self.SHEET + [line('No Items', 681, 651, 116)]),
+                (('choose', 298, 171), self.PANE + picker),
+                (('click', 892, 505), self.PANE + picker + [line('TextEdit', 529, 909, 107), line('TextEdit', 969, 764, 123)]),
+                (('click', 508, 331), self.SHEET + [row, ask]),
+                (('click', 509, 356), self.SHEET + [row, line('~ ASK TTSt', 937, 651, 149), line('Always', 972, 700, 90)]),
+                (('done', 548, 505), self.SHEET + [row, line('Always', 984, 651, 90)])):
+            with self.subTest(expected=expected):
+                self.near(expected, self.next_step(*lines))
+
+    def test_app_list_never_allows_every_app_and_waits_on_other_screens(self):
+        self.assertEqual('wait', self.next_step(*self.PANE, line('Override System Protections', 258, 1002, 354))[0])
+        self.assertEqual('wait', self.next_step(line('권한·에이전트 연결', 634, 200), line('Haejo Helper', 740, 460))[0])
+
     @unittest.skipUnless(sys.platform == 'darwin', 'Vision OCR')
     def test_ocr_tool_typechecks(self):
         result = subprocess.run(['swiftc', '-typecheck', str(ROOT / 'setup/first_run_vm/ocr.swift')],

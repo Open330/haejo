@@ -57,7 +57,7 @@ the runtime never repins another window or falls back to the whole app.
 This mode supports read and existing native element actions. With
 `action.menu.document_token_save` and `action.menu.focused_document`, the signed
 helper additionally accepts the exact built-in Save path
-`["File", ["Save", "저장"]]` bound to this same file. It rechecks the pinned
+`[["File", "파일"], ["Save", "저장"]]` bound to this same file. It rechecks the pinned
 window and the focused/main file before pressing. `textedit_save` supplies its
 existing .txt saved-state receipt; another recipe needs host receipt hooks.
 Other app-wide menus, double click, and image operations remain unavailable.
