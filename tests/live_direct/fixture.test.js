@@ -39,3 +39,19 @@ assert.deepEqual(trial('next',2),[2,'Next','3','none'])
 assert.deepEqual(trial('top',1),[1,'Top','1','top'])
 assert.deepEqual(trial('bottom',1),[1,'Bottom','1','bottom'])
 console.log('Synthetic page state checks passed')
+
+const disclosure = fs.readFileSync(__dirname + '/disclosure.html', 'utf8')
+const attrs = {'aria-expanded': disclosure.match(/<button aria-expanded="(\w+)"/)[1]}
+const button = {
+  getAttribute: key => attrs[key],
+  setAttribute: (key, value) => { attrs[key] = value }
+}
+vm.runInNewContext(disclosure.match(/<script>([\s\S]*?)<\/script>/)[1], {
+  document: {querySelector: () => button}
+})
+assert.equal(attrs['aria-expanded'], 'false')
+button.onclick()
+assert.equal(attrs['aria-expanded'], 'true')
+button.onclick()
+assert.equal(attrs['aria-expanded'], 'false')
+console.log('Disclosure state checks passed')
