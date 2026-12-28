@@ -156,6 +156,9 @@ AXDocument 목적지가 일치하고, 실제 RTF를 textutil로 읽은 텍스트
 함께 표시되면 Save As 메뉴 명령을 보내기 전에 중단된 것이다. `window observation
 or process changed`는 창이나 앱의 이전 관측을 다시 쓸 수 없다는 뜻이다. `user focus
 query failed`는 다른 앱 전환 등의 상황에서 현재 포커스를 확인하지 못했다는 뜻이다.
+`user focus not allowed`는 macOS 27.3에서 앱을 하나씩 허용했고 맨 앞의 앱이 그 목록에
+없다는 뜻이다. TextEdit를 맨 앞으로 가져온다. 이렇게 허용한 Mac에서는 저장 창의 내용도
+읽지 못할 수 있으며, 그때는 저장 창에서 직접 저장한다.
 TextEdit에서 원본 문서가 여전히 열려 있고 저장 대화상자가 없는지 확인한다. 앱 전환이
 끝난 뒤 같은 문서를 선택하고 새로 실행한다. `target_busy`가 표시되면 해당 창을 쓰던
 작업이 끝난 뒤 시도한다.

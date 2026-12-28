@@ -14,6 +14,9 @@ import re
 
 from .execution_summary import RunOutcomeState
 
+# flow.py adds this to a missing target when the save panel shows no content.
+SAVE_PANEL_UNREADABLE = "저장 창은 열렸지만 macOS가 그 내용을 읽게 해 주지 않았어요"
+
 # code: (what happened, what to do about it)
 _WORDS = {
     "target_not_found": ("그 앱을 찾지 못했어요.",
@@ -61,6 +64,14 @@ _WORDS = {
     "decision_unavailable": ("AI에게 물어보는 단계인데 물어볼 AI가 연결되지 않았어요.", ""),
     "decision_failed": ("AI에게 물어보는 단계에서 답을 받지 못했어요.", ""),
     "decision_invalid": ("AI에게 물어보는 단계에서 쓸 수 있는 답을 받지 못했어요.", ""),
+}
+
+# Not driver codes: _code_and_detail reads these from the detail of a common one.
+_DETAIL_WORDS = {
+    "front_app_not_allowed": ("지금 맨 앞에 있는 앱을 macOS가 Haejo Helper에 허용하지 않아, 쓰고 있는 입력을 건드리지 않는지 확인할 수 없었어요.",
+                              "조작할 앱을 맨 앞으로 가져오거나, 시스템 설정의 Haejo Helper 앱 목록에 지금 맨 앞에 있는 앱도 추가하세요."),
+    "save_panel_unreadable": (SAVE_PANEL_UNREADABLE + ".",
+                              "열려 있는 저장 창에서 직접 저장하거나 취소하세요. 앱을 하나씩 허용한 Mac에서는 macOS가 저장 창을 따로 막을 수 있어요."),
 }
 
 # Refused while the Flow was checked, usually before its first step. A decide
@@ -118,13 +129,17 @@ def _code_and_detail(row):
             code = detail.get("error") or code
         code = code or detail.get("error")
         detail = detail.get("detail")
+    if code == "action_failed" and detail == "user focus not allowed":
+        code = "front_app_not_allowed"
+    elif code == "target_missing" and isinstance(detail, str) and SAVE_PANEL_UNREADABLE in detail:
+        code = "save_panel_unreadable"
     return code if isinstance(code, str) else None, detail if isinstance(detail, str) else ""
 
 
 def _words(row, code):
     if row.get("action") in _READS and code in _READ_WORDS:
         return _READ_WORDS[code]
-    return _WORDS.get(code, ("", ""))
+    return _DETAIL_WORDS.get(code) or _WORDS.get(code, ("", ""))
 
 
 def explain(row):

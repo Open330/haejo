@@ -13,7 +13,7 @@ from unittest.mock import patch
 from haejo import cli, failure_guidance
 from haejo.agent import Agent
 from haejo.command_help import calculator_example
-from haejo.flow import Flow
+from haejo.flow import Flow, _closed_save_panel
 from tests.test_flow_safety_defaults import Calculator
 
 SAFE = '다시 실행해도 돼요'
@@ -92,6 +92,30 @@ class FailureGuidanceTests(unittest.TestCase):
                                        detail='AXPress failed (-25204)')):
             self.assertIn(UNSURE, said)
             self.assertNotIn('AXPress', said)
+
+    def test_a_front_app_macos_did_not_allow_is_named_as_the_reason(self):
+        for said in self.stop(Refusing(0, error='action_failed', effect='not_started',
+                                       reason_code='menu_preparation_failed', detail='user focus not allowed')):
+            self.assertIn('지금 맨 앞에 있는 앱도 추가하세요', said)
+            self.assertIn(SAFE, said)
+            self.assertNotIn('user focus', said)
+
+    def test_a_save_panel_without_content_is_not_called_a_wrong_screen(self):
+        # 27.3 with TextEdit allowed by itself: the sheet is there, its content is not.
+        window = '0 Window  Title: "무제", Identifier: "_NS:31" [focused]\n  1 TextArea  Value: 글\n'
+        sheet = '  2 Sheet  Description: 저장, Identifier: save-panel'
+        self.assertTrue(_closed_save_panel(window + sheet))
+        self.assertTrue(_closed_save_panel(window + sheet + '\n  3 Button  Title: 옆'))
+        self.assertFalse(_closed_save_panel(window + sheet + '\n    3 Button  Title: 저장, Identifier: OKButton'))
+        self.assertFalse(_closed_save_panel(window))
+        app = Calculator()
+        seen = app.observe
+        app.observe = lambda *a, **k: {**seen(*a, **k), 'tree': window + sheet}
+        line, said = self.stop(app, ('Nope',))
+        self.assertIn('직접 저장하거나 취소하세요', line)
+        for text in (line, said):
+            self.assertIn('macOS가 그 내용을 읽게 해 주지 않았어요', text)
+            self.assertNotIn('Flow가 찾는 이름', text)
 
     def test_an_app_that_cannot_be_read_says_what_to_check(self):
         for reply, expected in (

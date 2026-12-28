@@ -91,7 +91,7 @@ class TextEditReceiptTests(unittest.TestCase):
     def test_signed_save_as_reports_safe_next_action_only_before_dispatch(self):
         driver = InheritedHelperDriver.__new__(InheritedHelperDriver)
         action = {'name': 'menu', **textedit_save_as().steps[0].params}
-        for detail in ('window observation or process changed', 'user focus query failed'):
+        for detail in ('window observation or process changed', 'user focus query failed', 'user focus not allowed'):
             reply = {'type': 'error', 'error': 'action_failed', 'effect': 'not_started',
                      'reason_code': 'menu_preparation_failed', 'detail': detail}
             with self.subTest(detail=detail):

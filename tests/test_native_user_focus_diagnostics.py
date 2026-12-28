@@ -17,7 +17,7 @@ class NativeUserFocusDiagnosticTests(unittest.TestCase):
 import CoreFoundation
 typealias AXUIElement = NSNumber
 enum NativeWindowInputError: Error { case unavailable(String) }
-enum AXError { case success, failed, noValue, attributeUnsupported }
+enum AXError { case success, failed, noValue, attributeUnsupported, apiDisabled }
 struct NativeUserInputState { let foreground:pid_t; let pointer:CGPoint; let focused:AXUIElement? }
 struct CGEvent {
  init?(source:Int?) {}
@@ -37,6 +37,7 @@ func AXUIElementSetMessagingTimeout(_ app:AXUIElement, _ time:Float) -> AXError 
 func AXUIElementCopyAttributeValue(_ app:AXUIElement, _ key:CFString, _ raw:inout AnyObject?) -> AXError {
  if mode == "read" { return .failed }
  if mode == "absent" { return .noValue }
+ if mode == "refused" { return .apiDisabled }
  if mode == "unsupported" { return .attributeUnsupported }
  if mode == "nil" { return .success }
  raw = mode == "shape" ? "not an AX element" as NSString : NSNumber(value:9)
@@ -44,7 +45,7 @@ func AXUIElementCopyAttributeValue(_ app:AXUIElement, _ key:CFString, _ raw:inou
  return .success
 }
 ''' + parser + function + '''
-for scenario in ["ok","absent","unsupported","read","nil","shape","foreground","deadline","reset"] {
+for scenario in ["ok","absent","unsupported","refused","read","nil","shape","foreground","deadline","reset"] {
  mode=scenario; reads=0; resets=0
  var reason="ok"
  do { let result = try readNativeUserInputState(deadline:ProcessInfo.processInfo.systemUptime +
@@ -63,6 +64,7 @@ for scenario in ["ok","absent","unsupported","read","nil","shape","foreground","
         rows = dict((parts[0], parts[1:]) for parts in
                     (line.split('|') for line in run.stdout.splitlines()))
         self.assertEqual(['user focus query failed', '1'], rows['read'])
+        self.assertEqual(['user focus not allowed', '1'], rows['refused'])
         for mode in ('nil', 'shape'):
             self.assertEqual(['user focus malformed', '1'], rows[mode])
         self.assertEqual(['user focus unsupported', '1'], rows['unsupported'])
