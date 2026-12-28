@@ -76,11 +76,22 @@ private func testRequestedText() {
     let page = SyntheticScreen(page: 2)
     func checked(_ first: Proof?, _ second: Proof?, before: Proof? = nil,
                  screen: SyntheticScreen? = nil, last: SyntheticScreen? = nil) -> Bool {
-        Proof.confirmed(before: before, samples: [(screen ?? page, first), (last ?? page, second)]) {
+        Proof.confirmed(before: before, elapsed: .milliseconds(1060), samples: [(screen ?? page, first), (last ?? page, second)]) {
             $0.window == 1 && $0.document == 1
         }
     }
     precondition(checked(result, result))
+    for ms in [120, 299, 300, 1059] {
+        precondition(!Proof.confirmed(before: nil, elapsed: .milliseconds(ms),
+                                      samples: [(page, result), (page, result)]) { _ in true })
+    }
+    precondition(DirectCommand.permitsCheckedClick(["Next", "", "Next page"]))
+    for extra in ["구독 취소", "결제", "Delete", "PIN"] {
+        precondition(!DirectCommand.permitsCheckedClick(["Next", "", "", extra]))
+    }
+    for text in ["저장 안됨", "저장 안 돼", "Cannot load", "can't save", "can’t save"] {
+        precondition(DirectCommand.request("“Next” 눌러서 “\(text)” 확인해", enabled: true) == nil)
+    }
     precondition(!checked(result, result, before: result))
     precondition(!checked(result, nil))
     precondition(!checked(nil, nil))
@@ -89,7 +100,7 @@ private func testRequestedText() {
     for changed in [SyntheticScreen(window: 2), SyntheticScreen(document: 2)] {
         precondition(!checked(result, result, screen: changed, last: changed))
     }
-    precondition(!Proof.confirmed(before: nil, samples: [(page, result)]) { _ in true })
+    precondition(!Proof.confirmed(before: nil, elapsed: .milliseconds(1060), samples: [(page, result)]) { _ in true })
 
     let request = DirectCommand.pressAndCheck("Next", "2페이지")
     for stop in [true, false] {

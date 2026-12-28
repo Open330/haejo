@@ -283,6 +283,7 @@ struct DirectAX: @unchecked Sendable, DirectViewport {
         }
         if expectedText != nil {
             guard browser, webAreas == 1, match.role == "AXButton",
+                  DirectCommand.permitsCheckedClick(match.labels),
                   document?.isEmpty == false || webURL?.isEmpty == false else { throw DirectFault.unsupported }
             match.evidence = evidence
         }

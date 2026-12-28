@@ -73,11 +73,14 @@ struct DirectTextEvidence<ID: Equatable>: Equatable {
     let node: ID
     let frame: CGRect
 
+    // A fast pair of scans can both precede a transient 300 ms rollback.
+    static var observationWindow: Duration { .milliseconds(1060) }
+
     static func confirmed<Snapshot: Equatable>(
-        before: Self?, samples: [(snapshot: Snapshot, evidence: Self?)],
+        before: Self?, elapsed: Duration, samples: [(snapshot: Snapshot, evidence: Self?)],
         sameTarget: (Snapshot) -> Bool
     ) -> Bool {
-        guard before == nil, samples.count == 2,
+        guard before == nil, elapsed >= observationWindow, samples.count == 2,
               let first = samples[0].evidence, first == samples[1].evidence,
               samples[0].snapshot == samples[1].snapshot else { return false }
         return sameTarget(samples[0].snapshot)

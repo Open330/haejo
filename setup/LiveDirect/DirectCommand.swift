@@ -73,7 +73,7 @@ enum DirectCommand: Equatable, Sendable {
     }
     private static let consentParts = ["확인", "동의", "수락", "허용"]
     private static let consentWords: Set<String> = ["ok", "okay", "yes", "no", "confirm", "agree", "accept", "allow", "done", "완료", "예", "네"]
-    private static let negativeParts = ["않", "없", "아니", "지마", "말고", "금지", "멈", "중지", "정지", "중단", "그만", "don't", "don’t"]
+    private static let negativeParts = ["않", "없", "아니", "지마", "말고", "금지", "멈", "중지", "정지", "중단", "그만", "don't", "don’t", "안됨", "안돼", "cannot", "can't", "can’t"]
     private static let negativeWords: Set<String> = ["안", "못", "no", "not", "never", "dont", "without", "stop"]
 
     /// `“Next” 눌러서 “2페이지” 확인해`: one click, then a look for literal text. Only `request` offers it,
@@ -106,7 +106,7 @@ enum DirectCommand: Equatable, Sendable {
               !consentParts.contains(where: { labelKey.contains($0) }), consentWords.isDisjoint(with: words(label)),
               !negativeParts.contains(where: { expected.lowercased().filter { !$0.isWhitespace }.contains($0) }),
               negativeWords.isDisjoint(with: words(expected)),
-              [label, expected].allSatisfy({ !hasHidden($0) && !isSensitive($0) && !isConsequential($0) }) else { return nil }
+              permitsCheckedClick([label, expected]) else { return nil }
         return .pressAndCheck(label, expected)
     }
     private static func key(_ text: String) -> String {
@@ -114,6 +114,9 @@ enum DirectCommand: Equatable, Sendable {
     }
     private static func words(_ text: String) -> [String] {
         text.precomposedStringWithCompatibilityMapping.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
+    }
+    static func permitsCheckedClick(_ labels: [String]) -> Bool {
+        labels.allSatisfy { !hasHidden($0) && !isSensitive($0) && !isConsequential($0) }
     }
     private static func isConsequential(_ text: String) -> Bool {
         requiresDocument(text) || refusedShorthandParts.contains(where: { key(text).contains($0) })

@@ -302,8 +302,16 @@ final class CommandPanel: NSPanel {
         tell(checkingText ? "클릭 요청을 보냈습니다. 요청한 문구가 나타났는지 확인 중입니다." :
             "클릭 요청을 보냈습니다. 버튼 상태를 확인 중입니다.")
         worker = Task {
+            let start = ContinuousClock.now
+            var elapsed = Duration.zero
             var samples = [DirectAX]()
-            for _ in 0..<2 {
+            for index in 0..<2 {
+                if checkingText && index == 1 {
+                    let deadline = start.advanced(by: DirectTextEvidence<AXUIElement>.observationWindow)
+                    do { try await Task.sleep(until: deadline, clock: .continuous) }
+                    catch { return }
+                }
+                elapsed = start.duration(to: .now)
                 guard revision == version, !Task.isCancelled else { return }
                 guard let (fresh, finished) = try? await scan(command, pid: target.pid, id: trace.id,
                                                               version: version, phase: "click_readback"),
@@ -313,7 +321,7 @@ final class CommandPanel: NSPanel {
             guard revision == version, !Task.isCancelled else { return }
             if checkingText {
                 let observed = DirectTextEvidence<AXUIElement>.confirmed(
-                    before: target.evidence, samples: samples.map { ($0, $0.evidence) },
+                    before: target.evidence, elapsed: elapsed, samples: samples.map { ($0, $0.evidence) },
                     sameTarget: target.sameClickTarget)
                 trace.log(observed ? "click_result=text_observed" : "click_result=unverified")
                 reset(observed ? "같은 화면에서 요청한 문구가 새로 나타난 것을 확인했습니다." : unknown)
