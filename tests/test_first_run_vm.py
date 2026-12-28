@@ -120,6 +120,14 @@ class FirstRunVMTests(unittest.TestCase):
             with self.subTest(expected=expected):
                 self.near(expected, self.next_step(*lines))
 
+    def test_app_list_ignores_the_dock_when_the_plus_was_not_read(self):
+        listed = [line('System & App Protection Override', 884, 267, 416, 28),
+                  line('Apps that override system and app protections can fully', 884, 303, 818, 28),
+                  line('osascript', 863, 418, 119, 28), line('tart-guest-agent', 866, 615, 208, 28),
+                  line('Control your entire Mac and all apps', 871, 645, 414, 28)]
+        dock = [line('Mon', 848, 1446, 29, 15), line('28', 836, 1461, 50, 35), line('Stv', 1166, 1458, 50, 26)]
+        self.near(('click', 405, 356), self.next_step(*listed, *dock))   # the + of 27.3's saved screen
+
     def test_app_list_never_allows_every_app_and_waits_on_other_screens(self):
         self.assertEqual('wait', self.next_step(*self.PANE, line('Override System Protections', 258, 1002, 354))[0])
         self.assertEqual('wait', self.next_step(line('권한·에이전트 연결', 634, 200), line('Haejo Helper', 740, 460))[0])

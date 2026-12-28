@@ -69,6 +69,9 @@ def plus_button(pane):
     return (second[0]['x'] + 8, second[0]['cy'] - 105) if second else None
 
 
+DOCK_TOP = 1400   # of the VM's 2048 x 1536 screen
+
+
 def app_list_step(lines, app_name='Haejo Helper', target='TextEdit'):
     """The one next thing to do on 27.3's app-control screens: (what, x, y).
 
@@ -76,6 +79,7 @@ def app_list_step(lines, app_name='Haejo Helper', target='TextEdit'):
     step. `what` is click, choose (click, then type the target's name), done
     (the last click), or wait."""
     find = VM.find
+    lines = [l for l in lines if l['cy'] < DOCK_TOP]   # the date on its Calendar icon is no list row
     guide = find(lines, r'Haejo 권한 도우미')
     if guide:
         # The guide itself says TextEdit, Always and the app's name.
