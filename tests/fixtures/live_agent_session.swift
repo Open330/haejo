@@ -64,6 +64,11 @@ final class FakeTransport: LiveAgentTransport, @unchecked Sendable {
 // Not `pause`: an argument-less `await pause()` would pick Darwin's blocking pause(2).
 func yieldAgentLoop(_ ms: Int = 40) async { try? await Task.sleep(for: .milliseconds(ms)) }
 func waitArmed() async { await yieldAgentLoop(700) }
+/// For a draft that must arm: the real timer's end, however busy the machine is (5 s at most).
+@MainActor func waitArmed(_ session: LiveAgentSession) async {
+    await waitArmed()
+    for _ in 0..<500 where session.approvalID == nil { await yieldAgentLoop(10) }
+}
 
 let codex = LiveAgentDestination(pane: "%31", agentSessionID: "s1", kind: "codex",
                                  project: "/Users/example/haejo", session: "work", socket: "/tmp/tmux-501/default")
@@ -94,7 +99,7 @@ session.onChange = { changes += 1 }
 
 @MainActor func ready(_ name: String, line: Int = #line) async -> UInt64? {
     let early = session.approvalID
-    await waitArmed()
+    await waitArmed(session)
     check(early == nil, "\(name): not armed at once", line: line)
     return session.approvalID
 }
@@ -105,8 +110,9 @@ session.onChange = { changes += 1 }
 }
 
 @MainActor func blocked(_ name: String, line: Int = #line) async {
-    let id = await ready(name, line: line)
-    check(id == nil, "\(name): stays locked (\(session.status))", line: line)
+    check(session.approvalID == nil, "\(name): not armed at once", line: line)
+    await waitArmed()
+    check(session.approvalID == nil, "\(name): stays locked (\(session.status))", line: line)
 }
 
 // `check progressive` runs only the short progressive-listing checks (end of this file),
@@ -605,7 +611,7 @@ check(changes > 0, "onChange fired")
     /// Edit, wait for arming, click once; answer with `delivery` unless nil (left in flight).
     func send(_ text: String, _ delivery: LiveAgentDelivery?, line: Int = #line) async {
         session.edit(text)
-        await waitArmed()
+        await waitArmed(session)
         guard let id = session.approvalID else { return check(false, "armed \(text): \(session.status)", line: line) }
         session.confirm(approvalID: id)
         await yieldAgentLoop()
@@ -651,7 +657,7 @@ do {
     check(rig.session.selected == codex && rig.session.isPreselected && !rig.session.execute, "preselected, question")
     check(rig.session.approvalID == nil, "preselection is not an approval")
     check(rig.session.status.contains(hint), "hint while not armed: \(rig.session.status)")
-    await waitArmed()
+    await waitArmed(rig.session)
     check(rig.session.approvalID != nil && rig.session.status.contains("질문으로 보낼 수 있어요")
           && rig.session.status.contains(hint), "armed after armDelay with the hint: \(rig.session.status)")
     await yieldAgentLoop(200)
@@ -715,7 +721,7 @@ do {
     await rig.remembers(codex, [codex, claude], "closed after hand-off, late queued, does not update")
     rig.session.select(claude)
     rig.session.edit("바로 멈출 요청")
-    await waitArmed()
+    await waitArmed(rig.session)
     let sentBefore = rig.transport.sent.count
     if let id = rig.session.approvalID { rig.session.confirm(approvalID: id); rig.session.stop() }
     else { check(false, "armed before an immediate stop") }
@@ -808,7 +814,7 @@ do {
     await waitArmed()
     check(rig.session.approvalID == nil && rig.session.canReview, "held draft still needs review")
     rig.session.review()
-    await waitArmed()
+    await waitArmed(rig.session)
     check(rig.session.approvalID != nil && rig.session.isPreselected, "armed only after review")
     await rig.send("서버를 재시작해 줘", .uncertain)
     check(rig.transport.sent.last?.destination == codex, "sent to the preselected agent on a click")
@@ -834,7 +840,7 @@ do {
     check(rig.session.selected == codex && rig.session.isPinned && !rig.session.isPreselected, "pinned pick")
     check(!rig.session.execute && rig.session.approvalID == nil, "pin is not an approval and keeps question mode")
     check(rig.session.status.contains(pinHint) && !rig.session.status.contains(hint), "pin hint: \(rig.session.status)")
-    await waitArmed()
+    await waitArmed(rig.session)
     check(rig.session.approvalID != nil && rig.session.status.contains(pinHint), "armed after armDelay: \(rig.session.status)")
     await yieldAgentLoop(200)
     check(rig.transport.sent.isEmpty && rig.transport.pendingSends == 0, "pin never sends")
@@ -1070,7 +1076,7 @@ final class ScanTransport: LiveAgentProgressiveTransport, @unchecked Sendable {
     check(s.selected == nil && !s.isPreselected && s.status.contains(more), "no automatic pick; still scanning said: \(s.status)")
     s.select(codex)
     s.edit("테스트 돌려 줘")
-    await waitArmed()
+    await waitArmed(s)
     guard let id = s.approvalID else { bail("never armed while scanning: \(s.status)") }
     check(s.status.contains("보낼 수 있어요") && s.status.contains(more), "ready while scanning: \(s.status)")
     await scan.push([codex, claude])
@@ -1104,7 +1110,7 @@ final class ScanTransport: LiveAgentProgressiveTransport, @unchecked Sendable {
           && s.status.contains(LiveAgentSession.rechecking), "pick waits for re-confirmation: \(s.status)")
     await scan.push([claude, codex])
     s.edit("두 번째 요청")
-    await waitArmed()
+    await waitArmed(s)
     guard let second = s.approvalID else { bail("never re-armed: \(s.status)") }
     await scan.push([claude])
     check(s.selected == nil && !s.isPreselected && s.approvalID == nil && s.status.contains("사라졌어요"),
@@ -1161,7 +1167,7 @@ final class ScanTransport: LiveAgentProgressiveTransport, @unchecked Sendable {
     await pinScan.push([claude, codex])
     check(p.selected == codex && p.isPinned && !p.isPreselected && p.isLoading && p.approvalID == nil,
           "pin picked from a running listing")
-    await waitArmed()
+    await waitArmed(p)
     guard let pinned = p.approvalID else { bail("pinned pick never armed: \(p.status)") }
     check(p.status.contains(LiveAgentSession.pinnedHint) && p.status.contains(more), "pinned while scanning: \(p.status)")
     pinScan.finish([claude, codex]); await yieldAgentLoop()

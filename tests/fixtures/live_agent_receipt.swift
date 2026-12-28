@@ -60,6 +60,11 @@ final class FakeTransport: LiveAgentTransport, @unchecked Sendable {
 
 func yieldAgentLoop(_ ms: Int = 40) async { try? await Task.sleep(for: .milliseconds(ms)) }
 func waitArmed() async { await yieldAgentLoop(700) }
+/// For a draft that must arm: the real timer's end, however busy the machine is (5 s at most).
+@MainActor func waitArmed(_ session: LiveAgentSession) async {
+    await waitArmed()
+    for _ in 0..<500 where session.approvalID == nil { await yieldAgentLoop(10) }
+}
 
 let codex = LiveAgentDestination(pane: "%31", agentSessionID: "s1", kind: "codex",
                                  project: "/Users/example/haejo", session: "work", socket: "/tmp/tmux-501/default")
@@ -92,7 +97,7 @@ let session = LiveAgentSession(speech: speech, transport: transport, available: 
 @MainActor func send(_ text: String, _ make: (LiveAgentRequest) -> LiveAgentDelivery,
                      line: Int = #line) async -> LiveAgentRequest? {
     session.edit(text)
-    await waitArmed()
+    await waitArmed(session)
     guard let id = session.approvalID else { check(false, "armed \(text): \(session.status)", line: line); return nil }
     let before = transport.sent.count
     session.confirm(approvalID: id)

@@ -440,7 +440,7 @@ func check(_ condition: @autoclosure () -> Bool, _ message: @autoclosure () -> S
     // An unanswered prompt has its own bound and reason; a late grant then does nothing.
     do {
         let rig = Rig(); rig.useGate = true; rig.willPrompt = true; rig.permissionTimeout = .milliseconds(60)
-        rig.start(); await settle(150)
+        rig.start(); await ended(rig)
         check(rig.events == [.preparing, .unavailable("permission_timeout")] && !rig.speech.isActive, "\(rig.events)")
         rig.gate.open(nil); await settle()
         check(rig.events.count == 2 && rig.pipelines.isEmpty, "late grant after timeout: \(rig.events)")
@@ -457,7 +457,7 @@ func check(_ condition: @autoclosure () -> Bool, _ message: @autoclosure () -> S
         rig.speech.cancel()
         let slow = Rig(); slow.useGate = true; slow.willPrompt = true; slow.configure = { $0.beginMode = .hang }
         slow.prepareTimeout = .milliseconds(80); slow.permissionTimeout = .seconds(5)
-        slow.start(); await settle(160); slow.gate.open(nil); await settle(200)
+        slow.start(); await settle(160); slow.gate.open(nil); await ended(slow)
         check(slow.events == [.preparing, .unavailable("prepare_timeout")] && slow.pipeline.cancelled >= 1, "\(slow.events)")
         slow.pipeline.releaseBegin(); await settle()
         check(slow.events.count == 2, "late begin ignored")

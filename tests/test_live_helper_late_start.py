@@ -37,6 +37,9 @@ var env: [String: String] = [:]
 let inherited = env, python = URL(fileURLWithPath: "/usr/bin/false"), helperApp = URL(fileURLWithPath: "/")
 let rendezvousPath = CommandLine.arguments[2], helperRequirement = ""
 let liveDirective: Int? = 1
+// startHelper's other caller, a tab watch, is not what runs here.
+let liveTabWatch: Int? = nil
+enum HaejoLiveTabWatch { static func helperArguments(_ watch: Int) -> [String] { [] } }
 struct Token { var val: (UInt32, UInt32, UInt32, UInt32, UInt32, UInt32, UInt32, UInt32) = (0, 0, 0, 0, 0, 0, 0, 0) }
 @Sendable func peerToken(_ fd: Int32) -> Token? { nil }
 @Sendable func peerSatisfies(_ fd: Int32, _ requirement: String) -> (Bool, String) { (false, "") }
@@ -67,7 +70,7 @@ class LateHelper(unittest.TestCase):
         base = Path(cls.folder.name)
         (base / 'main.swift').write_text(
             STUBS + section('var helperRunning: NSRunningApplication?', '// Opt-in only. No helper mode setting')
-            + section('if let liveDirective {\n    env =', '// MARK: - Child on an inherited socket'))
+            + section('if let liveDirective {\n    env =', '// A tab watch: one per-command helper'))
         cls.binary = base / 'late'
         built = subprocess.run([SWIFTC, '-target', swift_target(), *(['-sdk', SDK] if os.path.isdir(SDK) else []),
                                 str(base / 'main.swift'), '-o', str(cls.binary)], capture_output=True, text=True, timeout=600)

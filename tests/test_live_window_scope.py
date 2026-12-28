@@ -48,7 +48,9 @@ def real_source():
         _cut(helper, '@Sendable func attr(', '// The same budgets the Python driver applies'),
         _cut(web, 'func webAreaAncestor(', "/// A page's text control whose value"),
         abort,
-        *(function(name) for name in ('documentValidateElement', 'liveWindowFrame', 'liveWindowOnScreen',
+        # The scope check's own native scroll proof reads the area's children with these.
+        'struct NativeWindowReadScope { func read(_ node: AXUIElement, _ name: String) throws -> (AXError, CFTypeRef?) { (.failure, nil) } }',
+        *(function(name) for name in ('comboBoxAttribute', 'comboBoxChildren', 'documentValidateElement', 'liveWindowFrame', 'liveWindowOnScreen',
                                       'liveWindowFront', 'liveForeground', 'livePageReady', 'liveScrollAct')
           if name != 'liveWindowOnScreen'),
         next(line for line in helper.splitlines() if line.startswith('func liveWindowOnScreen(')),
