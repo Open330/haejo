@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Page check</title>
+<style>body {font: 24px system-ui; margin: 80px} button {font: inherit; padding: 24px}</style>
+<button>Next</button>
+<p>1페이지</p>
+<script>
+const button = document.querySelector('button')
+const page = document.querySelector('p')
+let count = 1
+button.onclick = () => {
+  count++
+  if (location.hash === '#noop') return
+  page.textContent = count + '페이지'
+  if (location.hash === '#rollback') setTimeout(() => { page.textContent = '1페이지' }, 300)
+  if (location.hash === '#duplicate') page.after(page.cloneNode(true))
+}
+</script>
+</html>
